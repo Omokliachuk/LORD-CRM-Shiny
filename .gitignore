@@ -1,0 +1,23 @@
+# 1. Ignore EVERYTHING by default (files and directories)
+*
+
+# 2. Allow Git to traverse ONLY your specific allowed directories
+!Scenarios/
+!Outputs/
+!Reports/
+!Datasets/
+
+# 3. Un-ignore all files inside those allowed directories
+!Scenarios/**
+!Outputs/**
+!Reports/**
+!Datasets/**
+
+# 4. Explicitly allow ONLY your specific root-level files
+!D-LORDs.Rproj
+!app.R
+!uboin3_sim.R
+!dose_sim_v2.R
+
+# 5. Keep .gitignore tracked
+!.gitignore

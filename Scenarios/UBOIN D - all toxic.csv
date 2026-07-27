@@ -1,0 +1,26 @@
+parameter,value
+cr_model,M1
+theta1,1.437
+theta2,0.125
+theta3,-1.525
+theta4,1.227
+Gamma,0.2
+Delta,0.2
+x_L,-1.2
+x_U,5.77
+uboin_dose,"1, 2, 3, 4, 5"
+n_vals,"30, 45, 60, 90"
+N_sim,200
+method,"MLE, FMLE, U-BOIN3"
+stability_lim,30
+seed,42
+uboin_cohort,3
+uboin_s1,15
+uboin_s2,24
+uboin_N,60
+uboin_CT,0.95
+uboin_CN,0.9
+psi_neutral,40
+psi_success,100
+psi_toxic,0
+band_range,"0.05, 0.95"
