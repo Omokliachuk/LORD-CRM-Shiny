@@ -651,6 +651,17 @@ server <- function(input, output, session) {
   design_rv    <- reactiveVal(default_design)
   table_redraw <- reactiveVal(0)
 
+  # Rapid-fire edits (e.g. adding several new dose rows back-to-back, or typing
+  # into a new row's Dose cell before the previous row's derived Log Dose has
+  # round-tripped) each want a redraw to display the derived value. Redrawing
+  # the widget before the browser has settled on the last one lets the two
+  # overlap, which can desync row indices and drive rhandsontable into a
+  # render/edit feedback loop that hangs the tab. design_sync_tick coalesces a
+  # fast burst into a single redraw once the user pauses; design_rv itself (and
+  # every reactive downstream of it — plots, status, history) still updates on
+  # every keystroke, so nothing but the visual widget refresh is delayed.
+  design_sync_tick <- reactiveVal(0)
+
   # Display headers differ from the internal names (see DESIGN_COLS). hot_to_r()
   # hands back a frame named by colHeaders, so the observer renames on the way
   # in — that keeps `dose`/`rho` as the names the rest of the server reads.
@@ -685,40 +696,68 @@ server <- function(input, output, session) {
   # other. Only a real change triggers the redraw that shows the derived value —
   # a rho edit or a plain echo leaves the widget alone, so the cursor survives.
   # The redraw re-emits the table, but that pass finds nothing changed and stops.
+  #
+  # Deliberately ROW-LOCAL and stateless: each row is reconciled against ITSELF
+  # (does dose == log(dose_mg)?), not against a diff of `new` vs the last
+  # design_rv() snapshot. The redraw that shows a derived value is debounced,
+  # so the browser's own copy of an already-synced row can lag the server's by
+  # up to a second — a positional new-vs-old diff misreads that lag as a fresh
+  # edit and can overwrite the wrong column (observed: pasting a run of values
+  # down the Dose column left every other row blank or carrying a stale rho,
+  # because a later paste-generated event compared itself against a server
+  # snapshot the browser hadn't caught up to yet). Checking each row against
+  # itself is immune to how many stale or overlapping snapshots arrive
+  # meanwhile, and handles row insert/delete/paste uniformly — no separate
+  # nrow-mismatch branch needed.
   observeEvent(input$design_table, {
     new <- hot_to_r(input$design_table)
     if (is.null(new) || ncol(new) != 3) return(invisible(NULL))
     names(new) <- names(default_design)
     old <- design_rv()
 
-    derived <- FALSE
-    if (nrow(new) == nrow(old)) {
-      mg_edit  <- !cell_same(new$dose_mg, old$dose_mg)
-      log_edit <- !cell_same(new$dose,    old$dose) & !mg_edit
-      if (any(mg_edit)) {
-        new$dose[mg_edit] <- safe_log(new$dose_mg[mg_edit])
-        derived <- TRUE
+    has_mg     <- is.finite(new$dose_mg)
+    has_log    <- is.finite(new$dose)
+    consistent <- has_mg & has_log & cell_same(new$dose, safe_log(new$dose_mg))
+
+    fill_log <- has_mg & !has_log          # mg given, log missing
+    fill_mg  <- has_log & !has_mg          # log given, mg missing
+
+    # Both present but mismatched: only happens when an EXISTING row's mg or
+    # log is overwritten directly while the other field still holds its prior
+    # value. A brand-new row can't land here (fill_log/fill_mg already claim
+    # it), so this is the one case that still needs `old` — narrowly, just to
+    # tell which of the two fields the user actually touched.
+    ambiguous <- has_mg & has_log & !consistent
+    if (any(ambiguous)) {
+      if (nrow(new) == nrow(old)) {
+        mg_moved <- ambiguous & !cell_same(new$dose_mg, old$dose_mg)
+        fill_log <- fill_log | mg_moved
+        fill_mg  <- fill_mg  | (ambiguous & !mg_moved)
+      } else {
+        fill_log <- fill_log | ambiguous   # row count changed; trust Dose (mg)
       }
-      if (any(log_edit)) {
-        new$dose_mg[log_edit] <- exp(new$dose[log_edit])
-        derived <- TRUE
-      }
-    } else {
-      # Row inserted or deleted: a new row arrives with both dose cells blank.
-      # Fill whichever side the user supplied; leave a wholly empty row alone.
-      fill_mg <- is.na(new$dose) & is.finite(new$dose_mg)
-      fill_lg <- is.na(new$dose_mg) & is.finite(new$dose)
-      if (any(fill_mg)) { new$dose[fill_mg] <- safe_log(new$dose_mg[fill_mg]); derived <- TRUE }
-      if (any(fill_lg)) { new$dose_mg[fill_lg] <- exp(new$dose[fill_lg]);      derived <- TRUE }
     }
+
+    derived <- FALSE
+    if (any(fill_log)) { new$dose[fill_log]   <- safe_log(new$dose_mg[fill_log]); derived <- TRUE }
+    if (any(fill_mg))  { new$dose_mg[fill_mg] <- exp(new$dose[fill_mg]);          derived <- TRUE }
 
     design_rv(new)
     if (derived) {
       # One user edit touches two cells; collapse it to a single undo step.
       hist_atomic(TRUE)
-      table_redraw(table_redraw() + 1)
+      design_sync_tick(design_sync_tick() + 1)
     }
   })
+
+  # Debounced redraw for the observer above (see design_sync_tick). Waits a
+  # full second of no further edits before redrawing — long enough that a fast
+  # typist or a burst of new-row insertions never overlaps a redraw with a
+  # live edit (see the comment on design_sync_tick above for why that matters).
+  design_sync_debounced <- debounce(reactive(design_sync_tick()), 1000)
+  observeEvent(design_sync_debounced(), {
+    table_redraw(isolate(table_redraw()) + 1)
+  }, ignoreInit = TRUE)
 
   # Set by the two rho buttons so the UI history records their whole-column
   # rewrite as ONE undo step instead of one per cell (see the history section
