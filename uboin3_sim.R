@@ -406,9 +406,13 @@ mtd_model_assisted <- function(tr, Gamma) {
 }
 
 #' Model-based MTD rules (prob + direct) sharing one toxicity-only Firth fit,
-#' returning the discrete recommendations and the delta-method 95% CI for the
-#' continuous MTD (for the candidate-set enrichment).
-mtd_model_based <- function(tr, x_doses, Gamma, theta_init_tox = c(-5, 1)) {
+#' returning the discrete recommendations and (if want_ci) the delta-method 95%
+#' CI for the continuous MTD (for the candidate-set enrichment -- the UI tab
+#' that consumed this was removed 2026-07-28; want_ci defaults off so the app
+#' no longer pays for it, but the machinery is kept for anyone calling this
+#' directly, or for a future tab).
+mtd_model_based <- function(tr, x_doses, Gamma, theta_init_tox = c(-5, 1),
+                            want_ci = TRUE) {
   out <- list(prob = NA_integer_, direct = NA_integer_,
               ci_lo = NA_real_, ci_hi = NA_real_, cont = NA_real_,
               candidates = integer(0))
@@ -426,7 +430,7 @@ mtd_model_based <- function(tr, x_doses, Gamma, theta_init_tox = c(-5, 1)) {
   out$direct   <- cand[which.min(abs(x_doses[cand] - mtd_cont))]
   out$cont     <- mtd_cont
 
-  if (!is.null(fit$vcov)) {
+  if (want_ci && !is.null(fit$vcov)) {
     grad <- c(-1 / fit$theta4,
               -(log(Gamma / (1 - Gamma)) - fit$theta3) / fit$theta4^2)
     v    <- as.numeric(t(grad) %*% fit$vcov %*% grad)
@@ -455,9 +459,17 @@ obd_model_assisted <- function(tr, A, psi) {
 }
 
 #' Model-based OBD rules (prob + direct) sharing one full 4-parameter FMLE fit;
-#' returns discrete recommendations, the delta-method 95% CI for the continuous
-#' OBD, and the admissible candidate set inside that CI.
-obd_model_based <- function(tr, A, x_doses, model, Gamma, Delta, theta_init) {
+#' returns discrete recommendations and (if want_ci) the delta-method 95% CI
+#' for the continuous OBD plus the admissible candidate set inside that CI.
+#'
+#' The CI's gradient is 8 extra get_target_doses() calls (finite-difference
+#' over 4 parameters), each of which numerically re-solves for OBD -- on top
+#' of the optimHess() 4x4 Hessian needed for its covariance. That's real cost
+#' per Monte Carlo replicate for a metric the UI no longer shows (the
+#' "Candidate-set coverage" tab was removed 2026-07-28), so want_ci defaults
+#' off; the point-estimate rules (out$prob, out$direct) never needed it.
+obd_model_based <- function(tr, A, x_doses, model, Gamma, Delta, theta_init,
+                            want_ci = TRUE) {
   out <- list(prob = NA_integer_, direct = NA_integer_,
               ci_lo = NA_real_, ci_hi = NA_real_, cont = NA_real_,
               candidates = integer(0))
@@ -465,7 +477,7 @@ obd_model_based <- function(tr, A, x_doses, model, Gamma, Delta, theta_init) {
 
   fit <- fit_design_fmle(x_doses, tr$n1, tr$n2, tr$n3, model = model,
                          theta_init = theta_init, Gamma = Gamma, Delta = Delta,
-                         degenerate_check = TRUE, want_vcov = TRUE)
+                         degenerate_check = TRUE, want_vcov = want_ci)
   if (fit["exists"] != 1) return(out)
 
   th      <- as.numeric(fit[c("theta1", "theta2", "theta3", "theta4")])
@@ -477,7 +489,7 @@ obd_model_based <- function(tr, A, x_doses, model, Gamma, Delta, theta_init) {
   if (!is.na(obd_cont)) out$direct <- A[which.min(abs(x_doses[A] - obd_cont))]
 
   V <- attr(fit, "vcov")
-  if (!is.null(V) && !is.na(obd_cont)) {
+  if (want_ci && !is.null(V) && !is.na(obd_cont)) {
     eps  <- 1e-4
     grad <- vapply(seq_len(4), function(k) {
       tp <- th; tm <- th; tp[k] <- tp[k] + eps; tm[k] <- tm[k] - eps
@@ -499,14 +511,21 @@ obd_model_based <- function(tr, A, x_doses, model, Gamma, Delta, theta_init) {
 #' Apply all 8 decision rules to one trial. Returns a flat named numeric vector
 #' of dose recommendations (NA = "None") plus the model-based continuous CIs and
 #' true-target-in-CI coverage flags (enrichment).
+#'
+#' want_ci defaults FALSE: the CIs/coverage flags fed only the "Candidate-set
+#' coverage" tab, which was removed from the UI 2026-07-28. Skipping them saves
+#' real compute (see obd_model_based) on every Monte Carlo replicate of what
+#' the app already calls its slowest step; pass want_ci = TRUE to recompute
+#' them (e.g. for standalone analysis or a future tab).
 apply_decision_rules <- function(tr, x_doses, model, Gamma, Delta, psi, CT, CN,
                                  theta_init, true_mtd_cont = NA_real_,
-                                 true_obd_cont = NA_real_) {
+                                 true_obd_cont = NA_real_, want_ci = FALSE) {
   A       <- compute_admissible_set(tr$n1, tr$n2, tr$n3, tr$eliminated,
                                     Gamma, Delta, CT, CN)
   mtd_mb  <- mtd_model_based(tr, x_doses, Gamma,
-                             theta_init_tox = theta_init[3:4])
-  obd_mb  <- obd_model_based(tr, A, x_doses, model, Gamma, Delta, theta_init)
+                             theta_init_tox = theta_init[3:4], want_ci = want_ci)
+  obd_mb  <- obd_model_based(tr, A, x_doses, model, Gamma, Delta, theta_init,
+                             want_ci = want_ci)
 
   cover <- function(ci_lo, ci_hi, truth) {
     if (is.na(ci_lo) || is.na(ci_hi) || is.na(truth)) return(NA_real_)
@@ -570,6 +589,13 @@ apply_decision_rules <- function(tr, x_doses, model, Gamma, Delta, psi, CT, CN,
 #' reproducible independent of workers). U-BOIN3 is adaptive so each replicate
 #' runs from a per-replicate seed (pregenerate_uboin3_seeds()).
 #'
+#' @param progress_callback Optional function(n_done); called after every
+#'   `progress_chunk` replicates complete, in EACH of the D-LORD and U-BOIN3
+#'   arms (so up to 2*ceiling(N_sim/progress_chunk) calls total), so a caller
+#'   can drive a progress bar smoothly. Runs on the master process between
+#'   chunks, never on a %dopar% worker.
+#' @param progress_chunk    Replicates per chunk for progress_callback
+#'   (default 100).
 #' @return list(dlord, uboin [data.frames of per-rep rows], dlord_alloc,
 #'         uboin_alloc [count matrices], dlord_x, uboin_x, meta)
 run_headtohead <- function(theta_true, model = "M1",
@@ -577,7 +603,8 @@ run_headtohead <- function(theta_true, model = "M1",
                            N_total = 60, N_sim = 1000,
                            Gamma = 0.2, Delta = 0.2, psi = c(40, 100, 0),
                            cohort_size = 3, s1 = 15, s2 = 24, CT = 0.95, CN = 0.90,
-                           x_L = -1.20, master_seed = 1234, n_cores = NULL) {
+                           x_L = -1.20, master_seed = 1234, n_cores = NULL,
+                           progress_callback = NULL, progress_chunk = 100) {
 
   # --- D-LORD design: solve via GET unless a fixed design is supplied ---
   if (is.null(dlord_x) || is.null(dlord_n)) {
@@ -602,26 +629,44 @@ run_headtohead <- function(theta_true, model = "M1",
   cl <- .open_backend(n_cores); on.exit(if (!is.null(cl)) stopCluster(cl), add = TRUE)
   `%do_or_dopar%` <- if (is.null(cl)) foreach::`%do%` else foreach::`%dopar%`
 
+  # Both loops below are chunked so progress_callback can fire every
+  # progress_chunk replicates instead of only once per arm; the backend
+  # stays open and each chunk still dispatches across all workers.
   message(sprintf("[Head-to-head | %s] D-LORD %d reps (pre-generated data)",
                   model, N_sim))
-  dl_mat <- foreach(d = dlord_data, .combine = rbind, .packages = "stats",
-                    .export = .uboin_exports) %do_or_dopar% {
-    .design_row(d$x, d$n1, d$n2, d$n3, model, theta_true, Gamma, Delta)
+  dl_starts  <- seq(1, length(dlord_data), by = progress_chunk)
+  dl_chunks  <- vector("list", length(dl_starts))
+  for (ci in seq_along(dl_starts)) {
+    lo <- dl_starts[ci]; hi <- min(lo + progress_chunk - 1, length(dlord_data))
+    dl_chunks[[ci]] <- foreach(d = dlord_data[lo:hi], .combine = rbind,
+                               .packages = "stats",
+                               .export = .uboin_exports) %do_or_dopar% {
+      .design_row(d$x, d$n1, d$n2, d$n3, model, theta_true, Gamma, Delta)
+    }
+    if (!is.null(progress_callback)) progress_callback(hi - lo + 1)
   }
+  dl_mat <- do.call(rbind, dl_chunks)
 
   message(sprintf("[Head-to-head | %s] U-BOIN3 %d reps (adaptive, seeded)",
                   model, N_sim))
-  ub_list <- foreach(sd = uboin_seeds, .packages = "stats",
-                     .export = .uboin_exports) %do_or_dopar% {
-    tr <- run_uboin3_trial(theta_true, x_doses, model = model,
-                           Gamma = Gamma, Delta = Delta, psi = psi,
-                           cohort_size = cohort_size, s1 = s1, s2 = s2,
-                           N_total = N_total, CT = CT, CN = CN,
-                           lambda_e = bd$lambda_e, lambda_d = bd$lambda_d,
-                           rng_seed = sd)
-    row   <- .design_row(x_doses, tr$n1, tr$n2, tr$n3, model, theta_true, Gamma, Delta)
-    list(row = row, alloc = tr$n1 + tr$n2 + tr$n3)
+  ub_starts <- seq(1, length(uboin_seeds), by = progress_chunk)
+  ub_chunks <- vector("list", length(ub_starts))
+  for (ci in seq_along(ub_starts)) {
+    lo <- ub_starts[ci]; hi <- min(lo + progress_chunk - 1, length(uboin_seeds))
+    ub_chunks[[ci]] <- foreach(sd = uboin_seeds[lo:hi], .packages = "stats",
+                               .export = .uboin_exports) %do_or_dopar% {
+      tr <- run_uboin3_trial(theta_true, x_doses, model = model,
+                             Gamma = Gamma, Delta = Delta, psi = psi,
+                             cohort_size = cohort_size, s1 = s1, s2 = s2,
+                             N_total = N_total, CT = CT, CN = CN,
+                             lambda_e = bd$lambda_e, lambda_d = bd$lambda_d,
+                             rng_seed = sd)
+      row <- .design_row(x_doses, tr$n1, tr$n2, tr$n3, model, theta_true, Gamma, Delta)
+      list(row = row, alloc = tr$n1 + tr$n2 + tr$n3)
+    }
+    if (!is.null(progress_callback)) progress_callback(hi - lo + 1)
   }
+  ub_list <- do.call(c, ub_chunks)
 
   dlord_df    <- as.data.frame(dl_mat); rownames(dlord_df) <- NULL
   uboin_df    <- as.data.frame(do.call(rbind, lapply(ub_list, `[[`, "row")))
@@ -639,6 +684,17 @@ run_headtohead <- function(theta_true, model = "M1",
 
 #' Study 2 — U-BOIN3 MTD/OBD decision-rule comparison.
 #'
+#' @param want_ci Compute the delta-method CI / candidate-set coverage columns
+#'   (MTD_CI_lo/hi, OBD_CI_lo/hi, MTD_cover, OBD_cover)? Default FALSE -- the
+#'   only UI consumer (the "Candidate-set coverage" tab) was removed
+#'   2026-07-28, and the OBD CI in particular costs 8 extra get_target_doses()
+#'   calls per replicate. When FALSE those columns are present but all NA.
+#' @param progress_callback Optional function(n_done); called after every
+#'   `progress_chunk` replicates complete, so a caller can drive a progress
+#'   bar smoothly. Runs on the master process between chunks, never on a
+#'   %dopar% worker.
+#' @param progress_chunk    Replicates per chunk for progress_callback
+#'   (default 100).
 #' @return list(results [per-rep rule recommendations + CI cols], x_doses,
 #'         true_mtd_dose, true_obd_dose, meta)
 run_decision_rules <- function(theta_true, model = "M1", x_doses = 1:5,
@@ -648,7 +704,9 @@ run_decision_rules <- function(theta_true, model = "M1", x_doses = 1:5,
                                CT = 0.95, CN = 0.90,
                                true_mtd_dose = NA_integer_,
                                true_obd_dose = NA_integer_,
-                               master_seed = 1234, n_cores = NULL) {
+                               master_seed = 1234, n_cores = NULL,
+                               want_ci = FALSE,
+                               progress_callback = NULL, progress_chunk = 100) {
   bd    <- boin_boundaries(Gamma)
   seeds <- pregenerate_uboin3_seeds(N_sim, master_seed)
 
@@ -660,19 +718,30 @@ run_decision_rules <- function(theta_true, model = "M1", x_doses = 1:5,
   `%do_or_dopar%` <- if (is.null(cl)) foreach::`%do%` else foreach::`%dopar%`
 
   message(sprintf("[Decision rules | %s] %d reps (adaptive, seeded)", model, N_sim))
-  res <- foreach(sd = seeds, .combine = rbind, .packages = "stats",
-                 .export = .uboin_exports) %do_or_dopar% {
-    tr <- run_uboin3_trial(theta_true, x_doses, model = model,
-                           Gamma = Gamma, Delta = Delta, psi = psi,
-                           cohort_size = cohort_size, s1 = s1, s2 = s2,
-                           N_total = N_total, CT = CT, CN = CN,
-                           lambda_e = bd$lambda_e, lambda_d = bd$lambda_d,
-                           rng_seed = sd)
-    apply_decision_rules(tr, x_doses, model, Gamma, Delta, psi, CT, CN,
-                         theta_init = theta_true,
-                         true_mtd_cont = true_mtd_cont,
-                         true_obd_cont = true_obd_cont)
+  # Chunked so progress_callback can fire every progress_chunk replicates
+  # instead of only once for the whole study; the backend stays open and
+  # each chunk still dispatches across all workers.
+  seed_starts <- seq(1, length(seeds), by = progress_chunk)
+  res_chunks  <- vector("list", length(seed_starts))
+  for (ci in seq_along(seed_starts)) {
+    lo <- seed_starts[ci]; hi <- min(lo + progress_chunk - 1, length(seeds))
+    res_chunks[[ci]] <- foreach(sd = seeds[lo:hi], .combine = rbind, .packages = "stats",
+                                .export = .uboin_exports) %do_or_dopar% {
+      tr <- run_uboin3_trial(theta_true, x_doses, model = model,
+                             Gamma = Gamma, Delta = Delta, psi = psi,
+                             cohort_size = cohort_size, s1 = s1, s2 = s2,
+                             N_total = N_total, CT = CT, CN = CN,
+                             lambda_e = bd$lambda_e, lambda_d = bd$lambda_d,
+                             rng_seed = sd)
+      apply_decision_rules(tr, x_doses, model, Gamma, Delta, psi, CT, CN,
+                           theta_init = theta_true,
+                           true_mtd_cont = true_mtd_cont,
+                           true_obd_cont = true_obd_cont,
+                           want_ci = want_ci)
+    }
+    if (!is.null(progress_callback)) progress_callback(hi - lo + 1)
   }
+  res <- do.call(rbind, res_chunks)
   res <- as.data.frame(res); rownames(res) <- NULL
 
   list(results = res, x_doses = x_doses,
@@ -759,19 +828,28 @@ summarize_selection <- function(res, target, x_doses,
 }
 
 #' Wide selection table (rows = rules, cols = doses + None); true dose flagged.
+#' Columns are labeled by dose VALUE, not level index -- summarize_selection()
+#' tracks recommendations by index internally (dose_levels), but "2.500" reads
+#' far better than "4" once the ladder isn't the paper's plain 1:5.
 selection_table <- function(res, target, x_doses, true_dose = NA_integer_) {
-  dose_levels <- c(as.character(seq_along(x_doses)), "None")
-  rule_order  <- c("Empirical Mode", "Model-Assisted", "Model-Based Prob", "Model-Based")
-  wide <- summarize_selection(res, target, x_doses, true_dose) |>
+  value_labels <- sprintf("%.3f", x_doses)
+  dose_levels  <- c(value_labels, "None")
+  rule_order   <- c("Empirical Mode", "Model-Assisted", "Model-Based Prob", "Model-Based")
+
+  summ <- summarize_selection(res, target, x_doses, true_dose)
+  levels(summ$dose_label) <- dose_levels   # index levels (1..J, "None") -> dose values
+
+  wide <- summ |>
     select(Rule, dose_label, pct) |>
     pivot_wider(names_from = dose_label, values_from = pct) |>
     arrange(match(Rule, rule_order))
   # ensure every dose column present
   for (d in dose_levels) if (!d %in% names(wide)) wide[[d]] <- 0
   wide <- wide[c("Rule", dose_levels)]
-  if (!is.na(true_dose) && as.character(true_dose) %in% names(wide))
-    names(wide)[names(wide) == as.character(true_dose)] <-
-      paste0(true_dose, " (true)")
+  if (!is.na(true_dose) && true_dose %in% seq_along(x_doses)) {
+    tl <- value_labels[true_dose]
+    names(wide)[names(wide) == tl] <- paste0(tl, " (true)")
+  }
   wide
 }
 
@@ -881,11 +959,16 @@ plot_selection_panel <- function(dr) {
   sel <- bind_rows(mtd, obd) |>
     mutate(Target = factor(Target, levels = c("MTD", "OBD")))
 
-  lvls <- c(as.character(seq_along(x_doses)), "None")   # level indices, not values
+  # dose_label starts index-based (1..J, "None"); relabel to dose VALUES so
+  # this plot agrees with the MTD/OBD selection tables (selection_table()).
+  value_labels <- sprintf("%.3f", x_doses)
+  lvls <- c(value_labels, "None")
+  levels(sel$dose_label) <- lvls
+
   true_df <- tibble(
     Target = factor(c("MTD", "OBD"), levels = c("MTD", "OBD")),
-    dose_label = c(if (is.na(dr$true_mtd_dose)) "None" else as.character(dr$true_mtd_dose),
-                   if (is.na(dr$true_obd_dose)) "None" else as.character(dr$true_obd_dose))
+    dose_label = c(if (is.na(dr$true_mtd_dose)) "None" else value_labels[dr$true_mtd_dose],
+                   if (is.na(dr$true_obd_dose)) "None" else value_labels[dr$true_obd_dose])
   ) |>
     mutate(dose_label = factor(dose_label, levels = lvls))
 
@@ -904,7 +987,7 @@ plot_selection_panel <- function(dr) {
     labs(title = "U-BOIN3: MTD & OBD Recommendation by Decision Rule",
          subtitle = sprintf("%s | %d simulations | red dashed = true dose (arrow = None)",
                             resolve_model(dr$meta$model)$label, dr$meta$N_sim),
-         x = "Recommended dose level", y = "Selection probability (%)",
+         x = "Recommended dose", y = "Selection probability (%)",
          fill = "Decision rule") +
     theme_bw() + theme(legend.position = "bottom",
                        strip.text = element_text(face = "bold"))

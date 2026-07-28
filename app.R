@@ -611,15 +611,6 @@ ui <- fluidPage(
               br(),
               h4("OBD selection (%) — combined data"),
               DTOutput("uboin_obd_table")
-            ),
-
-            tabPanel(
-              "Candidate-set coverage",
-              br(),
-              helpText("Delta-method 95% CI around the continuous model-based ",
-                       "MTD/OBD estimate; the fraction of trials whose CI contains ",
-                       "the true continuous target."),
-              uiOutput("uboin_ci_coverage")
             )
             )
         ),
@@ -1779,6 +1770,71 @@ server <- function(input, output, session) {
     est_methods    <- intersect(c("MLE", "FMLE"), steps)   # ordered
     run_uboin_step <- "U-BOIN3" %in% steps
 
+    # Small validators reused by the checks below. isTRUE() guards every one
+    # against NA (an emptied numeric input) so a blank field halts cleanly
+    # instead of propagating NA into downstream comparisons.
+    is_pos_int    <- function(x) isTRUE(is.finite(x) && x > 0 && x == round(x))
+    is_nonneg_int <- function(x) isTRUE(is.finite(x) && x >= 0 && x == round(x))
+    in_range      <- function(x, lo, hi) isTRUE(is.finite(x) && x >= lo && x <= hi)
+
+    # --- Validation: Simulation tab settings (apply to every step) ---
+    if (!is_pos_int(input$N_sim)) {
+      showNotification("Monte Carlo replicates must be a positive integer (Simulation tab).",
+                       type = "error"); return()
+    }
+    if (!isTRUE(is.finite(input$stability_lim) && input$stability_lim > 0)) {
+      showNotification("Stability limit must be a positive number (Simulation tab).",
+                       type = "error"); return()
+    }
+    if (!is_pos_int(input$seed)) {
+      showNotification("Random seed must be a positive integer (Simulation tab).",
+                       type = "error"); return()
+    }
+    # 0 is a documented sentinel ("0 = auto") for worker cores, not an error,
+    # so this allows it rather than requiring strictly positive.
+    if (!is_nonneg_int(input$n_cores)) {
+      showNotification("Worker cores must be a non-negative integer (0 = auto; Simulation tab).",
+                       type = "error"); return()
+    }
+
+    # --- Validation: theta must respect the paper's model domain (Sec 2.1) ---
+    # "theta1,theta3 in R; theta2,theta4 > 0" -- the location-scale CR model
+    # requires positive efficacy/toxicity slopes for G/F to be increasing in
+    # dose. isTRUE() guards against NA (an emptied theta spinbutton).
+    if (!isTRUE(inp$theta_true[2] > 0) || !isTRUE(inp$theta_true[4] > 0)) {
+      showNotification(
+        paste0("theta2 and theta4 must be > 0 (CR Model tab) — the paper's ",
+               "contingent response model requires positive efficacy and ",
+               "toxicity slopes."),
+        type = "error", duration = 8)
+      return()
+    }
+
+    # --- Validation: the implied therapeutic window must be well-ordered ---
+    # LORDs restrict candidate doses to [MinED, MTD] and expect OBD inside it;
+    # some theta/Gamma/Delta combinations do not satisfy MinED <= OBD <= MTD
+    # (or fail to solve for one of the three at all).
+    true_targets <- get_target_doses(inp$theta_true, Gamma = input$Gamma,
+                                     Delta = input$Delta, model = input$cr_model)
+    if (anyNA(true_targets)) {
+      showNotification(
+        paste0("Could not solve for MinED/OBD/MTD at the current theta/",
+               "Gamma/Delta (CR Model tab) — adjust them and try again."),
+        type = "error", duration = 8)
+      return()
+    }
+    ord_tol <- 1e-6
+    if (!(true_targets["MinED"] <= true_targets["OBD"] + ord_tol &&
+          true_targets["OBD"] <= true_targets["MTD"] + ord_tol)) {
+      showNotification(
+        sprintf(paste0("MinED <= OBD <= MTD does not hold for the current ",
+                       "theta/Gamma/Delta (MinED=%.3f, OBD=%.3f, MTD=%.3f) — ",
+                       "the therapeutic window is not well-ordered."),
+               true_targets["MinED"], true_targets["OBD"], true_targets["MTD"]),
+        type = "error", duration = 10)
+      return()
+    }
+
     # --- Validation: the D-LORD design ('CR Model doses' tab) ---
     # Used by the MLE/FMLE study AND by the D-LORD arm of the head-to-head.
     if (length(inp$x_k) < 2) {
@@ -1796,6 +1852,24 @@ server <- function(input, output, session) {
       showNotification("rho must sum to 1 (click 'Normalize ρ' on the CR Model doses tab).",
                        type = "error"); return()
     }
+    if (length(est_methods) > 0) {
+      # Strict format check on the RAW string: one or more positive integers
+      # separated by single commas (optional surrounding whitespace), no
+      # blank entries, non-numeric tokens, or stray leading/trailing commas.
+      # The parser downstream (parsed_inputs()) silently drops bad tokens
+      # instead of erroring, which hid typos like "30,dsa,45,90" or a
+      # trailing "30,45,90,".
+      n_vals_fmt_ok <- grepl("^\\s*[1-9][0-9]*\\s*(,\\s*[1-9][0-9]*\\s*)*$",
+                             input$n_vals)
+      if (!isTRUE(n_vals_fmt_ok)) {
+        showNotification(
+          paste0("Sample sizes (CR Model doses tab) must be a comma-separated ",
+                 "list of positive integers, e.g. '30, 45, 60, 90' — no blank ",
+                 "entries, non-numeric values, or stray commas."),
+          type = "error", duration = 8)
+        return()
+      }
+    }
     if (length(est_methods) > 0 && length(inp$n_sizes) < 1) {
       showNotification("Provide at least one valid sample size (CR Model doses tab).",
                        type = "error"); return()
@@ -1808,6 +1882,34 @@ server <- function(input, output, session) {
       }
       if (anyDuplicated(inp$uboin_x) > 0) {
         showNotification("U-BOIN3 dose levels must be distinct.",
+                         type = "error"); return()
+      }
+
+      # --- Validation: U-BOIN3 tab settings ---
+      if (!in_range(input$psi_neutral, 0, 100) || !in_range(input$psi_success, 0, 100) ||
+          !in_range(input$psi_toxic, 0, 100)) {
+        showNotification(
+          "Utility weights psi (neutral / success / toxic) must each be within [0, 100] (U-BOIN3 tab).",
+          type = "error"); return()
+      }
+      if (!in_range(input$uboin_CT, 0, 1) || !in_range(input$uboin_CN, 0, 1)) {
+        showNotification("C_T and C_N must each be within [0, 1] (U-BOIN3 tab).",
+                         type = "error"); return()
+      }
+      if (!is_pos_int(input$uboin_N)) {
+        showNotification("Max N must be a positive integer (U-BOIN3 tab).",
+                         type = "error"); return()
+      }
+      if (!is_pos_int(input$uboin_cohort) || input$uboin_cohort > input$uboin_N) {
+        showNotification("Cohort size must be a positive integer no greater than Max N (U-BOIN3 tab).",
+                         type = "error"); return()
+      }
+      if (!is_pos_int(input$uboin_s1) || input$uboin_s1 > input$uboin_N) {
+        showNotification("s1 must be a positive integer no greater than Max N (U-BOIN3 tab).",
+                         type = "error"); return()
+      }
+      if (!is_pos_int(input$uboin_s2) || input$uboin_s2 > input$uboin_N) {
+        showNotification("s2 must be a positive integer no greater than Max N (U-BOIN3 tab).",
                          type = "error"); return()
       }
     }
@@ -1830,15 +1932,23 @@ server <- function(input, output, session) {
               rho_k = inp$rho_k, theta_true = inp$theta_true,
               model = input$cr_model, seed = input$seed
             )
+            # Denominator for the incremental callback below: total replicates
+            # this ONE method's call will process, across all n_sizes. Each
+            # chunk of ~100 (see run_simulation's progress_chunk) advances the
+            # bar by its share of this method's 1/n_steps slice, instead of
+            # the whole slice landing in one jump when the method finishes.
+            est_total_reps <- input$N_sim * length(inp$n_sizes)
             combined <- bind_rows(lapply(est_methods, function(m) {
               incProgress(0, detail = paste("Estimator:", m))
               res <- run_simulation(
                 method = m, sim_data = sim_data, x_k = inp$x_k,
                 theta_true = inp$theta_true, Gamma = input$Gamma,
                 Delta = input$Delta, stability_lim = input$stability_lim,
-                n_cores = n_cores_val, model = input$cr_model
+                n_cores = n_cores_val, model = input$cr_model,
+                progress_callback = function(n_done) {
+                  incProgress(n_done / est_total_reps / n_steps)
+                }
               )
-              incProgress(1 / n_steps)
               res
             }))
             results_rv$combined     <- combined
@@ -1878,6 +1988,18 @@ server <- function(input, output, session) {
             dlord_n[length(dlord_n)] <- N - sum(dlord_n[-length(dlord_n)])
             td <- true_discrete_doses(theta, x_doses, model, input$Gamma)
 
+            # Denominator for the incremental callback below: total replicates
+            # across the whole U-BOIN3 step (2 head-to-head arms + 1
+            # decision-rules pass, all counted toward this step's single
+            # 1/n_steps slice). Each chunk of ~100 replicates (see
+            # run_headtohead/run_decision_rules's progress_chunk) advances the
+            # bar by its share, instead of the whole slice landing in two
+            # jumps when each sub-study finishes.
+            uboin_total_reps <- 3 * n_sim
+            uboin_progress <- function(n_done) {
+              incProgress(n_done / uboin_total_reps / n_steps)
+            }
+
             incProgress(0, detail = "U-BOIN3: head-to-head vs D-LORD")
             hh <- run_headtohead(
               theta, model = model, x_doses = x_doses,
@@ -1886,7 +2008,8 @@ server <- function(input, output, session) {
               Gamma = input$Gamma, Delta = input$Delta, psi = psi,
               cohort_size = input$uboin_cohort, s1 = input$uboin_s1,
               s2 = input$uboin_s2, CT = input$uboin_CT, CN = input$uboin_CN,
-              x_L = input$x_L, master_seed = seed, n_cores = n_cores_val
+              x_L = input$x_L, master_seed = seed, n_cores = n_cores_val,
+              progress_callback = uboin_progress
             )
             incProgress(0, detail = "U-BOIN3: decision-rule study")
             dr <- run_decision_rules(
@@ -1896,14 +2019,14 @@ server <- function(input, output, session) {
               cohort_size = input$uboin_cohort, s1 = input$uboin_s1,
               s2 = input$uboin_s2, CT = input$uboin_CT, CN = input$uboin_CN,
               true_mtd_dose = td$mtd, true_obd_dose = td$obd,
-              master_seed = seed, n_cores = n_cores_val
+              master_seed = seed, n_cores = n_cores_val,
+              progress_callback = uboin_progress
             )
             uboin_rv$hh      <- hh
             uboin_rv$oc      <- compute_headtohead_oc(hh)
             uboin_rv$dr      <- dr
             uboin_rv$mtd_tbl <- selection_table(dr$results, "MTD", dr$x_doses, td$mtd)
             uboin_rv$obd_tbl <- selection_table(dr$results, "OBD", dr$x_doses, td$obd)
-            incProgress(1 / n_steps)
           }
         },
         message = function(m) {
@@ -2256,10 +2379,14 @@ server <- function(input, output, session) {
       div(style = "color:#666;", em("Not run yet."))
     } else {
       d <- uboin_rv$dr
+      # Shown as dose VALUE (not level index), matching the MTD/OBD selection
+      # tables and the selection-panel plot below.
+      dose_lab <- function(idx) {
+        if (is.na(idx)) "None" else sprintf("%.3f", d$x_doses[idx])
+      }
       div(strong("True doses: "),
           sprintf("MTD = %s, OBD = %s",
-                  ifelse(is.na(d$true_mtd_dose), "None", d$true_mtd_dose),
-                  ifelse(is.na(d$true_obd_dose), "None", d$true_obd_dose)))
+                  dose_lab(d$true_mtd_dose), dose_lab(d$true_obd_dose)))
     }
   })
   output$uboin_selection_plot <- renderPlot({ req(uboin_rv$dr); plot_selection_panel(uboin_rv$dr) })
@@ -2271,16 +2398,6 @@ server <- function(input, output, session) {
     req(uboin_rv$obd_tbl)
     datatable(.disp_tbl(uboin_rv$obd_tbl), rownames = FALSE, options = list(dom = "t"))
   })
-  output$uboin_ci_coverage <- renderUI({
-    req(uboin_rv$dr)
-    r <- uboin_rv$dr$results
-    helpText(sprintf(
-      paste0("Model-based candidate-set coverage (delta-method 95%% CI ",
-             "contains the true continuous target): MTD %.1f%%, OBD %.1f%%."),
-      100 * mean(r$MTD_cover, na.rm = TRUE),
-      100 * mean(r$OBD_cover, na.rm = TRUE)))
-  })
-
   # ---- U-BOIN3 downloads ----
   output$dl_uboin_oc_csv <- downloadHandler(
     filename = function() paste0("uboin_oc_", Sys.Date(), ".csv"),

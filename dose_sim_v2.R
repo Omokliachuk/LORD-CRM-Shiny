@@ -365,6 +365,14 @@ pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
 #' @param model          CR efficacy model: "M1".."M4" (default "M1" logistic)
 #' @return data.frame with columns:
 #'         method, model, n, exists, theta1-4, MinED, OBD, MTD
+#' @param progress_callback Optional function(n_done); called after every
+#'   `progress_chunk` replicates complete (across all n_sizes), with the
+#'   count just finished, so a caller can drive a progress bar smoothly
+#'   instead of only once per method. Runs on the master process between
+#'   chunks, never on a %dopar% worker.
+#' @param progress_chunk    Replicates per chunk for progress_callback
+#'   (default 100); does not affect results, only how often the parallel
+#'   backend is paused to report progress.
 run_simulation <- function(
     method,
     sim_data,
@@ -374,7 +382,9 @@ run_simulation <- function(
     Delta          = 0.2,
     stability_lim  = Inf,
     n_cores        = NULL,
-    model          = "M1"
+    model          = "M1",
+    progress_callback = NULL,
+    progress_chunk     = 100
 ) {
   method <- match.arg(toupper(method), c("MLE", "FMLE"))
 
@@ -413,32 +423,45 @@ run_simulation <- function(
     message(sprintf("[%s | %s] Processing n = %d (N_sim = %d, pre-generated)",
                     method, m_code, n_val, length(datasets)))
 
-    sim_mat <- foreach(
-      d         = datasets,
-      .combine  = rbind,
-      .packages = pkgs,
-      .export   = exports
-    ) %dopar% {
+    # Chunked so progress_callback can fire every progress_chunk replicates
+    # instead of only once per n_val; the %dopar% cluster stays open and each
+    # chunk is still dispatched across all workers, so this costs nothing but
+    # a few extra .combine=rbind calls.
+    n_d           <- length(datasets)
+    chunk_starts  <- seq(1, n_d, by = progress_chunk)
+    chunk_results <- vector("list", length(chunk_starts))
+    for (ci in seq_along(chunk_starts)) {
+      lo <- chunk_starts[ci]; hi <- min(lo + progress_chunk - 1, n_d)
+      chunk_results[[ci]] <- foreach(
+        d         = datasets[lo:hi],
+        .combine  = rbind,
+        .packages = pkgs,
+        .export   = exports
+      ) %dopar% {
 
-      # --- Estimation (method-specific) on already-generated data ---
-      est <- if (method == "MLE") {
-        estimate_mle(d, x_k, n_k, model = model)
-      } else {
-        estimate_fmle(d, x_k, n_k, theta_init = theta_true, model = model)
+        # --- Estimation (method-specific) on already-generated data ---
+        est <- if (method == "MLE") {
+          estimate_mle(d, x_k, n_k, model = model)
+        } else {
+          estimate_fmle(d, x_k, n_k, theta_init = theta_true, model = model)
+        }
+
+        if (!est$valid) return(c(exists = 0L, rep(NA_real_, 7)))
+
+        # --- Shared post-estimation steps ---
+        targets <- get_target_doses(est$theta_est, Gamma = Gamma, Delta = Delta,
+                                    model = model)
+
+        if (!passes_filter(est$theta_est, targets, stability_lim)) {
+          return(c(exists = 0L, rep(NA_real_, 7)))
+        }
+
+        c(exists = 1L, est$theta_est, targets)
       }
-
-      if (!est$valid) return(c(exists = 0L, rep(NA_real_, 7)))
-
-      # --- Shared post-estimation steps ---
-      targets <- get_target_doses(est$theta_est, Gamma = Gamma, Delta = Delta,
-                                  model = model)
-
-      if (!passes_filter(est$theta_est, targets, stability_lim)) {
-        return(c(exists = 0L, rep(NA_real_, 7)))
-      }
-
-      c(exists = 1L, est$theta_est, targets)
+      if (!is.null(progress_callback)) progress_callback(hi - lo + 1)
     }
+    sim_mat <- do.call(rbind, chunk_results)
+    rownames(sim_mat) <- NULL   # match the un-chunked single-rbind convention
 
     colnames(sim_mat) <- c("exists", paste0("theta", 1:4), "MinED", "OBD", "MTD")
     results_list[[idx]] <- as.data.frame(sim_mat) |>
