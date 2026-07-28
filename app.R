@@ -44,10 +44,33 @@ default_theta  <- c(0.855, 0.566, -5.768, 1.0)
 DESIGN_COLS    <- c("Dose", "Log Dose", "ρ")
 default_design <- local({
   lg <- c(-1.20, 2.02, 4.38)
-  data.frame(dose_mg = exp(lg), dose = lg, rho = c(0.28, 0.36, 0.36))
+  # rho = 16/60, 22/60, 22/60 — the paper's Sec 4.2 D-LORD allocation
+  # n = {16, 22, 22} at N = 60, stated verbatim in the paper and in the task
+  # notes appended to the .tex. Written as exact thirds-of-60 rather than the
+  # rounded 0.28/0.36/0.36 printed in Figure 1, because the app converts rho to
+  # counts with round() and absorbs the residual in the last element: 0.28 ->
+  # (17, 22, 21), which is neither the paper's split nor symmetric in rho2/rho3.
+  data.frame(dose_mg = exp(lg), dose = lg, rho = c(16, 22, 22) / 60)
 })
 default_n_vals <- "30, 45, 60, 90"
 default_model  <- "M1"
+
+# Parallel backend sizing. "Auto" (the 0 sentinel on the Simulation tab) is
+# default_worker_cores() from dose_sim_v2.R — the PHYSICAL core count — and
+# both run_simulation() and .open_backend() call the same function, so the UI
+# below reports exactly the cluster size that gets spawned. The logical count
+# is kept only as the input's upper bound, so a user can still oversubscribe
+# by hand if they want to.
+N_CORES_LOGICAL <- max(1L, parallel::detectCores())
+N_CORES_AUTO    <- default_worker_cores()
+
+#' Worker count a given `n_cores` input resolves to (0 = auto), deferring to
+#' default_worker_cores() so the progress bar never disagrees with what the
+#' engines actually spawn.
+resolve_worker_count <- function(n_cores) {
+  if (is.null(n_cores) || is.na(n_cores) || n_cores == 0) default_worker_cores()
+  else max(1L, as.integer(n_cores))
+}
 
 # U-BOIN3's dose ladder is a SEPARATE object from the D-LORD design above: the
 # paper (Sec. 4.2) runs D-LORD on continuous doses and U-BOIN3 on a discrete
@@ -320,9 +343,11 @@ ui <- fluidPage(
               "n_cores",
               "Worker cores (0 = auto)",
               value = 0, min = 0,
-              max = max(1, parallel::detectCores())
+              max = N_CORES_LOGICAL
             ))
-          )
+          ),
+          helpText(sprintf("The machine reports %d working cores capability.",
+                           N_CORES_AUTO))
         )
       ),
 
@@ -1823,16 +1848,23 @@ server <- function(input, output, session) {
         type = "error", duration = 8)
       return()
     }
+    # Warn, do NOT halt: a disordered window is a legitimate scenario, not a
+    # malformed input. The shipped "UBOIN D - all toxic" scenario (MinED=-1.017,
+    # OBD=-1.800, MTD=0.113) is precisely the case where every dose is too toxic
+    # and "None" is the CORRECT MTD/OBD recommendation — the thing the U-BOIN3
+    # decision-rule study exists to measure. Blocking it made a shipped scenario
+    # impossible to run. Targets that cannot be solved at all (anyNA above) are
+    # still a hard stop, since nothing downstream can use them.
     ord_tol <- 1e-6
     if (!(true_targets["MinED"] <= true_targets["OBD"] + ord_tol &&
           true_targets["OBD"] <= true_targets["MTD"] + ord_tol)) {
       showNotification(
         sprintf(paste0("MinED <= OBD <= MTD does not hold for the current ",
                        "theta/Gamma/Delta (MinED=%.3f, OBD=%.3f, MTD=%.3f) — ",
-                       "the therapeutic window is not well-ordered."),
+                       "the therapeutic window is not well-ordered. Running ",
+                       "anyway; interpret the target-dose summaries with care."),
                true_targets["MinED"], true_targets["OBD"], true_targets["MTD"]),
-        type = "error", duration = 10)
-      return()
+        type = "warning", duration = 10)
     }
 
     # --- Validation: the D-LORD design ('CR Model doses' tab) ---
@@ -1918,7 +1950,16 @@ server <- function(input, output, session) {
     n_steps     <- length(est_methods) + as.integer(run_uboin_step)
     log_buffer  <- character(0)
 
-    withProgress(message = "Running simulation", value = 0, {
+    # Workers spawned, not workers busy: this is the cluster size the engines
+    # will ask makeCluster() for, so the bar reports what was initiated.
+    n_workers    <- resolve_worker_count(n_cores_val)
+    progress_msg <- if (n_workers <= 1) {
+      "Running simulation (1 worker, sequential)"
+    } else {
+      sprintf("Running simulation (%d worker cores)", n_workers)
+    }
+
+    withProgress(message = progress_msg, value = 0, {
       withCallingHandlers(
         {
           # ---- Fixed-design MLE / FMLE estimation study ----

@@ -568,7 +568,7 @@ apply_decision_rules <- function(tr, x_doses, model, Gamma, Delta, psi, CT, CN,
 
 #' Internal: open a parallel backend, or return NULL to run sequentially.
 .open_backend <- function(n_cores) {
-  cores <- if (is.null(n_cores)) max(1L, parallel::detectCores() - 1L) else n_cores
+  cores <- if (is.null(n_cores)) default_worker_cores() else n_cores
   if (cores <= 1) return(NULL)
   cl <- makeCluster(cores); registerDoParallel(cl); cl
 }
@@ -629,6 +629,14 @@ run_headtohead <- function(theta_true, model = "M1",
   cl <- .open_backend(n_cores); on.exit(if (!is.null(cl)) stopCluster(cl), add = TRUE)
   `%do_or_dopar%` <- if (is.null(cl)) foreach::`%do%` else foreach::`%dopar%`
 
+  # Rebind the engine into a compact environment (see .pack_for_workers) so the
+  # per-call broadcast carries the engine rather than the whole Shiny app
+  # environment. foreach then only has to discover the entry points named in
+  # the loop bodies below — .design_row and run_uboin3_trial — because their
+  # dependencies close over the packed environment.
+  list2env(mget(.uboin_exports, envir = .pack_for_workers(.uboin_exports, environment())),
+           envir = environment())
+
   # Both loops below are chunked so progress_callback can fire every
   # progress_chunk replicates instead of only once per arm; the backend
   # stays open and each chunk still dispatches across all workers.
@@ -639,8 +647,7 @@ run_headtohead <- function(theta_true, model = "M1",
   for (ci in seq_along(dl_starts)) {
     lo <- dl_starts[ci]; hi <- min(lo + progress_chunk - 1, length(dlord_data))
     dl_chunks[[ci]] <- foreach(d = dlord_data[lo:hi], .combine = rbind,
-                               .packages = "stats",
-                               .export = .uboin_exports) %do_or_dopar% {
+                               .packages = "stats") %do_or_dopar% {
       .design_row(d$x, d$n1, d$n2, d$n3, model, theta_true, Gamma, Delta)
     }
     if (!is.null(progress_callback)) progress_callback(hi - lo + 1)
@@ -653,8 +660,8 @@ run_headtohead <- function(theta_true, model = "M1",
   ub_chunks <- vector("list", length(ub_starts))
   for (ci in seq_along(ub_starts)) {
     lo <- ub_starts[ci]; hi <- min(lo + progress_chunk - 1, length(uboin_seeds))
-    ub_chunks[[ci]] <- foreach(sd = uboin_seeds[lo:hi], .packages = "stats",
-                               .export = .uboin_exports) %do_or_dopar% {
+    ub_chunks[[ci]] <- foreach(sd = uboin_seeds[lo:hi],
+                               .packages = "stats") %do_or_dopar% {
       tr <- run_uboin3_trial(theta_true, x_doses, model = model,
                              Gamma = Gamma, Delta = Delta, psi = psi,
                              cohort_size = cohort_size, s1 = s1, s2 = s2,
@@ -717,6 +724,10 @@ run_decision_rules <- function(theta_true, model = "M1", x_doses = 1:5,
   cl <- .open_backend(n_cores); on.exit(if (!is.null(cl)) stopCluster(cl), add = TRUE)
   `%do_or_dopar%` <- if (is.null(cl)) foreach::`%do%` else foreach::`%dopar%`
 
+  # Compact the worker payload — see .pack_for_workers() and run_headtohead().
+  list2env(mget(.uboin_exports, envir = .pack_for_workers(.uboin_exports, environment())),
+           envir = environment())
+
   message(sprintf("[Decision rules | %s] %d reps (adaptive, seeded)", model, N_sim))
   # Chunked so progress_callback can fire every progress_chunk replicates
   # instead of only once for the whole study; the backend stays open and
@@ -725,8 +736,8 @@ run_decision_rules <- function(theta_true, model = "M1", x_doses = 1:5,
   res_chunks  <- vector("list", length(seed_starts))
   for (ci in seq_along(seed_starts)) {
     lo <- seed_starts[ci]; hi <- min(lo + progress_chunk - 1, length(seeds))
-    res_chunks[[ci]] <- foreach(sd = seeds[lo:hi], .combine = rbind, .packages = "stats",
-                                .export = .uboin_exports) %do_or_dopar% {
+    res_chunks[[ci]] <- foreach(sd = seeds[lo:hi], .combine = rbind,
+                                .packages = "stats") %do_or_dopar% {
       tr <- run_uboin3_trial(theta_true, x_doses, model = model,
                              Gamma = Gamma, Delta = Delta, psi = psi,
                              cohort_size = cohort_size, s1 = s1, s2 = s2,

@@ -347,6 +347,65 @@ pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
   out
 }
 
+#' Default worker count when `n_cores` is left unspecified (the UI's "0 = auto")
+#'
+#' PHYSICAL cores, not detectCores()'s logical count. On a hyperthreaded box the
+#' logical count is double the physical one, and each extra worker costs a full
+#' R process spawn plus its share of the per-call broadcast, for throughput that
+#' has already plateaued: measured on a 16-logical / 8-physical machine, the
+#' default Run takes 20.7 s on 8 workers and 20.9 s on 15. Falls back to the
+#' logical count on platforms where detectCores(logical = FALSE) returns NA.
+#'
+#' Single source of truth for "auto" — .open_backend() in uboin3_sim.R and the
+#' Simulation tab's help text both defer to this, so the UI can never disagree
+#' with the cluster that actually gets spawned.
+default_worker_cores <- function() {
+  phys <- parallel::detectCores(logical = FALSE)
+  if (is.na(phys)) phys <- parallel::detectCores()
+  max(1L, as.integer(phys))
+}
+
+#' Rebind engine objects into a compact environment for parallel export
+#'
+#' foreach/doParallel broadcasts the exported objects to EVERY worker on EVERY
+#' `%dopar%` call. It shrinks an exported function down to its own small export
+#' environment only when the function's closure environment is `.GlobalEnv` or
+#' the calling frame (see doParallel:::doParallelSNOW). Shiny's runApp()
+#' evaluates app.R in a private environment, so when this file is sourced from
+#' the app the engine functions close over THAT environment — which also holds
+#' the UI object and every app-level helper. The closure is then left intact
+#' and the whole app environment is serialised to each worker on each call:
+#' measured at 1.4 MB per worker per foreach call, versus 14 KB when the same
+#' functions live in the global environment.
+#'
+#' Because that cost is paid per WORKER, it grows with the worker count and
+#' cancels out the compute the extra workers buy — which is why raising the
+#' core count stopped making the app faster (measured: 4 cores 14.4 s, 8 cores
+#' 19.8 s, 15 cores 24.8 s for the same MLE study). Rebinding into an
+#' environment whose parent is globalenv() cuts the payload to ~0.1 MB and
+#' restores scaling (4 cores 8.6 s, 8 cores 6.4 s).
+#'
+#' Nested functions are rebound too — CR_MODELS is a plain list holding G/g
+#' closures, so it drags the app environment along just as a bare function does.
+#'
+#' @param nms Character vector of object names to pack
+#' @param src Environment to read them from (normally the caller's frame,
+#'   which inherits from wherever this file was sourced)
+#' @return A new environment, parented to globalenv(), holding the rebound
+#'   copies. Every packed function closes over it, so callers only need to make
+#'   the entry-point functions visible to foreach — their dependencies travel
+#'   inside this environment rather than as separate exports.
+.pack_for_workers <- function(nms, src) {
+  e <- new.env(parent = globalenv())
+  rebind <- function(v) {
+    if (is.function(v)) { environment(v) <- e; return(v) }
+    if (is.list(v)) { for (i in seq_along(v)) v[[i]] <- rebind(v[[i]]); return(v) }
+    v
+  }
+  for (nm in nms) assign(nm, rebind(get(nm, envir = src, inherits = TRUE)), envir = e)
+  e
+}
+
 #' Run a full Monte Carlo simulation study (estimation only)
 #'
 #' Consumes pre-generated datasets from pregenerate_datasets() — data
@@ -361,7 +420,7 @@ pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
 #' @param Gamma          Toxicity threshold (default 0.2)
 #' @param Delta          Efficacy/neutrality threshold (default 0.2)
 #' @param stability_lim  Discard replicates where |target| > this (default Inf)
-#' @param n_cores        Worker cores; NULL = detectCores() - 1
+#' @param n_cores        Worker cores; NULL = default_worker_cores() (physical)
 #' @param model          CR efficacy model: "M1".."M4" (default "M1" logistic)
 #' @return data.frame with columns:
 #'         method, model, n, exists, theta1-4, MinED, OBD, MTD
@@ -398,19 +457,27 @@ run_simulation <- function(
     names(CR_MODELS)[which(hit)[1]]
   }
 
-  cores <- if (is.null(n_cores)) max(1L, parallel::detectCores() - 1L) else n_cores
+  cores <- if (is.null(n_cores)) default_worker_cores() else n_cores
   cl    <- makeCluster(cores)
   registerDoParallel(cl)
   on.exit(stopCluster(cl), add = TRUE)   # always clean up, even on error
 
   # Functions / objects that workers need (data generation is NOT among them —
-  # workers only ever estimate already-generated data)
+  # workers only ever estimate already-generated data). Packed into a compact
+  # environment and rebound into this frame so foreach picks up the packed
+  # copies: see .pack_for_workers() for why the un-packed originals make the
+  # broadcast ~100x bigger under Shiny. The four entry points named in the
+  # %dopar% body below are all foreach needs to discover — their dependencies
+  # (fit_eff_optim, CR_MODELS, F_tox, ...) ride along inside the packed
+  # environment, so no .export argument is required.
   exports <- c(
     "get_target_doses", "passes_filter",
     "estimate_mle", "estimate_fmle", "fit_eff_optim",
     "calc_firth_penalty", "neg_penalized_ll",
     "resolve_model", "CR_MODELS", "F_tox", "f_tox"
   )
+  list2env(mget(exports, envir = .pack_for_workers(exports, environment())),
+           envir = environment())
   pkgs <- if (method == "MLE") c("detectseparation") else character(0)
 
   n_sizes      <- as.numeric(names(sim_data))
@@ -435,8 +502,7 @@ run_simulation <- function(
       chunk_results[[ci]] <- foreach(
         d         = datasets[lo:hi],
         .combine  = rbind,
-        .packages = pkgs,
-        .export   = exports
+        .packages = pkgs
       ) %dopar% {
 
         # --- Estimation (method-specific) on already-generated data ---
