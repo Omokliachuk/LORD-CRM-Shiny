@@ -1,0 +1,1171 @@
+# =============================================================================
+# dose_sim_v2.R
+# Unified MLE / FMLE Simulation Study for Phase I-II Dose-Finding
+# =============================================================================
+# Both estimators share:
+#   - identical data-generation
+#   - identical biological filter  (theta2 > 0, theta4 > 0)
+#   - identical target-dose plug-in (MTD, OBD, MinED)
+#   - identical OC summary & plots
+#
+# They differ only in the *estimation step*, isolated in two thin
+# estimator functions: estimate_mle() and estimate_fmle().
+# Pass method = "MLE" or method = "FMLE" to run_simulation().
+# =============================================================================
+
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(doParallel)
+  library(foreach)
+  library(detectseparation)   # only used by MLE path
+})
+
+
+# =============================================================================
+# SECTION 0 — Link Functions & Contingent-Response Model Registry
+# =============================================================================
+# The toxicity probability is ALWAYS modelled with the logistic link
+#   F(z) = e^z / (1 + e^z).
+# The conditional efficacy probability G(z) is one of four links (paper M1-M4):
+#   M1  Logistic                G(z) = e^z/(1+e^z)
+#   M2  Probit                  G(z) = Phi(z)
+#   M3  Exponential             G(z) = 1 - e^{-z},  z > 0   (else 0)
+#   M4  Negative extreme value  G(z) = 1 - exp(-e^z)        (complementary log-log)
+#
+# Each registry entry supplies:
+#   label     human-readable name
+#   G, g      efficacy CDF and its density (g = dG/dz), needed for the score,
+#             Firth penalty, and target-dose equations
+#   glm_link  binomial() link name for the MLE efficacy fit, or NA when the
+#             link is not a standard GLM family (M3) and optim must be used
+#   z_lower   lower bound of the support of z for G (finite only for M3),
+#             used to keep root-finding inside the valid domain
+
+# --- Toxicity link (fixed: logistic) ----------------------------------------
+F_tox <- function(z) plogis(z)                    # 1 / (1 + e^{-z})
+f_tox <- function(z) { p <- plogis(z); p * (1 - p) }
+
+# --- Efficacy model registry (M1-M4) ----------------------------------------
+CR_MODELS <- list(
+  M1 = list(
+    label    = "Logistic",
+    G        = function(z) plogis(z),
+    g        = function(z) { p <- plogis(z); p * (1 - p) },
+    glm_link = "logit",
+    z_lower  = -Inf
+  ),
+  M2 = list(
+    label    = "Probit",
+    G        = function(z) pnorm(z),
+    g        = function(z) dnorm(z),
+    glm_link = "probit",
+    z_lower  = -Inf
+  ),
+  M3 = list(
+    label    = "Exponential",
+    G        = function(z) ifelse(z > 0, 1 - exp(-z), 0),
+    g        = function(z) ifelse(z > 0, exp(-z),     0),
+    glm_link = NA_character_,          # not a standard GLM family
+    z_lower  = 0
+  ),
+  M4 = list(
+    label    = "Negative extreme value",
+    G        = function(z) 1 - exp(-exp(z)),
+    g        = function(z) exp(z) * exp(-exp(z)),
+    glm_link = "cloglog",
+    z_lower  = -Inf
+  )
+)
+
+#' Resolve a model argument (registry key "M1".."M4", a label, or an already
+#' resolved list) to a CR_MODELS entry. Defaults to M1 (logistic).
+resolve_model <- function(model = "M1") {
+  if (is.list(model) && !is.null(model$G)) return(model)
+  if (is.character(model)) {
+    if (model %in% names(CR_MODELS)) return(CR_MODELS[[model]])
+    hit <- vapply(CR_MODELS, function(m) identical(m$label, model), logical(1))
+    if (any(hit)) return(CR_MODELS[[which(hit)[1]]])
+  }
+  CR_MODELS[["M1"]]
+}
+
+
+# =============================================================================
+# SECTION 1 — Shared Analytical Helpers
+# =============================================================================
+
+#' Compute MTD, OBD, and MinED from a theta vector
+#'
+#' Toxicity is logistic; efficacy uses the link G supplied by `model`.
+#'
+#' @param theta  Numeric(4): (theta1, theta2, theta3, theta4)
+#' @param Gamma  Toxicity threshold for MTD  (default 0.2)
+#' @param Delta  Neutrality threshold for MinED (default 0.2)
+#' @param model  CR efficacy model: "M1".."M4", a label, or a registry entry
+#' @return Named numeric(3): MinED, OBD, MTD
+get_target_doses <- function(theta, Gamma = 0.2, Delta = 0.2, model = "M1") {
+  m  <- resolve_model(model)
+  G  <- m$G; g <- m$g
+  t1 <- theta[1]; t2 <- theta[2]; t3 <- theta[3]; t4 <- theta[4]
+
+  # MTD: closed form of logit(Gamma) = t3 + t4*d  (logistic toxicity)
+  mtd <- (log(Gamma / (1 - Gamma)) - t3) / t4
+
+  # OBD: root of d/dd pi2(d) = 0.  With logistic toxicity the first-order
+  # condition simplifies to  g(z1)*t2 - G(z1)*F(z2)*t4 = 0.
+  # For links with bounded support (M3) restrict the lower search bound to the
+  # valid domain (z1 > z_lower) to avoid the flat g==0 region.
+  lo <- -15
+  if (is.finite(m$z_lower) && t2 > 0) lo <- max(lo, (m$z_lower - t1) / t2 + 1e-6)
+  obd <- tryCatch(
+    uniroot(function(d) {
+      z1 <- t1 + t2 * d; z2 <- t3 + t4 * d
+      g(z1) * t2 - G(z1) * F_tox(z2) * t4
+    }, interval = c(lo, 20))$root,
+    error = function(e) NA_real_
+  )
+
+  # MinED: pi1(d) = (1 - G(z1)) * (1 - F(z2)) = Delta
+  mined <- tryCatch(
+    uniroot(function(d) {
+      z1 <- t1 + t2 * d; z2 <- t3 + t4 * d
+      (1 - G(z1)) * (1 - F_tox(z2)) - Delta
+    }, interval = c(-15, 20))$root,
+    error = function(e) NA_real_
+  )
+
+  c(MinED = mined, OBD = obd, MTD = mtd)
+}
+
+#' Generate one replicate of trinomial dose-response data (vectorised)
+#'
+#' @param theta_true  True parameter vector length-4
+#' @param x_k         Dose levels
+#' @param n_k         Per-dose sample sizes
+#' @param model       CR efficacy model: "M1".."M4", a label, or a registry entry
+#' @return data.frame with columns x, n1, n2, n3
+generate_data <- function(theta_true, x_k, n_k, model = "M1") {
+  m  <- resolve_model(model)
+  z1 <- theta_true[1] + theta_true[2] * x_k
+  z2 <- theta_true[3] + theta_true[4] * x_k
+  G  <- m$G(z1)                       # efficacy link (model-specific)
+  H  <- F_tox(z2)                     # toxicity link (logistic)
+
+  counts <- mapply(
+    function(g, h, n) rmultinom(1, n, c((1-g)*(1-h), g*(1-h), h)),
+    G, H, n_k
+  )
+  data.frame(x = x_k, n1 = counts[1,], n2 = counts[2,], n3 = counts[3,])
+}
+
+#' Shared biological + stability filter applied after estimation
+#'
+#' @param theta_est  Estimated parameter vector
+#' @param targets    Named numeric(3) from get_target_doses()
+#' @param stability_limit  Absolute cap on target dose values
+#' @return TRUE if estimates are acceptable
+passes_filter <- function(theta_est, targets, stability_limit = Inf) {
+  if (theta_est[2] <= 0 || theta_est[4] <= 0)           return(FALSE)
+  if (any(is.na(targets)))                               return(FALSE)
+  if (is.finite(stability_limit) &&
+      any(abs(targets) > stability_limit))               return(FALSE)
+  TRUE
+}
+
+
+# =============================================================================
+# SECTION 2 — Estimator-Specific Functions
+# =============================================================================
+
+# --- 2a. Firth penalty (FMLE only) ------------------------------------------
+
+#' Log-determinant Firth penalty: 0.5 * log|I_eff| + 0.5 * log|I_tox|
+#'
+#' Efficacy information weight  w_e = (1 - F(z2)) * g(z1)^2 / (G(z1)(1-G(z1))),
+#' toxicity information weight  w_t = f(z2) = F(z2)(1 - F(z2)).
+#' For the logistic efficacy link this reduces to the original expression.
+calc_firth_penalty <- function(theta, x_k, n_k, model = "M1") {
+  m   <- resolve_model(model)
+  z1  <- theta[1] + theta[2] * x_k
+  z2  <- theta[3] + theta[4] * x_k
+  G1  <- pmin(pmax(m$G(z1), 1e-12), 1 - 1e-12)
+  g1  <- m$g(z1)
+  Fz  <- F_tox(z2)
+  w_e <- (1 - Fz) * (g1^2 / (G1 * (1 - G1)))
+  w_t <- Fz * (1 - Fz)
+  X   <- cbind(1, x_k)
+  Me  <- t(X) %*% (n_k * w_e * X)
+  Mt  <- t(X) %*% (n_k * w_t * X)
+  0.5 * (determinant(Me, logarithm = TRUE)$modulus +
+           determinant(Mt, logarithm = TRUE)$modulus)
+}
+
+#' Negative penalised log-likelihood (minimised by optim)
+neg_penalized_ll <- function(theta, sim_data, x_k, n_k, model = "M1") {
+  m       <- resolve_model(model)
+  z1      <- theta[1] + theta[2] * sim_data$x
+  z2      <- theta[3] + theta[4] * sim_data$x
+  eps     <- 1e-12
+  G1      <- pmin(pmax(m$G(z1), eps), 1 - eps)   # efficacy link (model-specific)
+  Fz      <- pmin(pmax(F_tox(z2), eps), 1 - eps) # toxicity link (logistic)
+  log_G   <- log(G1);   log_1_G <- log(1 - G1)
+  log_H   <- log(Fz);   log_1_H <- log(1 - Fz)
+  ll <- sum(sim_data$n1 * (log_1_G + log_1_H) +
+              sim_data$n2 * (log_G   + log_1_H) +
+              sim_data$n3 *  log_H)
+  -(ll + calc_firth_penalty(theta, x_k, n_k, model))
+}
+
+# --- 2b. Single-replicate estimator functions --------------------------------
+
+#' Fit a 2-parameter binary regression under an arbitrary efficacy link by
+#' direct likelihood maximisation. Used for the MLE efficacy sub-model when
+#' the link is not a standard GLM family (M3 exponential).
+fit_eff_optim <- function(y, x, G) {
+  nll <- function(b) {
+    p <- pmin(pmax(G(b[1] + b[2] * x), 1e-12), 1 - 1e-12)
+    -sum(y * log(p) + (1 - y) * log(1 - p))
+  }
+  start <- tryCatch(unname(coef(glm(y ~ x, family = binomial()))),
+                    error = function(e) c(0, 0))
+  unname(optim(start, nll, method = "Nelder-Mead")$par)
+}
+
+#' MLE estimator for one replicate
+#'
+#' Fits two independent binary sub-models with a complete-separation pre-check.
+#' Toxicity is logistic; efficacy uses the link implied by `model` (a GLM
+#' family for M1/M2/M4, direct optim for M3). Separation is link-agnostic —
+#' it implies non-existence of the MLE for any monotone link — so the logit
+#' `detect_separation` check is a valid existence oracle for all models.
+#' Returns list(theta_est, valid); valid = FALSE means the replicate is
+#' discarded before biological filtering.
+estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
+  m <- resolve_model(model)
+
+  # Expand aggregated counts to individual observations
+  y_tox <- rep(c(0L, 1L), c(sum(sim_data$n1 + sim_data$n2), sum(sim_data$n3)))
+  x_tox <- c(rep(sim_data$x, sim_data$n1 + sim_data$n2),
+             rep(sim_data$x, sim_data$n3))
+
+  y_eff <- rep(c(0L, 1L), c(sum(sim_data$n1), sum(sim_data$n2)))
+  x_eff <- c(rep(sim_data$x, sim_data$n1),
+             rep(sim_data$x, sim_data$n2))
+
+  # Separation checks (glm with detect_separation method; logit oracle)
+  tox_sep    <- glm(y_tox ~ x_tox, family = binomial(), method = "detect_separation")
+  tox_exists <- !any(is.infinite(coef(tox_sep)))
+
+  eff_exists <- FALSE
+  if (length(unique(y_eff)) > 1) {
+    eff_sep    <- glm(y_eff ~ x_eff, family = binomial(), method = "detect_separation")
+    eff_exists <- !any(is.infinite(coef(eff_sep)))
+  }
+
+  if (!tox_exists || !eff_exists) return(list(theta_est = NULL, valid = FALSE))
+
+  # Toxicity sub-model: always logistic
+  est_tox <- unname(coef(glm(y_tox ~ x_tox, family = binomial())))
+
+  # Efficacy sub-model: link-specific
+  est_eff <- if (!is.na(m$glm_link)) {
+    unname(coef(glm(y_eff ~ x_eff, family = binomial(link = m$glm_link))))
+  } else {
+    fit_eff_optim(y_eff, x_eff, m$G)          # M3 exponential
+  }
+
+  list(theta_est = c(est_eff[1], est_eff[2], est_tox[1], est_tox[2]),
+       valid = TRUE)
+}
+
+#' FMLE estimator for one replicate
+#'
+#' Jointly optimises the Firth-penalised log-likelihood over all four
+#' parameters using Nelder-Mead, under the efficacy link implied by `model`.
+estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1") {
+  fit <- optim(
+    par    = theta_init,
+    fn     = neg_penalized_ll,
+    sim_data = sim_data, x_k = x_k, n_k = n_k, model = model,
+    method = "Nelder-Mead",
+    control = list(maxit = 2000, reltol = 1e-8)
+  )
+  list(theta_est = fit$par, valid = TRUE)   # FMLE always returns an estimate
+}
+
+
+# =============================================================================
+# SECTION 3 — Unified Simulation Engine
+# =============================================================================
+
+#' Pre-generate all Monte Carlo replicate datasets for a simulation study
+#'
+#' All randomness in this engine is confined to this one step (the
+#' estimators themselves — glm() and Nelder-Mead optim() — are deterministic
+#' given the data). Generating every replicate's data up front, sequentially,
+#' in the calling (master) process under a single `set.seed(seed)` call makes
+#' the simulation fully reproducible *independent of the parallel backend*:
+#' the result no longer depends on the number of workers, chunk size, or
+#' `%dopar%` scheduling, because no randomness is drawn on the workers.
+#'
+#' It also enables a *paired* comparison between estimation methods: calling
+#' this once and passing the same result to run_simulation() for both "MLE"
+#' and "FMLE" guarantees both methods see byte-identical simulated datasets
+#' at every replicate and every n, so any difference in results reflects only
+#' the estimator, not sampling variability in the underlying data.
+#'
+#' @param N_sim       Number of replicates per n
+#' @param n_sizes     Vector of total sample sizes to evaluate
+#' @param x_k         Dose levels
+#' @param rho_k       Allocation proportions (must sum to 1)
+#' @param theta_true  True parameter vector length-4
+#' @param model       CR efficacy model: "M1".."M4" (default "M1" logistic)
+#' @param seed        RNG seed (NULL = do not call set.seed(); inherit caller's RNG state)
+#' @return A list, one element per n_sizes value (named by n as character),
+#'         each a list of N_sim data.frames as returned by generate_data();
+#'         each element carries an "n_k" attribute (the per-dose sample sizes
+#'         used to generate it).
+pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
+                                 model = "M1", seed = NULL) {
+  if (!is.null(seed)) set.seed(seed)
+
+  out <- vector("list", length(n_sizes))
+  names(out) <- as.character(n_sizes)
+
+  for (idx in seq_along(n_sizes)) {
+    n_val <- n_sizes[idx]
+    # Correct rounding so sum(n_k) == n_val exactly
+    n_k <- round(n_val * rho_k)
+    n_k[length(n_k)] <- n_val - sum(n_k[-length(n_k)])
+
+    datasets <- lapply(seq_len(N_sim), function(s) {
+      generate_data(theta_true, x_k, n_k, model = model)
+    })
+    attr(datasets, "n_k") <- n_k
+    out[[idx]] <- datasets
+  }
+  out
+}
+
+#' Run a full Monte Carlo simulation study (estimation only)
+#'
+#' Consumes pre-generated datasets from pregenerate_datasets() — data
+#' generation is deliberately *not* performed here, so that "MLE" and "FMLE"
+#' calls sharing the same `sim_data` argument are directly paired (see
+#' pregenerate_datasets() for why).
+#'
+#' @param method         "MLE" or "FMLE"
+#' @param sim_data       Output of pregenerate_datasets()
+#' @param x_k            Dose levels (must match those used to build sim_data)
+#' @param theta_true     True parameter vector length-4 (used as the FMLE optimizer start)
+#' @param Gamma          Toxicity threshold (default 0.2)
+#' @param Delta          Efficacy/neutrality threshold (default 0.2)
+#' @param stability_lim  Discard replicates where |target| > this (default Inf)
+#' @param n_cores        Worker cores; NULL = detectCores() - 1
+#' @param model          CR efficacy model: "M1".."M4" (default "M1" logistic)
+#' @return data.frame with columns:
+#'         method, model, n, exists, theta1-4, MinED, OBD, MTD
+run_simulation <- function(
+    method,
+    sim_data,
+    x_k,
+    theta_true,
+    Gamma          = 0.2,
+    Delta          = 0.2,
+    stability_lim  = Inf,
+    n_cores        = NULL,
+    model          = "M1"
+) {
+  method <- match.arg(toupper(method), c("MLE", "FMLE"))
+
+  # Normalise the model to a registry code ("M1".."M4") for the output column
+  m_entry <- resolve_model(model)
+  m_code  <- if (is.character(model) && model %in% names(CR_MODELS)) {
+    model
+  } else {
+    hit <- vapply(CR_MODELS, function(mm) identical(mm$label, m_entry$label),
+                  logical(1))
+    names(CR_MODELS)[which(hit)[1]]
+  }
+
+  cores <- if (is.null(n_cores)) max(1L, parallel::detectCores() - 1L) else n_cores
+  cl    <- makeCluster(cores)
+  registerDoParallel(cl)
+  on.exit(stopCluster(cl), add = TRUE)   # always clean up, even on error
+
+  # Functions / objects that workers need (data generation is NOT among them —
+  # workers only ever estimate already-generated data)
+  exports <- c(
+    "get_target_doses", "passes_filter",
+    "estimate_mle", "estimate_fmle", "fit_eff_optim",
+    "calc_firth_penalty", "neg_penalized_ll",
+    "resolve_model", "CR_MODELS", "F_tox", "f_tox"
+  )
+  pkgs <- if (method == "MLE") c("detectseparation") else character(0)
+
+  n_sizes      <- as.numeric(names(sim_data))
+  results_list <- vector("list", length(n_sizes))
+
+  for (idx in seq_along(n_sizes)) {
+    n_val    <- n_sizes[idx]
+    datasets <- sim_data[[idx]]
+    n_k      <- attr(datasets, "n_k")
+    message(sprintf("[%s | %s] Processing n = %d (N_sim = %d, pre-generated)",
+                    method, m_code, n_val, length(datasets)))
+
+    sim_mat <- foreach(
+      d         = datasets,
+      .combine  = rbind,
+      .packages = pkgs,
+      .export   = exports
+    ) %dopar% {
+
+      # --- Estimation (method-specific) on already-generated data ---
+      est <- if (method == "MLE") {
+        estimate_mle(d, x_k, n_k, model = model)
+      } else {
+        estimate_fmle(d, x_k, n_k, theta_init = theta_true, model = model)
+      }
+
+      if (!est$valid) return(c(exists = 0L, rep(NA_real_, 7)))
+
+      # --- Shared post-estimation steps ---
+      targets <- get_target_doses(est$theta_est, Gamma = Gamma, Delta = Delta,
+                                  model = model)
+
+      if (!passes_filter(est$theta_est, targets, stability_lim)) {
+        return(c(exists = 0L, rep(NA_real_, 7)))
+      }
+
+      c(exists = 1L, est$theta_est, targets)
+    }
+
+    colnames(sim_mat) <- c("exists", paste0("theta", 1:4), "MinED", "OBD", "MTD")
+    results_list[[idx]] <- as.data.frame(sim_mat) |>
+      mutate(n = n_val, method = method, model = m_code)
+  }
+
+  bind_rows(results_list)
+}
+
+
+# =============================================================================
+# SECTION 3.5 — D-LORD: Restricted D-optimal Design & GET Sensitivity
+# =============================================================================
+# Locally Optimal Restricted Design (D-LORD): the restricted D-optimal design
+# for theta, subject to the safety restriction that design doses not exceed
+# the MTD (paper Section 3.1). Verified against the General Equivalence
+# Theorem (GET) via the sensitivity function phi(d;xi) = tr[M(xi)^-1 mu(d)] - p
+# (Kiefer & Wolfowitz, 1960), which must be <= 0 throughout the restricted
+# domain [x_L, MTD], with equality exactly at xi's support points.
+#
+# Because the elemental FIM mu(d,theta) is block-diagonal (efficacy block +
+# toxicity block; see get eFIM, paper Section 2.2) and each block is a rank-1
+# outer product w(d)*x*x^T, the trace collapses to:
+#   phi(d;xi) = w_E(d)*x(d)'M_E(xi)^-1*x(d) + w_T(d)*x(d)'M_T(xi)^-1*x(d) - 4
+# where x(d) = (1,d)', and M_E/M_T are the (rho-weighted) 2x2 efficacy/
+# toxicity FIM blocks of the candidate design xi. These weights are the same
+# w_e/w_t used by calc_firth_penalty() (elemental, i.e. per-observation,
+# rather than per-cohort-n_k).
+
+#' Elemental (per-observation) efficacy information weight at a single dose
+eff_info_weight <- function(d, theta, model = "M1") {
+  m  <- resolve_model(model)
+  z1 <- theta[1] + theta[2] * d
+  z2 <- theta[3] + theta[4] * d
+  G1 <- pmin(pmax(m$G(z1), 1e-12), 1 - 1e-12)
+  g1 <- m$g(z1)
+  Fz <- F_tox(z2)
+  (1 - Fz) * g1^2 / (G1 * (1 - G1))
+}
+
+#' Elemental (per-observation) toxicity information weight at a single dose
+#' (toxicity is always logistic, so f(z) = F(z)(1-F(z)))
+tox_info_weight <- function(d, theta) {
+  Fz <- F_tox(theta[3] + theta[4] * d)
+  Fz * (1 - Fz)
+}
+
+#' 2x2 efficacy/toxicity FIM blocks for a design {x_k, rho_k}
+design_fim_blocks <- function(x_k, rho_k, theta, model = "M1") {
+  ME <- matrix(0, 2, 2); MT <- matrix(0, 2, 2)
+  for (i in seq_along(x_k)) {
+    xv <- c(1, x_k[i])
+    ME <- ME + rho_k[i] * eff_info_weight(x_k[i], theta, model) * outer(xv, xv)
+    MT <- MT + rho_k[i] * tox_info_weight(x_k[i], theta)        * outer(xv, xv)
+  }
+  list(ME = ME, MT = MT)
+}
+
+#' Solve for the restricted D-optimal design (D-LORD)
+#'
+#' A 3-point design with x1 = x_L and x3 = MTD (theta/Gamma-implied) pinned
+#' at the extremes of the restricted domain [x_L, MTD] — matching the paper's
+#' observation (Section 3.1) that all four models' D-LORDs share these two
+#' boundary doses — and the interior point x2 plus the allocation weights
+#' rho found by maximizing log|M_E| + log|M_T| (D-optimality on theta; the
+#' block-diagonal FIM makes the log-determinant additive across the efficacy/
+#' toxicity sub-problems, though both blocks share the same support points
+#' and weights, so the two sub-problems remain coupled through the design).
+#'
+#' @param theta_true True parameter vector length-4
+#' @param x_L        Lower bound of the full design space (dose_min)
+#' @param Gamma      Toxicity threshold defining MTD (default 0.2)
+#' @param model      CR efficacy model: "M1".."M4" (default "M1")
+#' @param n_starts   Number of spread restarts for the interior point (robustness)
+#' @return list(x = c(x1,x2,x3), rho = c(rho1,rho2,rho3), logdet = value)
+solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1", n_starts = 6) {
+  x3 <- (log(Gamma / (1 - Gamma)) - theta_true[3]) / theta_true[4]   # MTD
+
+  neg_logdet <- function(par) {
+    x2 <- par[1]
+    if (!is.finite(x2) || x2 <= x_L || x2 >= x3) return(1e6)
+    e    <- exp(par[2:3])
+    rhos <- c(e, 1) / (sum(e) + 1)
+    fb <- design_fim_blocks(c(x_L, x2, x3), rhos, theta_true, model)
+    dE <- tryCatch(determinant(fb$ME, logarithm = TRUE)$modulus, error = function(e) NA_real_)
+    dT <- tryCatch(determinant(fb$MT, logarithm = TRUE)$modulus, error = function(e) NA_real_)
+    if (!is.finite(dE) || !is.finite(dT)) return(1e6)
+    -(dE + dT)
+  }
+
+  starts <- seq(x_L + 0.15 * (x3 - x_L), x3 - 0.15 * (x3 - x_L), length.out = n_starts)
+  best <- NULL
+  for (x2_start in starts) {
+    fit <- optim(c(x2_start, 0, 0), neg_logdet, method = "Nelder-Mead",
+                 control = list(maxit = 3000, reltol = 1e-12))
+    if (is.null(best) || fit$value < best$value) best <- fit
+  }
+  x2   <- best$par[1]
+  e    <- exp(best$par[2:3])
+  rhos <- c(e, 1) / (sum(e) + 1)
+  list(x = c(x_L, x2, x3), rho = rhos, logdet = -best$value)
+}
+
+#' GET sensitivity function phi(d;xi) = tr[M(xi)^-1 mu(d,theta)] - p for a
+#' design xi (list with $x, $rho, as returned by solve_dlord())
+sensitivity_function <- function(d_grid, design, theta, model = "M1") {
+  fb     <- design_fim_blocks(design$x, design$rho, theta, model)
+  ME_inv <- solve(fb$ME); MT_inv <- solve(fb$MT)
+  vapply(d_grid, function(d) {
+    xv <- c(1, d)
+    tE <- eff_info_weight(d, theta, model) * as.numeric(t(xv) %*% ME_inv %*% xv)
+    tT <- tox_info_weight(d, theta)        * as.numeric(t(xv) %*% MT_inv %*% xv)
+    tE + tT - 4
+  }, numeric(1))
+}
+
+
+# =============================================================================
+# SECTION 4 — OC Summary
+# =============================================================================
+
+#' Compute operating characteristics from simulation output
+#'
+#' @param results     data.frame returned by run_simulation()
+#' @param theta_true  True parameter vector
+#' @param Gamma       Toxicity threshold (default 0.2)
+#' @param Delta       Efficacy/neutrality threshold (default 0.2)
+#' @param model       CR efficacy model: "M1".."M4" (default "M1" logistic)
+#' @return Tidy data.frame with Rel_Bias, SD, RMSE, N_Ascertained
+compute_oc <- function(results, theta_true, Gamma = 0.2, Delta = 0.2,
+                       model = "M1") {
+  true_targets  <- get_target_doses(theta_true, Gamma, Delta, model = model)
+  true_vals_all <- setNames(
+    c(theta_true, true_targets),
+    c(paste0("theta", 1:4), "MinED", "OBD", "MTD")
+  )
+  
+  results |>
+    filter(exists == 1) |>
+    pivot_longer(
+      cols      = c(starts_with("theta"), "MinED", "OBD", "MTD"),
+      names_to  = "parameter",
+      values_to = "estimate"
+    ) |>
+    mutate(true_val = true_vals_all[parameter]) |>
+    group_by(method, n, parameter) |>
+    summarise(
+      N_Ascertained = sum(!is.na(estimate)),
+      Mean          = mean(estimate, na.rm = TRUE),
+      Rel_Bias      = (mean(estimate, na.rm = TRUE) - first(true_val)) / abs(first(true_val)),
+      SD            = sd(estimate, na.rm = TRUE),
+      RMSE          = sqrt(mean((estimate - first(true_val))^2, na.rm = TRUE)),
+      .groups       = "drop"
+    )
+}
+
+
+# =============================================================================
+# SECTION 5 — Plotting
+# =============================================================================
+
+#' Plot histograms of theta-component estimates with true-value reference lines
+#'
+#' @param results    data.frame from run_simulation()
+#' @param oc         data.frame from compute_oc()
+#' @param theta_true True parameter vector
+plot_theta <- function(results, oc, theta_true) {
+  method_label <- unique(results$method)
+  model_tag    <- if ("model" %in% names(results))
+    sprintf(" (%s)", resolve_model(unique(results$model)[1])$label) else ""
+
+  results |>
+    filter(exists == 1) |>
+    pivot_longer(starts_with("theta"), names_to = "parameter", values_to = "estimate") |>
+    ggplot(aes(x = estimate)) +
+    geom_histogram(bins = 30, fill = "steelblue", color = "white") +
+    facet_grid(n ~ parameter, scales = "free_x") +
+    geom_vline(
+      data = data.frame(parameter = paste0("theta", 1:4), true_val = theta_true),
+      aes(xintercept = true_val), color = "red", linetype = "dashed"
+    ) +
+    geom_text(
+      data = filter(oc, parameter %in% paste0("theta", 1:4)),
+      aes(x = -Inf, y = Inf, label = paste0("N=", N_Ascertained)),
+      hjust = -0.1, vjust = 1.5, size = 3, fontface = "italic"
+    ) +
+    labs(
+      title    = paste0(method_label, model_tag, " — Theta Estimates"),
+      subtitle = "Filtered: theta2 > 0 & theta4 > 0 | Red dashes = true values",
+      x = "Estimate", y = "Count"
+    ) +
+    theme_bw()
+}
+
+#' Plot histograms of plug-in target-dose estimates
+#'
+#' @param results      data.frame from run_simulation()
+#' @param oc           data.frame from compute_oc()
+#' @param true_targets Named numeric(3) from get_target_doses()
+#' @param xlim_range   x-axis limits (default c(-5, 12))
+plot_targets <- function(results, oc, true_targets, xlim_range = c(-5, 12)) {
+  method_label <- unique(results$method)
+  model_tag    <- if ("model" %in% names(results))
+    sprintf(" (%s)", resolve_model(unique(results$model)[1])$label) else ""
+
+  results |>
+    filter(exists == 1) |>
+    pivot_longer(c("MinED", "OBD", "MTD"), names_to = "parameter", values_to = "estimate") |>
+    ggplot(aes(x = estimate)) +
+    geom_histogram(binwidth = 0.5, fill = "darkolivegreen4", color = "white") +
+    facet_grid(n ~ parameter, scales = "free_y") +
+    geom_vline(
+      data = data.frame(parameter = names(true_targets), true_val = as.numeric(true_targets)),
+      aes(xintercept = true_val), color = "red", linetype = "dashed"
+    ) +
+    geom_text(
+      data = filter(oc, parameter %in% c("MinED", "OBD", "MTD")),
+      aes(x = -Inf, y = Inf, label = paste0("N=", N_Ascertained)),
+      hjust = -0.1, vjust = 1.5, size = 3, fontface = "italic"
+    ) +
+    coord_cartesian(xlim = xlim_range) +
+    labs(
+      title    = paste0(method_label, model_tag, " — Target Dose Plug-in Estimates"),
+      subtitle = "Bin width = 0.5 | Red dashes = true values | x-axis capped",
+      x = "Log-Dose Estimate", y = "Count"
+    ) +
+    theme_bw()
+}
+
+
+#' Plot the THEORETICAL trinomial response curves pi1, pi2, pi3 vs log-dose,
+#' faceted by contingent-response efficacy model (M1-M4), using theta_true
+#' directly. Purely analytic — no simulation is involved, so this can be
+#' recomputed instantly whenever theta, Gamma/Delta, or the design change.
+#'
+#' pi1(d) = (1 - G(z1)) * (1 - F(z2))   -- neutrality
+#' pi2(d) = G(z1) * (1 - F(z2))         -- success (efficacy without toxicity)
+#' pi3(d) = F(z2)                       -- toxicity  (F is always logistic)
+#'
+#' @param theta_true True parameter vector length-4
+#' @param Gamma      Toxicity threshold (default 0.2)
+#' @param Delta      Neutrality threshold (default 0.2)
+#' @param x_k        Study design dose levels (e.g. from the Doses tab).
+#'                    Drawn as vertical bars labelled with rho_k.
+#' @param rho_k      Allocation proportions at x_k (same length as x_k).
+#'                    Bar height = rho_k, on the shared 0-1 probability axis.
+#' @param x_L        Lower bound of the design space (dose_min), optional.
+#'                    When supplied together with x_U, drawn as a solid
+#'                    d_min/d_max reference marker (matching the Sensitivity
+#'                    function tab's convention) and folded into the
+#'                    auto-range anchors so it stays in view — does NOT
+#'                    override the dose-grid/axis bounds themselves.
+#' @param x_U        Upper bound of the design space (dose_max), optional.
+#' @param dose_grid  Numeric vector of log-doses to evaluate, shared across
+#'                    all model facets. If NULL, derived from x_k + each
+#'                    model's target doses (+ x_L/x_U, if supplied).
+#' @param models     Registry keys to facet over (default all of "M1".."M4")
+#' @return ggplot object
+plot_pi_theoretical <- function(theta_true,
+                                Gamma     = 0.2,
+                                Delta     = 0.2,
+                                x_k       = NULL,
+                                rho_k     = NULL,
+                                x_L       = NULL,
+                                x_U       = NULL,
+                                dose_grid = NULL,
+                                models    = names(CR_MODELS)) {
+
+  comp_colors <- c(pi1 = "#2c7fb8",   # blue   - neutrality
+                   pi2 = "#27ae60",   # green  - success
+                   pi3 = "#c0392b")   # red    - toxicity
+
+  # --- Target doses per model (closed-form / root-finding; no simulation) --
+  targets_all <- do.call(rbind, lapply(models, function(mk) {
+    m  <- resolve_model(mk)
+    tt <- get_target_doses(theta_true, Gamma = Gamma, Delta = Delta, model = mk)
+    data.frame(
+      model_lab = paste0(mk, ": ", m$label),
+      label     = c("MED", "OBD", "MTD"),
+      d         = as.numeric(tt[c("MinED", "OBD", "MTD")]),
+      color     = c(comp_colors[["pi1"]], comp_colors[["pi2"]], comp_colors[["pi3"]]),
+      stringsAsFactors = FALSE
+    )
+  }))
+
+  # --- Shared dose grid (same x-range in every facet) -----------------------
+  has_bounds <- !is.null(x_L) && !is.null(x_U) && is.finite(x_L) && is.finite(x_U) && x_U > x_L
+  if (is.null(dose_grid)) {
+    anchors   <- c(x_k, targets_all$d, if (has_bounds) c(x_L, x_U))
+    anchors   <- anchors[is.finite(anchors)]
+    rng       <- if (length(anchors)) range(anchors) else c(-2, 6)
+    pad       <- max(0.25 * diff(rng), 1)
+    dose_grid <- seq(rng[1] - pad, rng[2] + pad, length.out = 250)
+  }
+
+  # --- Curves per model on the shared grid ----------------------------------
+  curves_all <- do.call(rbind, lapply(models, function(mk) {
+    m  <- resolve_model(mk)
+    z1 <- theta_true[1] + theta_true[2] * dose_grid
+    z2 <- theta_true[3] + theta_true[4] * dose_grid
+    G  <- m$G(z1)
+    Fz <- F_tox(z2)
+    data.frame(
+      model_lab = paste0(mk, ": ", m$label),
+      d   = dose_grid,
+      pi1 = (1 - G) * (1 - Fz),
+      pi2 = G * (1 - Fz),
+      pi3 = Fz
+    )
+  })) |>
+    tidyr::pivot_longer(c(pi1, pi2, pi3), names_to = "component", values_to = "pi_val") |>
+    dplyr::mutate(color = unname(comp_colors[component]))
+
+  model_labs <- unique(curves_all$model_lab)
+
+  # --- Design doses (from the Design tab) — same across all model facets ---
+  design_df <- NULL
+  if (!is.null(x_k) && length(x_k) > 0) {
+    rho_use   <- if (!is.null(rho_k) && length(rho_k) == length(x_k)) rho_k else NA_real_
+    design_df <- do.call(rbind, lapply(model_labs, function(ml) {
+      data.frame(model_lab = ml, dose = x_k, rho = rho_use)
+    }))
+  }
+  bar_width <- diff(range(dose_grid)) / 45
+
+  # --- MED/MTD threshold connectors: a horizontal dotted segment at the
+  # threshold (Delta/Gamma) reaching from the side where that curve is most
+  # informative in to where it meets the defining curve (pi1 for MED, pi3
+  # for MTD) at the target dose. MED's pi1 is decreasing, so its Delta line
+  # runs in from the left (low-dose) edge; MTD's pi3 is increasing, so its
+  # Gamma line runs in from the right (high-dose) edge, ending at MTD. All
+  # three targets (MED, OBD, MTD) get a full-height vertical reference line
+  # (OBD has no threshold to connect to, since it's an argmax rather than a
+  # level-crossing, so it only gets the vertical line).
+  x_min <- min(dose_grid)
+  x_max <- max(dose_grid)
+  connectors_df <- targets_all[targets_all$label %in% c("MED", "MTD"), ]
+  connectors_df$threshold <- ifelse(connectors_df$label == "MED", Delta, Gamma)
+  connectors_df$x_start   <- ifelse(connectors_df$label == "MED", x_min, x_max)
+
+  p <- ggplot() +
+    # d_min/d_max design-space boundary markers (solid line + square + label),
+    # matching the Sensitivity function tab's convention. Optional — only
+    # drawn when both bounds are supplied. Drawn first so the design-dose
+    # bars (below) sit on top, rather than the boundary line/marker cutting
+    # across the bars.
+    { if (has_bounds)
+      geom_vline(xintercept = c(x_L, x_U), linewidth = 0.6)
+    } +
+    { if (has_bounds)
+      geom_point(data = data.frame(d = c(x_L, x_U)), aes(x = d, y = 0), shape = 15, size = 1.8)
+    } +
+    { if (has_bounds)
+      geom_text(data = data.frame(d = c(x_L, x_U), label = c("d_min", "d_max")),
+                aes(x = d, y = -0.06, label = label), size = 2.6, vjust = 1)
+    } +
+    { if (!is.null(design_df))
+      geom_col(data = design_df, aes(x = dose, y = rho),
+               width = bar_width, fill = "grey60", color = "grey40", alpha = 0.6)
+    } +
+    { if (!is.null(design_df) && !all(is.na(design_df$rho)))
+      geom_text(data = design_df,
+                aes(x = dose, y = rho, label = sprintf("%.3f", rho)),
+                vjust = -0.4, size = 2.8)
+    } +
+    geom_line(data = curves_all,
+              aes(x = d, y = pi_val, color = color, group = component),
+              linewidth = 0.9) +
+    geom_vline(data = targets_all,
+               aes(xintercept = d, color = color),
+               linetype = "dotted", linewidth = 0.6) +
+    geom_segment(data = connectors_df,
+                 aes(x = x_start, xend = d, y = threshold, yend = threshold, color = color),
+                 linetype = "dotted", linewidth = 0.6) +
+    geom_text(data = targets_all,
+              aes(x = d, y = -0.06, label = sprintf("%s\n%.2f", label, d), color = color),
+              size = 2.6, vjust = 1, lineheight = 0.85) +
+    facet_wrap(~ model_lab, ncol = 2) +
+    scale_color_identity() +
+    scale_y_continuous(limits = c(-0.14, 1.02), breaks = seq(0, 1, 0.2)) +
+    coord_cartesian(clip = "off") +
+    labs(
+      title    = if (length(model_labs) == 1) {
+        paste0("Theoretical Trinomial Response Curves — ", model_labs)
+      } else {
+        "Theoretical Trinomial Response Curves by Contingent-Response Model"
+      },
+      subtitle = sprintf(
+        "Curves: blue = π₁ (neutrality), green = π₂ (success), red = π₃ (toxicity)  |  Gray bars = design doses (ρ labelled)  |  Refs: Γ=%.2f, Δ=%.2f",
+        Gamma, Delta),
+      x = "Log-Dose",
+      y = expression(pi[j](d))
+    ) +
+    theme_bw() +
+    theme(plot.margin = margin(8, 12, 16, 8),
+          plot.subtitle = element_text(size = 9))
+
+  # Redundant with the title when only one model is shown — drop the strip.
+  if (length(model_labs) == 1) {
+    p <- p + theme(strip.background = element_blank(),
+                   strip.text       = element_blank())
+  }
+
+  p
+}
+
+
+#' Plot the GET sensitivity function for the restricted D-optimal design
+#' (D-LORD) at the currently selected efficacy model, confirming its local
+#' optimality: phi(d) <= 0 for d in [x_L, MTD], with equality exactly at the
+#' design's support points (black triangles). Purely analytic (one small
+#' internal optimization to find the D-LORD, no simulation).
+#'
+#' Matching the paper's Figure 2: the curve itself is only drawn over the
+#' restricted domain [x_L, MTD] where the theorem applies (it is not defined/
+#' meaningful beyond the design's own support points), while the axis spans
+#' the full design space [x_L, x_U] with a little breathing room past each
+#' end — so d_max appears as a reference boundary with visible blank space
+#' between it and where the curve stops at MTD, rather than the curve
+#' extending (or being clamped) all the way out to d_max.
+#'
+#' @param theta_true True parameter vector length-4
+#' @param x_L        Lower bound of the design space (dose_min)
+#' @param x_U        Upper bound of the design space (dose_max)
+#' @param Gamma      Toxicity threshold (default 0.2)
+#' @param Delta      Neutrality threshold (default 0.2)
+#' @param model      CR efficacy model: "M1".."M4" (default "M1")
+#' @return ggplot object
+plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
+                             model = "M1") {
+  m       <- resolve_model(model)
+  design  <- solve_dlord(theta_true, x_L = x_L, Gamma = Gamma, model = model)
+  targets <- get_target_doses(theta_true, Gamma = Gamma, Delta = Delta, model = model)
+  mtd     <- design$x[3]
+
+  # Curve is only meaningful/defined on the restricted domain [x_L, MTD] —
+  # the design's own support points — NOT the full [x_L, x_U] design space.
+  d_grid   <- seq(x_L, mtd, length.out = 300)
+  phi      <- sensitivity_function(d_grid, design, theta_true, model)
+  curve_df <- data.frame(d = d_grid, phi = phi)
+
+  design_phi <- sensitivity_function(design$x, design, theta_true, model)
+  design_df  <- data.frame(d = design$x, rho = design$rho, phi = design_phi)
+
+  comp_colors <- c(MED = "#2c7fb8", OBD = "#27ae60", MTD = "#c0392b")
+  target_df <- data.frame(
+    label = c("MED", "OBD", "MTD"),
+    d     = as.numeric(targets[c("MinED", "OBD", "MTD")]),
+    color = unname(comp_colors[c("MED", "OBD", "MTD")]),
+    stringsAsFactors = FALSE
+  )
+
+  y_lo  <- min(-1.2, 1.15 * min(curve_df$phi, na.rm = TRUE))
+  y_hi  <- max(0.3, 0.15 * abs(y_lo))
+  y_lab <- y_lo * 0.85    # row for MED/OBD/MTD/d_min/d_max labels, below y=0
+  pad   <- 0.04 * (x_U - x_L)   # small margin beyond dmin/dmax to the panel edge
+
+  p <- ggplot() +
+    geom_hline(yintercept = 0, linetype = "dashed", color = "grey30") +
+    geom_vline(xintercept = c(x_L, x_U), linewidth = 0.6) +   # solid: d_min/d_max
+    geom_vline(xintercept = mtd, color = comp_colors[["MTD"]],
+               linetype = "dashed", linewidth = 0.6) +
+    geom_line(data = curve_df, aes(x = d, y = phi), linewidth = 0.9) +
+    geom_point(data = design_df, aes(x = d, y = phi), shape = 17, size = 3.5) +
+    # Only the interior support point gets its own plain dose label — the
+    # first/last points coincide with d_min/MTD, already labelled below.
+    geom_text(data = design_df[2, , drop = FALSE],
+              aes(x = d, y = phi, label = sprintf("%.2f", d)),
+              vjust = -1.1, size = 3) +
+    geom_vline(data = target_df, aes(xintercept = d, color = color),
+               linetype = "dotted", linewidth = 0.6) +
+    geom_text(data = target_df,
+              aes(x = d, y = y_lab, label = sprintf("%s\n%.2f", label, d), color = color),
+              size = 2.7, vjust = 1, lineheight = 0.85) +
+    annotate("text", x = x_L, y = y_lab, label = "d_min", vjust = 1, size = 2.7) +
+    annotate("text", x = x_U, y = y_lab, label = "d_max", vjust = 1, size = 2.7) +
+    scale_color_identity() +
+    coord_cartesian(xlim = c(x_L - pad, x_U + pad), ylim = c(y_lo, y_hi), clip = "off") +
+    labs(
+      title    = sprintf("GET Sensitivity Function — D-LORD (%s)", m$label),
+      subtitle = sprintf(
+        "φ(d) = tr[M(ξ*)⁻¹μ(d)] − 4 ≤ 0 on [d_min, MTD], = 0 at ▲ design points  |  ρ* = (%s) at x = (%s)",
+        paste(sprintf("%.3f", design$rho), collapse = ", "),
+        paste(sprintf("%.2f", design$x), collapse = ", ")),
+      x = "Log-Dose",
+      y = expression(phi(d))
+    ) +
+    theme_bw() +
+    theme(plot.margin = margin(8, 12, 22, 8),
+          plot.subtitle = element_text(size = 8.5))
+
+  p
+}
+
+
+#' Plot the three trinomial response curves pi1, pi2, pi3 vs log-dose,
+#' faceted by sample size n, with pointwise quantile bands derived from
+#' the simulation's estimated theta-hat distribution.
+#'
+#' pi1(d) = (1 - G(z1)) * (1 - F(z2))   -- neutrality
+#' pi2(d) = G(z1) * (1 - F(z2))         -- success (efficacy without toxicity)
+#' pi3(d) = F(z2)                       -- toxicity
+#'
+#' @param results     data.frame from run_simulation() (single method)
+#' @param theta_true  True parameter vector length-4
+#' @param Gamma       Toxicity threshold (default 0.2)
+#' @param Delta       Neutrality threshold (default 0.2)
+#' @param dose_grid   Numeric vector of log-doses to evaluate. If NULL,
+#'                    a sensible range is derived from the design + targets.
+#' @param x_k         Optional dose levels used in design, used only to
+#'                    pad the default dose_grid range.
+#' @param band_lo     Lower band quantile (default 0.05)
+#' @param band_hi     Upper band quantile (default 0.95)
+#' @return ggplot object
+plot_pi_curves <- function(results, theta_true,
+                           Gamma     = 0.2,
+                           Delta     = 0.2,
+                           dose_grid = NULL,
+                           x_k       = NULL,
+                           band_lo   = 0.05,
+                           band_hi   = 0.95,
+                           model     = "M1") {
+
+  method_label <- unique(results$method)
+  m            <- resolve_model(model)
+
+  # --- Dose grid -----------------------------------------------------------
+  true_targets <- get_target_doses(theta_true, Gamma = Gamma, Delta = Delta,
+                                   model = model)
+  if (is.null(dose_grid)) {
+    anchors <- c(x_k, as.numeric(true_targets))
+    anchors <- anchors[is.finite(anchors)]
+    rng     <- range(anchors, na.rm = TRUE)
+    pad     <- 0.25 * diff(rng)
+    dose_grid <- seq(rng[1] - pad, rng[2] + pad, length.out = 200)
+  }
+  
+  # --- Helper: pi probabilities from a theta vector on the dose grid -------
+  pi_from_theta <- function(theta, d) {
+    z1 <- theta[1] + theta[2] * d
+    z2 <- theta[3] + theta[4] * d
+    G  <- m$G(z1)          # efficacy link (model-specific)
+    Fz <- F_tox(z2)        # toxicity link (logistic)
+    data.frame(
+      d   = d,
+      pi1 = (1 - G) * (1 - Fz),
+      pi2 = G * (1 - Fz),
+      pi3 = Fz
+    )
+  }
+  
+  # --- True curves (same for every n, replicated for faceting) -------------
+  comp_colors <- c(pi1 = "#2c7fb8",   # blue   - neutrality
+                   pi2 = "#27ae60",   # green  - success
+                   pi3 = "#c0392b")   # red    - toxicity
+  
+  true_long <- pi_from_theta(theta_true, dose_grid) |>
+    tidyr::pivot_longer(c(pi1, pi2, pi3), names_to = "component",
+                        values_to = "pi_true") |>
+    dplyr::mutate(color = unname(comp_colors[component]))
+  
+  n_levels <- sort(unique(results$n))
+  true_by_n <- do.call(rbind, lapply(n_levels, function(nv)
+    cbind(true_long, n = nv)))
+  
+  # --- Pointwise quantile bands from estimated thetas ----------------------
+  valid <- dplyr::filter(results, exists == 1) |>
+    dplyr::select(n, theta1, theta2, theta3, theta4)
+  
+  bands_by_n <- do.call(rbind, lapply(n_levels, function(nv) {
+    sub <- dplyr::filter(valid, n == nv)
+    if (nrow(sub) < 2) return(NULL)
+    
+    # For each replicate, evaluate pi_j across dose_grid -> matrices
+    pi1_mat <- matrix(NA_real_, nrow = nrow(sub), ncol = length(dose_grid))
+    pi2_mat <- pi1_mat
+    pi3_mat <- pi1_mat
+    for (i in seq_len(nrow(sub))) {
+      th <- as.numeric(sub[i, c("theta1", "theta2", "theta3", "theta4")])
+      pp <- pi_from_theta(th, dose_grid)
+      pi1_mat[i, ] <- pp$pi1
+      pi2_mat[i, ] <- pp$pi2
+      pi3_mat[i, ] <- pp$pi3
+    }
+    
+    qfun <- function(M) {
+      apply(M, 2, quantile, probs = c(band_lo, band_hi), na.rm = TRUE)
+    }
+    q1 <- qfun(pi1_mat); q2 <- qfun(pi2_mat); q3 <- qfun(pi3_mat)
+    
+    rbind(
+      data.frame(n = nv, component = "pi1", d = dose_grid,
+                 lo = q1[1, ], hi = q1[2, ], color = unname(comp_colors["pi1"])),
+      data.frame(n = nv, component = "pi2", d = dose_grid,
+                 lo = q2[1, ], hi = q2[2, ], color = unname(comp_colors["pi2"])),
+      data.frame(n = nv, component = "pi3", d = dose_grid,
+                 lo = q3[1, ], hi = q3[2, ], color = unname(comp_colors["pi3"]))
+    )
+  }))
+  
+  # --- Target markers (Image-5 style colors) -------------------------------
+  target_df <- data.frame(
+    label = c("MinED", "OBD", "MTD"),
+    d     = as.numeric(true_targets[c("MinED", "OBD", "MTD")]),
+    color = c("#2c7fb8", "#27ae60", "#c0392b"),
+    stringsAsFactors = FALSE
+  )
+  
+  p <- ggplot() +
+    { if (!is.null(bands_by_n))
+      geom_ribbon(data = bands_by_n,
+                  aes(x = d, ymin = lo, ymax = hi,
+                      fill = color, group = component),
+                  alpha = 0.18, color = NA)
+    } +
+    geom_line(data = true_by_n,
+              aes(x = d, y = pi_true, color = color, group = component),
+              linewidth = 0.9) +
+    geom_vline(xintercept = target_df$d[1],
+               color = target_df$color[1],
+               linetype = "dotted", linewidth = 0.6) +
+    geom_vline(xintercept = target_df$d[2],
+               color = target_df$color[2],
+               linetype = "dotted", linewidth = 0.6) +
+    geom_vline(xintercept = target_df$d[3],
+               color = target_df$color[3],
+               linetype = "dotted", linewidth = 0.6) +
+    geom_text(data = target_df[1, , drop = FALSE],
+              aes(x = d, y = -0.04,
+                  label = sprintf("%s\n%.2f", label, d)),
+              color = target_df$color[1],
+              size = 3, vjust = 1, lineheight = 0.85) +
+    geom_text(data = target_df[2, , drop = FALSE],
+              aes(x = d, y = -0.04,
+                  label = sprintf("%s\n%.2f", label, d)),
+              color = target_df$color[2],
+              size = 3, vjust = 1, lineheight = 0.85) +
+    geom_text(data = target_df[3, , drop = FALSE],
+              aes(x = d, y = -0.04,
+                  label = sprintf("%s\n%.2f", label, d)),
+              color = target_df$color[3],
+              size = 3, vjust = 1, lineheight = 0.85) +
+    geom_hline(yintercept = Gamma, color = "#c0392b",
+               linetype = "dotted", alpha = 0.5) +
+    geom_hline(yintercept = Delta, color = "#2c7fb8",
+               linetype = "dotted", alpha = 0.5) +
+    facet_wrap(~ n, labeller = labeller(n = function(x) paste0("n = ", x))) +
+    scale_color_identity() +
+    scale_fill_identity() +
+    scale_y_continuous(limits = c(-0.12, 1.02),
+                       breaks = seq(0, 1, 0.2)) +
+    coord_cartesian(clip = "off") +
+    labs(
+      title    = paste0(method_label, sprintf(" (%s)", m$label),
+                        " \u2014 Trinomial Response Curves vs Log-Dose"),
+      subtitle = sprintf(
+        "Curves: blue = \u03c0\u2081 (neutrality), green = \u03c0\u2082 (success), red = \u03c0\u2083 (toxicity)  |  Bands: %d\u2013%d%% pointwise across estimated \u03b8  |  Refs: \u0393=%.2f, \u0394=%.2f",
+        round(100 * band_lo), round(100 * band_hi), Gamma, Delta),
+      x = "Log-Dose",
+      y = expression(pi[j](d))
+    ) +
+    theme_bw() +
+    theme(plot.margin = margin(8, 12, 16, 8),
+          plot.subtitle = element_text(size = 9))
+  
+  p
+}
+
+
+# =============================================================================
+# SECTION 6 — Execution
+# =============================================================================
+if (FALSE){
+  # Shared design parameters
+  theta_true <- c(0.855, 0.566, -5.768, 1.0)
+  x_design   <- c(-1.20, 2.02, 4.38)
+  rho        <- c(0.28,  0.36,  0.36)
+  n_vals     <- c(30, 45, 60, 90)
+
+  # Efficacy model: "M1" logistic, "M2" probit, "M3" exponential,
+  # "M4" negative extreme value. Toxicity link is always logistic.
+  cr_model   <- "M1"
+
+  true_targets <- get_target_doses(theta_true, model = cr_model)
+
+  # --- Pre-generate the Monte Carlo datasets once, under a fixed seed -------
+  # MLE and FMLE below both consume this SAME sim_data, so their comparison
+  # is paired (see pregenerate_datasets() docs) and reproducible regardless
+  # of the number of parallel workers.
+  seed     <- 42
+  sim_data <- pregenerate_datasets(N_sim = 1000, n_sizes = n_vals,
+                                   x_k = x_design, rho_k = rho,
+                                   theta_true = theta_true,
+                                   model = cr_model, seed = seed)
+
+  # --- Run both estimators on the shared, pre-generated data ---
+  # Set stability_lim = 30 for MLE (matching original), Inf for FMLE (commented
+  # out in original). Adjust as needed.
+
+  results_mle  <- run_simulation("MLE",  sim_data = sim_data,
+                                 x_k = x_design, theta_true = theta_true,
+                                 stability_lim = 30, model = cr_model)
+
+  results_fmle <- run_simulation("FMLE", sim_data = sim_data,
+                                 x_k = x_design, theta_true = theta_true,
+                                 stability_lim = Inf, model = cr_model)
+
+  # Optionally combine for joint analysis
+  results_combined <- bind_rows(results_mle, results_fmle)
+
+  # --- OC Summaries ---
+  oc_mle  <- compute_oc(results_mle,  theta_true, model = cr_model)
+  oc_fmle <- compute_oc(results_fmle, theta_true, model = cr_model)
+  oc_all  <- bind_rows(oc_mle, oc_fmle)
+
+  cat("\n===== MLE Operating Characteristics =====\n")
+  print(as.data.frame(oc_mle),  digits = 4)
+
+  cat("\n===== FMLE Operating Characteristics =====\n")
+  print(as.data.frame(oc_fmle), digits = 4)
+
+  # --- Plots ---
+  print(plot_theta(results_mle,  oc_mle,  theta_true))
+  print(plot_theta(results_fmle, oc_fmle, theta_true))
+
+  print(plot_targets(results_mle,  oc_mle,  true_targets))
+  print(plot_targets(results_fmle, oc_fmle, true_targets))
+
+  print(plot_pi_curves(results_fmle, theta_true, x_k = x_design, model = cr_model))
+}

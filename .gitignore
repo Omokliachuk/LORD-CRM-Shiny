@@ -12,6 +12,8 @@
 !Outputs/**
 !Reports/**
 !Datasets/**
+!Shiny_v1/
+!Shiny_v1/**
 
 # 4. Explicitly allow ONLY your specific root-level files
 !D-LORDs.Rproj
