@@ -70,10 +70,21 @@ resolve_worker_count <- function(n_cores) {
 
 # Contingent-response efficacy models (toxicity link is always logistic).
 # Labels are pulled from the engine's registry so UI and engine stay in sync.
-model_choices <- setNames(
-  names(CR_MODELS),
-  vapply(names(CR_MODELS),
-         function(k) paste0(k, ": ", CR_MODELS[[k]]$label), character(1))
+#
+# CMP_KEY is a fifth pseudo-model: "sweep all four links at once", reproducing
+# the paper's Figures 1-5, each of which grids M1-M4. It is NOT a registry key,
+# so resolve_model() must never see it (it would silently fall back to M1) —
+# every call site guards with is_cmp() first.
+CMP_KEY <- "COMPARE"
+is_cmp  <- function(m) identical(m, CMP_KEY)
+
+model_choices <- c(
+  setNames(
+    names(CR_MODELS),
+    vapply(names(CR_MODELS),
+           function(k) paste0(k, ": ", CR_MODELS[[k]]$label), character(1))
+  ),
+  setNames(CMP_KEY, "Model Comparison (M1-M4)")
 )
 
 
@@ -1414,13 +1425,19 @@ server <- function(input, output, session) {
       cat("(set all four theta values)")
       return()
     }
+    mdl <- input$cr_model %||% "M1"
+    # In comparison mode MED/OBD depend on the efficacy link, so there is no
+    # single answer — show one row per model (MTD is shared, being toxicity-only).
+    mods <- if (is_cmp(mdl)) names(CR_MODELS) else mdl
     tt <- tryCatch(
-      get_target_doses(theta, Gamma = input$Gamma %||% 0.2,
-                       Delta = input$Delta %||% 0.2,
-                       model = input$cr_model %||% "M1"),
+      do.call(rbind, lapply(mods, function(mk)
+        get_target_doses(theta, Gamma = input$Gamma %||% 0.2,
+                         Delta = input$Delta %||% 0.2, model = mk))),
       error = function(e) NULL
     )
-    if (is.null(tt)) cat("(could not compute)") else print(round(tt, 3))
+    if (is.null(tt)) { cat("(could not compute)"); return() }
+    if (is_cmp(mdl)) rownames(tt) <- mods
+    print(round(tt, 3))
   })
 
   # ---- Theoretical pi curve for the currently selected efficacy model ----
@@ -1429,7 +1446,28 @@ server <- function(input, output, session) {
   pi_theoretical_reactive <- reactive({
     theta <- c(input$theta1, input$theta2, input$theta3, input$theta4)
     req(!anyNA(theta))
-    df <- design_rv()
+    df  <- design_rv()
+    mdl <- input$cr_model %||% "M1"
+
+    # Model Comparison: facet all four links and draw EACH model's own D-LORD,
+    # as the paper's Figure 1 does. The design table is deliberately ignored
+    # here — the paper's panels show per-model optimal designs, not one shared
+    # design, and their bars/weights differ accordingly.
+    if (is_cmp(mdl)) {
+      validate(need(!is.na(input$x_L) && !is.na(input$x_U) && input$x_U > input$x_L,
+                    "Set dmin < dmax on the CR Model doses tab."))
+      dz <- solve_dlord_all(theta, x_L = input$x_L, Gamma = input$Gamma %||% 0.2)
+      return(plot_pi_theoretical(
+        theta_true = theta,
+        Gamma      = input$Gamma %||% 0.2,
+        Delta      = input$Delta %||% 0.2,
+        x_L        = input$x_L,
+        x_U        = input$x_U,
+        models     = names(CR_MODELS),
+        designs    = lapply(dz, function(d) if (is.null(d$error)) d else NULL)
+      ))
+    }
+
     plot_pi_theoretical(
       theta_true = theta,
       Gamma      = input$Gamma %||% 0.2,
@@ -1438,7 +1476,7 @@ server <- function(input, output, session) {
       rho_k      = df$rho,
       x_L        = input$x_L,
       x_U        = input$x_U,
-      models     = input$cr_model %||% "M1"
+      models     = mdl
     )
   })
 
@@ -1482,15 +1520,26 @@ server <- function(input, output, session) {
     # solve_dlord() signals that rather than returning a meaningless "best so
     # far"; surface its explanation as a validation message instead of letting
     # a raw error reach the plot panel.
+    mdl <- input$cr_model %||% "M1"
     res <- tryCatch(
-      plot_sensitivity(
-        theta_true = theta,
-        x_L        = x_L,
-        x_U        = x_U,
-        Gamma      = Gamma,
-        Delta      = input$Delta %||% 0.2,
-        model      = input$cr_model %||% "M1"
-      ),
+      if (is_cmp(mdl)) {
+        # Comparison: 2x2 grid, each panel on that model's own D-LORD (paper
+        # Figure 2). A model with no D-optimal design loses its panel and is
+        # named in the caption, rather than sinking the whole grid.
+        plot_sensitivity_grid(
+          theta_true = theta, x_L = x_L, x_U = x_U,
+          Gamma = Gamma, Delta = input$Delta %||% 0.2
+        )
+      } else {
+        plot_sensitivity(
+          theta_true = theta,
+          x_L        = x_L,
+          x_U        = x_U,
+          Gamma      = Gamma,
+          Delta      = input$Delta %||% 0.2,
+          model      = mdl
+        )
+      },
       dlord_illposed = function(e) conditionMessage(e)
     )
     if (is.character(res)) validate(need(FALSE, res))
@@ -1515,6 +1564,10 @@ server <- function(input, output, session) {
     theta_true   = NULL,
     true_targets = NULL,
     model        = default_model,
+    # Populated only by a Model Comparison run: per-model results plus the
+    # model-tagged frames the grid plots consume. NULL in single-model mode,
+    # which is how the renderers below tell the two apart.
+    cmp          = NULL,
     log          = ""
   )
   
@@ -1573,12 +1626,34 @@ server <- function(input, output, session) {
       return()
     }
 
+    # Which efficacy links this run covers. CMP_KEY is not a registry key, so
+    # it must be expanded here — passing it to resolve_model() would silently
+    # fall back to M1 and quietly simulate the wrong thing.
+    cmp        <- is_cmp(input$cr_model)
+    run_models <- if (cmp) names(CR_MODELS) else input$cr_model
+
     # --- Validation: the implied therapeutic window must be well-ordered ---
     # LORDs restrict candidate doses to [MinED, MTD] and expect OBD inside it;
     # some theta/Gamma/Delta combinations do not satisfy MinED <= OBD <= MTD
-    # (or fail to solve for one of the three at all).
-    true_targets <- get_target_doses(inp$theta_true, Gamma = input$Gamma,
-                                     Delta = input$Delta, model = input$cr_model)
+    # (or fail to solve for one of the three at all). MED and OBD depend on the
+    # efficacy link, so in comparison mode this is checked per model; MTD is
+    # toxicity-only and therefore shared.
+    targets_by_model <- lapply(run_models, function(mk)
+      get_target_doses(inp$theta_true, Gamma = input$Gamma,
+                       Delta = input$Delta, model = mk))
+    names(targets_by_model) <- run_models
+    unsolved <- run_models[vapply(targets_by_model, anyNA, logical(1))]
+    if (cmp && length(unsolved) > 0 && length(unsolved) < length(run_models)) {
+      showNotification(
+        sprintf(paste0("Could not solve for MinED/OBD/MTD for %s at the current ",
+                       "theta/Gamma/Delta; %s excluded from the comparison."),
+                paste(unsolved, collapse = ", "),
+                if (length(unsolved) == 1) "it is" else "they are"),
+        type = "warning", duration = 10)
+      run_models       <- setdiff(run_models, unsolved)
+      targets_by_model <- targets_by_model[run_models]
+    }
+    true_targets <- targets_by_model[[1]]
     if (anyNA(true_targets)) {
       showNotification(
         paste0("Could not solve for MinED/OBD/MTD at the current theta/",
@@ -1593,33 +1668,44 @@ server <- function(input, output, session) {
     # meaningful robustness check. Blocking it made a shipped scenario
     # impossible to run. Targets that cannot be solved at all (anyNA above) are
     # still a hard stop, since nothing downstream can use them.
-    ord_tol <- 1e-6
-    if (!(true_targets["MinED"] <= true_targets["OBD"] + ord_tol &&
-          true_targets["OBD"] <= true_targets["MTD"] + ord_tol)) {
+    ord_tol  <- 1e-6
+    ill_ord  <- run_models[vapply(run_models, function(mk) {
+      tt <- targets_by_model[[mk]]
+      !(tt["MinED"] <= tt["OBD"] + ord_tol && tt["OBD"] <= tt["MTD"] + ord_tol)
+    }, logical(1))]
+    if (length(ill_ord) > 0) {
+      tt <- targets_by_model[[ill_ord[1]]]
       showNotification(
-        sprintf(paste0("MinED <= OBD <= MTD does not hold for the current ",
-                       "theta/Gamma/Delta (MinED=%.3f, OBD=%.3f, MTD=%.3f) — ",
-                       "the therapeutic window is not well-ordered. Running ",
-                       "anyway; interpret the target-dose summaries with care."),
-               true_targets["MinED"], true_targets["OBD"], true_targets["MTD"]),
+        sprintf(paste0("MinED <= OBD <= MTD does not hold%s at the current ",
+                       "theta/Gamma/Delta (e.g. %s: MinED=%.3f, OBD=%.3f, ",
+                       "MTD=%.3f) — the therapeutic window is not well-ordered. ",
+                       "Running anyway; interpret the target-dose summaries ",
+                       "with care."),
+               if (cmp) sprintf(" for %s", paste(ill_ord, collapse = ", ")) else "",
+               ill_ord[1], tt["MinED"], tt["OBD"], tt["MTD"]),
         type = "warning", duration = 10)
     }
 
     # --- Validation: the D-LORD design ('CR Model doses' tab) ---
-    if (length(inp$x_k) < 2) {
-      showNotification("Need at least 2 dose levels (CR Model doses tab).",
-                       type = "error"); return()
-    }
-    if (length(inp$x_k) != length(inp$rho_k)) {
-      showNotification("dose and rho must have same length.", type = "error"); return()
-    }
-    if (any(!is.finite(inp$rho_k))) {
-      showNotification("Some rho cells are blank — fill them or click 'Normalize ρ' on the CR Model doses tab.",
-                       type = "error"); return()
-    }
-    if (abs(sum(inp$rho_k) - 1) > RHO_TOL) {
-      showNotification("rho must sum to 1 (click 'Normalize ρ' on the CR Model doses tab).",
-                       type = "error"); return()
+    # Skipped in comparison mode: there the design is not taken from the table
+    # at all, it is solved per model (each panel of the paper's Figures 1-5 uses
+    # that model's own D-LORD), so the table's contents are irrelevant.
+    if (!cmp) {
+      if (length(inp$x_k) < 2) {
+        showNotification("Need at least 2 dose levels (CR Model doses tab).",
+                         type = "error"); return()
+      }
+      if (length(inp$x_k) != length(inp$rho_k)) {
+        showNotification("dose and rho must have same length.", type = "error"); return()
+      }
+      if (any(!is.finite(inp$rho_k))) {
+        showNotification("Some rho cells are blank — fill them or click 'Normalize ρ' on the CR Model doses tab.",
+                         type = "error"); return()
+      }
+      if (abs(sum(inp$rho_k) - 1) > RHO_TOL) {
+        showNotification("rho must sum to 1 (click 'Normalize ρ' on the CR Model doses tab).",
+                         type = "error"); return()
+      }
     }
     if (length(est_methods) > 0) {
       # Strict format check on the RAW string: one or more positive integers
@@ -1651,7 +1737,9 @@ server <- function(input, output, session) {
     # so its 2.02 and 4.38 both sit above it. The D-Optimal button makes the
     # same point, but only when pressed; this covers a scenario that is loaded
     # and run without ever touching that button.
-    over_idx <- which(inp$x_k > true_targets[["MTD"]] + ord_tol)
+    # Not applicable in comparison mode: solve_dlord() optimises over
+    # [x_L, MTD] by construction, so a solved design can never exceed the MTD.
+    over_idx <- if (cmp) integer(0) else which(inp$x_k > true_targets[["MTD"]] + ord_tol)
     if (length(over_idx) > 0) {
       showNotification(
         sprintf(paste0("%d of %d design dose(s) exceed the MTD (%.3f): %s. ",
@@ -1678,8 +1766,84 @@ server <- function(input, output, session) {
     withProgress(message = progress_msg, value = 0, {
       withCallingHandlers(
         {
-          # ---- Fixed-design MLE / FMLE estimation study ----
-          if (length(est_methods) > 0) {
+          # ---- Model Comparison: sweep M1-M4, each on its OWN D-LORD ----
+          # Paper Sec 3.2 simulates "a trial using D-LORD for the given model",
+          # so the design is re-solved per model rather than shared. Models with
+          # no D-optimal design (M3 when its information diverges inside the
+          # domain) are dropped with a notice instead of aborting the sweep.
+          if (cmp && length(est_methods) > 0) {
+            incProgress(0, detail = "Solving the D-LORD for each model")
+            dz  <- solve_dlord_all(inp$theta_true, x_L = input$x_L,
+                                   Gamma = input$Gamma, models = run_models)
+            bad <- run_models[vapply(run_models,
+                                     function(mk) !is.null(dz[[mk]]$error), logical(1))]
+            usable <- setdiff(run_models, bad)
+            if (length(usable) == 0)
+              stop("No D-optimal design exists for any efficacy model at this theta.")
+
+            # One progress slice per (model, method) pair.
+            est_total_reps <- input$N_sim * length(inp$n_sizes)
+            n_cells        <- length(usable) * n_steps
+            per <- lapply(usable, function(mk) {
+              d <- dz[[mk]]
+              incProgress(0, detail = paste("Model", mk, "- generating datasets"))
+              sd_mk <- pregenerate_datasets(
+                N_sim = input$N_sim, n_sizes = inp$n_sizes, x_k = d$x,
+                rho_k = d$rho, theta_true = inp$theta_true,
+                model = mk, seed = input$seed
+              )
+              comb <- bind_rows(lapply(est_methods, function(m) {
+                incProgress(0, detail = paste("Model", mk, "-", m))
+                run_simulation(
+                  method = m, sim_data = sd_mk, x_k = d$x,
+                  theta_true = inp$theta_true, Gamma = input$Gamma,
+                  Delta = input$Delta, stability_lim = input$stability_lim,
+                  n_cores = n_cores_val, model = mk,
+                  progress_callback = function(n_done) {
+                    incProgress(n_done / est_total_reps / n_cells)
+                  }
+                )
+              }))
+              list(
+                model   = mk,
+                design  = d,
+                combined = comb,
+                oc      = compute_oc(comb, inp$theta_true, Gamma = input$Gamma,
+                                     Delta = input$Delta, model = mk),
+                rmse    = compute_rmse_theta(comb, inp$theta_true),
+                exist   = compute_existence(comb),
+                targets = targets_by_model[[mk]]
+              )
+            })
+            names(per) <- usable
+            tag <- function(field) bind_rows(lapply(per, function(z) {
+              d <- z[[field]]; d$model <- z$model; d
+            }))
+            results_rv$cmp <- list(
+              per      = per,
+              oc_all   = tag("oc"),
+              rmse_all = tag("rmse"),
+              exist_all= tag("exist"),
+              designs  = lapply(per, `[[`, "design"),
+              dropped  = bad,
+              reasons  = vapply(bad, function(mk) dz[[mk]]$error %||% "", character(1))
+            )
+            results_rv$combined     <- bind_rows(lapply(per, function(z) {
+              z$combined$model <- z$model; z$combined
+            }))
+            results_rv$oc           <- results_rv$cmp$oc_all
+            results_rv$theta_true   <- inp$theta_true
+            results_rv$model        <- CMP_KEY
+            results_rv$true_targets <- targets_by_model[[usable[1]]]
+            if (length(bad) > 0)
+              showNotification(
+                sprintf("%s excluded from the comparison: no D-optimal design exists at this theta.",
+                        paste(bad, collapse = ", ")),
+                type = "warning", duration = 12)
+          }
+
+          # ---- Fixed-design MLE / FMLE estimation study (single model) ----
+          if (!cmp && length(est_methods) > 0) {
             # Pre-generate all Monte Carlo datasets ONCE, under the user's seed,
             # before any parallel work; MLE and FMLE then estimate from the SAME
             # data (paired), reproducible regardless of worker count.
@@ -1766,88 +1930,94 @@ server <- function(input, output, session) {
               filter = "top", rownames = FALSE)
   })
   
-  # ---- Theta plots (one per method shown) ----
-  output$theta_plots_ui <- renderUI({
-    req(results_display())
-    methods_shown <- unique(results_display()$method)
-    plot_output_list <- lapply(methods_shown, function(m) {
-      plotname <- paste0("theta_plot_", m)
-      plotOutput(plotname, height = "600px")
-    })
-    do.call(tagList, plot_output_list)
-  })
-  
-  observe({
-    req(results_display())
-    for (m in unique(results_display()$method)) {
-      local({
-        m_local <- m
-        output[[paste0("theta_plot_", m_local)]] <- renderPlot({
-          res_m <- dplyr::filter(results_rv$combined, method == m_local)
-          oc_m  <- dplyr::filter(results_rv$oc,       method == m_local)
-          plot_theta(res_m, oc_m, results_rv$theta_true)
-        })
-      })
+  # ---- Per-panel blocks: theta histograms, target histograms, empirical pi ----
+  # These three are inherently single-model views (a histogram pooling four
+  # different efficacy links would be meaningless), so in Model Comparison mode
+  # each method splits further by model: one panel per (method, model) pair.
+  # In single-model mode `model` is NA and the behaviour is exactly as before.
+  # NOTE the mode test is is_cmp(results_rv$model), NOT the presence of a
+  # `model` column: run_simulation() tags every row with its model regardless of
+  # mode, so a column check is always TRUE and would push single-model runs down
+  # the comparison path (grid plots, model-suffixed ids) by mistake.
+  cmp_results <- reactive(isTRUE(is_cmp(results_rv$model)))
+
+  panel_keys <- reactive({
+    df <- results_display()
+    req(df)
+    if (cmp_results() && "model" %in% names(df)) {
+      k <- unique(df[, c("method", "model")])
+      k[order(k$model, k$method), , drop = FALSE]
+    } else {
+      data.frame(method = sort(unique(df$method)), model = NA_character_,
+                 stringsAsFactors = FALSE)
     }
   })
-  
-  # ---- Target plots ----
-  output$target_plots_ui <- renderUI({
-    req(results_display())
-    methods_shown <- unique(results_display()$method)
-    plot_output_list <- lapply(methods_shown, function(m) {
-      plotname <- paste0("target_plot_", m)
-      plotOutput(plotname, height = "600px")
+
+  # Output id per panel. Model keys are alphanumeric registry keys, so pasting
+  # them into an id needs no sanitising.
+  panel_id <- function(prefix, meth, mdl)
+    if (is.na(mdl)) paste0(prefix, "_plot_", meth)
+    else            paste0(prefix, "_plot_", meth, "_", mdl)
+
+  # Rows of `combined` / `oc` for one panel.
+  panel_slice <- function(df, meth, mdl) {
+    if (is.null(df)) return(NULL)
+    out <- dplyr::filter(df, method == meth)
+    if (!is.na(mdl) && "model" %in% names(out)) out <- dplyr::filter(out, model == mdl)
+    out
+  }
+
+  # Registers the uiOutput and one renderPlot per panel. build(res, oc, mdl)
+  # returns the ggplot for a single panel.
+  register_panels <- function(prefix, height, build) {
+    output[[paste0(prefix, "_plots_ui")]] <- renderUI({
+      k <- panel_keys()
+      req(nrow(k) > 0)
+      do.call(tagList, lapply(seq_len(nrow(k)), function(i)
+        plotOutput(panel_id(prefix, k$method[i], k$model[i]), height = height)))
     })
-    do.call(tagList, plot_output_list)
-  })
-  
-  observe({
-    req(results_display())
-    for (m in unique(results_display()$method)) {
-      local({
-        m_local <- m
-        output[[paste0("target_plot_", m_local)]] <- renderPlot({
-          res_m <- dplyr::filter(results_rv$combined, method == m_local)
-          oc_m  <- dplyr::filter(results_rv$oc,       method == m_local)
-          plot_targets(res_m, oc_m, results_rv$true_targets)
+    observe({
+      k <- panel_keys()
+      req(nrow(k) > 0)
+      for (i in seq_len(nrow(k))) local({
+        meth <- k$method[i]
+        mdl  <- k$model[i]
+        output[[panel_id(prefix, meth, mdl)]] <- renderPlot({
+          build(panel_slice(results_rv$combined, meth, mdl),
+                panel_slice(results_rv$oc,       meth, mdl),
+                mdl)
         })
       })
-    }
-  })
-  
-  # ---- Pi curves (per method, faceted by n) ----
-  output$pi_plots_ui <- renderUI({
-    req(results_display())
-    methods_shown <- unique(results_display()$method)
-    plot_output_list <- lapply(methods_shown, function(m) {
-      plotname <- paste0("pi_plot_", m)
-      plotOutput(plotname, height = "550px")
     })
-    do.call(tagList, plot_output_list)
+  }
+
+  register_panels("theta", "600px", function(res, oc, mdl) {
+    plot_theta(res, oc, results_rv$theta_true)
   })
-  
-  observe({
-    req(results_display())
-    inp <- parsed_inputs()
-    for (m in unique(results_display()$method)) {
-      local({
-        m_local <- m
-        output[[paste0("pi_plot_", m_local)]] <- renderPlot({
-          res_m <- dplyr::filter(results_rv$combined, method == m_local)
-          plot_pi_curves(
-            res_m,
-            theta_true = results_rv$theta_true,
-            Gamma      = input$Gamma,
-            Delta      = input$Delta,
-            x_k        = inp$x_k,
-            band_lo    = input$band_range[1],
-            band_hi    = input$band_range[2],
-            model      = results_rv$model
-          )
-        })
-      })
-    }
+
+  register_panels("target", "600px", function(res, oc, mdl) {
+    # True targets are per efficacy link (MED and OBD depend on G), so a
+    # comparison panel must use its own model's, not the run-level ones.
+    tt <- if (!is.na(mdl) && !is.null(results_rv$cmp))
+            results_rv$cmp$per[[mdl]]$targets else results_rv$true_targets
+    plot_targets(res, oc, tt)
+  })
+
+  register_panels("pi", "550px", function(res, oc, mdl) {
+    # Likewise the design: in comparison mode each model was simulated on its
+    # own D-LORD, so the reference doses come from that design, not the table.
+    xk <- if (!is.na(mdl) && !is.null(results_rv$cmp))
+            results_rv$cmp$designs[[mdl]]$x else parsed_inputs()$x_k
+    plot_pi_curves(
+      res,
+      theta_true = results_rv$theta_true,
+      Gamma      = input$Gamma,
+      Delta      = input$Delta,
+      x_k        = xk,
+      band_lo    = input$band_range[1],
+      band_hi    = input$band_range[2],
+      model      = if (is.na(mdl)) results_rv$model else mdl
+    )
   })
   
   output$dl_pi_plot <- downloadHandler(
@@ -1855,15 +2025,18 @@ server <- function(input, output, session) {
     content  = function(file) {
       req(results_display())
       inp <- parsed_inputs()
-      methods_shown <- unique(results_display()$method)
-      plots <- lapply(methods_shown, function(m) {
-        res_m <- dplyr::filter(results_rv$combined, method == m)
+      k   <- panel_keys()
+      plots <- lapply(seq_len(nrow(k)), function(i) {
+        meth <- k$method[i]; mdl <- k$model[i]
+        xk <- if (!is.na(mdl) && !is.null(results_rv$cmp))
+                results_rv$cmp$designs[[mdl]]$x else inp$x_k
         plot_pi_curves(
-          res_m, theta_true = results_rv$theta_true,
+          panel_slice(results_rv$combined, meth, mdl),
+          theta_true = results_rv$theta_true,
           Gamma = input$Gamma, Delta = input$Delta,
-          x_k = inp$x_k,
+          x_k = xk,
           band_lo = input$band_range[1], band_hi = input$band_range[2],
-          model = results_rv$model
+          model = if (is.na(mdl)) results_rv$model else mdl
         )
       })
       if (length(plots) == 1) {
@@ -1881,27 +2054,45 @@ server <- function(input, output, session) {
   # Derived entirely from the run already in results_rv — no extra simulation.
   # They sit in the "CR Model simulation" group, so they honour the same
   # Both/MLE/FMLE switch as the rest of that group.
+  # compute_rmse_theta()/compute_existence() group by (method, n) only, so in
+  # comparison mode they must be applied PER MODEL and re-tagged — otherwise all
+  # four links get pooled into one MSE matrix, which is silently meaningless.
+  # Gated on cmp_results(), not on the column, for the reason noted above.
+  .by_model <- function(df, f) {
+    if (!cmp_results() || !("model" %in% names(df))) return(f(df))
+    bind_rows(lapply(split(df, df$model), function(d) {
+      out <- f(d); out$model <- d$model[1]; out
+    }))
+  }
+
   rmse_theta_df <- reactive({
     req(results_display())
-    compute_rmse_theta(results_display(), results_rv$theta_true)
+    .by_model(results_display(), function(d)
+      compute_rmse_theta(d, results_rv$theta_true))
   })
 
   existence_df <- reactive({
     req(results_display())
-    compute_existence(results_display())
+    .by_model(results_display(), compute_existence)
   })
 
   output$rmse_theta_plot <- renderPlot({
-    plot_rmse_theta(rmse_theta_df(), results_rv$model)
+    d <- rmse_theta_df()
+    if (cmp_results() && "model" %in% names(d)) plot_rmse_theta_grid(d)
+    else plot_rmse_theta(d, results_rv$model)
   })
 
   output$rmse_targets_plot <- renderPlot({
     req(oc_display())
-    plot_rmse_targets(oc_display(), results_rv$model)
+    d <- oc_display()
+    if (cmp_results() && "model" %in% names(d)) plot_rmse_targets_grid(d)
+    else plot_rmse_targets(d, results_rv$model)
   })
 
   output$existence_plot <- renderPlot({
-    plot_existence(existence_df(), results_rv$model)
+    d <- existence_df()
+    if (cmp_results() && "model" %in% names(d)) plot_existence_grid(d)
+    else plot_existence(d, results_rv$model)
   })
 
   output$existence_table <- renderDT({

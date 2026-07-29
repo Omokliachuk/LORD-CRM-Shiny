@@ -1014,6 +1014,12 @@ plot_rmse_theta <- function(rmse_df, model = NULL) {
                             labels = c("RMSE1 = sqrt(tr M)",
                                        "RMSE2 = (det M)^(1/8)")))
 
+  # A (method, n) cell with too few usable replicates has a singular MSE matrix
+  # and yields NA. ggplot would only warn, but app.R runs options(warn = 2), so
+  # that warning is fatal — drop such rows explicitly and name them.
+  bad  <- long |> filter(!is.finite(value)) |> distinct(method, n)
+  long <- long |> filter(is.finite(value))
+
   ggplot(long, aes(x = n, y = value, colour = method, group = method)) +
     .n_curve_layers(rmse_df$n) +
     facet_wrap(~ measure, scales = "free_y") +
@@ -1021,8 +1027,10 @@ plot_rmse_theta <- function(rmse_df, model = NULL) {
     labs(
       title    = paste0("Estimation accuracy of theta", .model_tag(model)),
       subtitle = "M = empirical MSE matrix of theta-hat over usable replicates",
+      caption  = .dropped_caption(bad),
       x = "Total sample size n", y = "RMSE", colour = "Method"
-    )
+    ) +
+    theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
 }
 
 #' RMSE of the plug-in target doses vs total sample size (cf. Figure 5)
@@ -1036,6 +1044,9 @@ plot_rmse_targets <- function(oc, model = NULL) {
     mutate(parameter = factor(parameter, levels = c("MinED", "OBD", "MTD"),
                               labels = c("MED", "OBD", "MTD")))
 
+  bad <- df |> filter(!is.finite(RMSE)) |> distinct(method, n)
+  df  <- df |> filter(is.finite(RMSE))
+
   ggplot(df, aes(x = n, y = RMSE, colour = method, group = method)) +
     .n_curve_layers(df$n) +
     facet_wrap(~ parameter, scales = "free_y") +
@@ -1044,8 +1055,10 @@ plot_rmse_targets <- function(oc, model = NULL) {
       title    = paste0("Estimation accuracy of the target doses",
                         .model_tag(model)),
       subtitle = "Plug-in estimates, usable replicates only",
+      caption  = .dropped_caption(bad),
       x = "Total sample size n", y = "RMSE (log-dose)", colour = "Method"
-    )
+    ) +
+    theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
 }
 
 
@@ -1076,6 +1089,13 @@ plot_rmse_targets <- function(oc, model = NULL) {
 #'                    all model facets. If NULL, derived from x_k + each
 #'                    model's target doses (+ x_L/x_U, if supplied).
 #' @param models     Registry keys to facet over (default all of "M1".."M4")
+#' @param designs    Optional named list keyed by model key, each
+#'                    list(x = doses, rho = weights) — used by Model Comparison
+#'                    mode to draw EACH model's own D-LORD in its own facet,
+#'                    as the paper's Figure 1 does (its bars and weights differ
+#'                    panel to panel). Overrides x_k/rho_k when supplied; a
+#'                    NULL entry means that model has no design (ill-posed) and
+#'                    its facet simply gets no bars.
 #' @return ggplot object
 plot_pi_theoretical <- function(theta_true,
                                 Gamma     = 0.2,
@@ -1085,7 +1105,8 @@ plot_pi_theoretical <- function(theta_true,
                                 x_L       = NULL,
                                 x_U       = NULL,
                                 dose_grid = NULL,
-                                models    = names(CR_MODELS)) {
+                                models    = names(CR_MODELS),
+                                designs   = NULL) {
 
   comp_colors <- c(pi1 = "#2c7fb8",   # blue   - neutrality
                    pi2 = "#27ae60",   # green  - success
@@ -1106,8 +1127,13 @@ plot_pi_theoretical <- function(theta_true,
 
   # --- Shared dose grid (same x-range in every facet) -----------------------
   has_bounds <- !is.null(x_L) && !is.null(x_U) && is.finite(x_L) && is.finite(x_U) && x_U > x_L
+  # In comparison mode the doses come from the per-model designs, not x_k, so
+  # the shared grid has to be anchored on those instead or the bars fall off it.
+  anchor_doses <- if (!is.null(designs)) {
+    unlist(lapply(designs, function(d) if (is.null(d)) NULL else d$x), use.names = FALSE)
+  } else x_k
   if (is.null(dose_grid)) {
-    anchors   <- c(x_k, targets_all$d, if (has_bounds) c(x_L, x_U))
+    anchors   <- c(anchor_doses, targets_all$d, if (has_bounds) c(x_L, x_U))
     anchors   <- anchors[is.finite(anchors)]
     rng       <- if (length(anchors)) range(anchors) else c(-2, 6)
     pad       <- max(0.25 * diff(rng), 1)
@@ -1139,7 +1165,21 @@ plot_pi_theoretical <- function(theta_true,
   # until the user types a value); an NA bar would make geom_col emit a
   # "removed rows" warning, fatal under the app's options(warn = 2).
   design_df <- NULL
-  if (!is.null(x_k) && length(x_k) > 0) {
+  if (!is.null(designs)) {
+    # Per-model D-LORD: one design per facet, so the bars and their rho labels
+    # differ across panels (paper Figure 1). Models with no design (M3 when its
+    # information diverges inside the domain) contribute no rows and get no bars.
+    rows <- lapply(models, function(mk) {
+      d <- designs[[mk]]
+      if (is.null(d) || is.null(d$x)) return(NULL)
+      keep <- is.finite(d$x) & is.finite(d$rho)
+      if (!any(keep)) return(NULL)
+      data.frame(model_lab = paste0(mk, ": ", resolve_model(mk)$label),
+                 dose = d$x[keep], rho = d$rho[keep])
+    })
+    rows <- rows[!vapply(rows, is.null, logical(1))]
+    if (length(rows)) design_df <- do.call(rbind, rows)
+  } else if (!is.null(x_k) && length(x_k) > 0) {
     rho_vec <- if (!is.null(rho_k) && length(rho_k) == length(x_k)) rho_k
                else rep(NA_real_, length(x_k))
     keep    <- is.finite(x_k) & is.finite(rho_vec)
@@ -1357,6 +1397,187 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
           plot.caption  = element_text(size = 8, hjust = 0, color = "#b9770e"))
 
   p
+}
+
+
+# =============================================================================
+# SECTION 5b — Model Comparison ("sweep all four links at once")
+# =============================================================================
+# The paper's Figures 1-5 each sweep M1-M4 in one grid. Section 3.2 simulates
+# "a trial using D-LORD for the given model", i.e. EACH model on its OWN
+# optimal design — visible in Figure 1, whose bars and rho labels differ from
+# panel to panel (middle dose 2.32 / 1.73 / 2.16 / 0.99 for M1-M4). These
+# helpers build that per-model view; the single-model plot functions above are
+# unchanged and still drive the one-model-at-a-time tabs.
+
+#' Model facet label, matching the paper's panel strips ("M1: Logistic efficacy")
+.model_facet <- function(mk) paste0(mk, ": ", resolve_model(mk)$label)
+
+#' Solve the D-LORD for several models at once
+#'
+#' @return named list keyed by model key; each element is either
+#'         list(x, rho, logdet, mtd, max_phi) from solve_dlord(), or
+#'         list(error = <message>) when no D-optimal design exists for that
+#'         model at this theta (see solve_dlord's well-posedness check).
+#'         Callers must handle the error form — an ill-posed model must not
+#'         abort the whole sweep, it just loses its panel.
+solve_dlord_all <- function(theta_true, x_L, Gamma = 0.2,
+                            models = names(CR_MODELS), ...) {
+  out <- lapply(models, function(mk)
+    tryCatch(solve_dlord(theta_true, x_L = x_L, Gamma = Gamma, model = mk, ...),
+             dlord_illposed = function(e) list(error = conditionMessage(e)),
+             error          = function(e) list(error = conditionMessage(e))))
+  names(out) <- models
+  out
+}
+
+#' GET sensitivity functions for all models in one 2x2 grid (paper Figure 2)
+#'
+#' @param designs Optional precomputed solve_dlord_all() result, to avoid
+#'                re-solving when the caller already has it.
+#' @return ggplot object
+plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
+                                  models = names(CR_MODELS), designs = NULL) {
+  if (is.null(designs))
+    designs <- solve_dlord_all(theta_true, x_L, Gamma, models)
+
+  ok <- models[vapply(models, function(mk) is.null(designs[[mk]]$error), logical(1))]
+  if (length(ok) == 0)
+    stop(structure(class = c("dlord_illposed", "error", "condition"), list(
+      message = paste("No D-optimal design exists for any of the four efficacy",
+                      "models at this theta, so no sensitivity grid can be drawn."),
+      call = NULL)))
+
+  curves <- do.call(rbind, lapply(ok, function(mk) {
+    d  <- designs[[mk]]
+    gr <- seq(x_L, d$mtd, length.out = 400)
+    data.frame(model_lab = .model_facet(mk), d = gr,
+               phi = sensitivity_function(gr, d, theta_true, mk))
+  }))
+  pts <- do.call(rbind, lapply(ok, function(mk) {
+    d <- designs[[mk]]
+    data.frame(model_lab = .model_facet(mk), d = d$x,
+               phi = sensitivity_function(d$x, d, theta_true, mk))
+  }))
+  mtds <- do.call(rbind, lapply(ok, function(mk)
+    data.frame(model_lab = .model_facet(mk), mtd = designs[[mk]]$mtd)))
+
+  # Shared y-range across facets, tracking the true maximum so a design that
+  # fails the theorem is visible rather than clipped (same rule as the
+  # single-model plot).
+  phi_hi <- max(curves$phi, na.rm = TRUE)
+  y_lo   <- min(-1.2, 1.15 * min(curves$phi, na.rm = TRUE))
+  y_hi   <- max(0.3, 0.15 * abs(y_lo), 1.1 * phi_hi)
+
+  bad <- models[!models %in% ok]
+  ggplot(curves, aes(x = d, y = phi)) +
+    geom_hline(yintercept = 0, linetype = "dashed", colour = "grey30") +
+    geom_vline(xintercept = c(x_L, x_U), linewidth = 0.5) +
+    geom_vline(data = mtds, aes(xintercept = mtd), colour = "#c0392b",
+               linetype = "dashed", linewidth = 0.5) +
+    geom_line(linewidth = 0.9) +
+    geom_point(data = pts, shape = 17, size = 3) +
+    geom_text(data = pts, aes(label = sprintf("%.2f", d)),
+              vjust = -1.0, size = 2.6) +
+    facet_wrap(~ model_lab, ncol = 2) +
+    coord_cartesian(ylim = c(y_lo, y_hi)) +
+    labs(
+      title = "GET Sensitivity Functions — D-LORD per efficacy model",
+      subtitle = paste("Each panel uses that model's OWN D-LORD.",
+                       "φ(d) ≤ 0 on [d_min, MTD], = 0 at ▲ support points."),
+      caption = paste(c(
+        if (length(bad)) sprintf("No D-optimal design exists for %s at this theta; %s omitted.",
+                                 paste(bad, collapse = ", "),
+                                 if (length(bad) == 1) "that panel is" else "those panels are"),
+        if (phi_hi > 1e-4) sprintf("WARNING: max phi = %.3g > 0 — a design shown here is NOT D-optimal.", phi_hi)
+      ), collapse = "\n"),
+      x = "Log-Dose", y = expression(phi(d))
+    ) +
+    theme_bw() +
+    theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
+}
+
+#' Pr(usable estimate) as grouped bars, faceted by model (paper Figure 3)
+#'
+#' @param exist_all data.frame from compute_existence() per model, row-bound
+#'                  with a `model` column added
+plot_existence_grid <- function(exist_all) {
+  df <- exist_all |>
+    filter(is.finite(Pr_Usable)) |>
+    mutate(model_lab = vapply(model, .model_facet, character(1)),
+           n_lab     = factor(paste0("n=", n), levels = paste0("n=", sort(unique(n)))))
+  ggplot(df, aes(x = n_lab, y = Pr_Usable, fill = method)) +
+    geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+    geom_text(aes(label = sub("^0\\.", ".", sprintf("%.2f", Pr_Usable))),
+              position = position_dodge(width = 0.8), vjust = -0.4, size = 2.5) +
+    facet_wrap(~ model_lab, nrow = 1) +
+    scale_y_continuous(limits = c(0, 1.1), breaks = seq(0, 1, 0.1)) +
+    labs(title = "Pr(usable estimate) by efficacy model",
+         subtitle = paste("Converged & monotone (theta2 > 0, theta4 > 0) &",
+                          "all |targets| <= stability limit"),
+         x = "Sample size", y = "Proportion of replicates", fill = "Method") +
+    theme_bw() +
+    theme(axis.text.x = element_text(size = 7))
+}
+
+#' Caption naming cells dropped for having no computable value
+#'
+#' A (model, method, n) cell with zero usable replicates yields NA, and ggplot
+#' would merely warn about removing it — but app.R runs under options(warn = 2),
+#' so that warning is a fatal error and the tab would fail to render. Drop such
+#' rows deliberately and SAY SO, rather than either crashing or hiding them.
+.dropped_caption <- function(dropped) {
+  if (nrow(dropped) == 0) return(NULL)
+  lab <- if ("model" %in% names(dropped))
+    sprintf("%s/%s/n=%s", dropped$model, dropped$method, dropped$n)
+  else
+    sprintf("%s/n=%s", dropped$method, dropped$n)
+  paste0("Not shown (no usable replicates, so no estimate exists): ",
+         paste(lab, collapse = ", "))
+}
+
+#' RMSE1 / RMSE2 of theta-hat, model x measure grid (paper Figure 4)
+plot_rmse_theta_grid <- function(rmse_all) {
+  long <- rmse_all |>
+    mutate(model_lab = vapply(model, .model_facet, character(1))) |>
+    pivot_longer(c("RMSE1", "RMSE2"), names_to = "measure", values_to = "value") |>
+    mutate(measure = factor(measure, levels = c("RMSE1", "RMSE2"),
+                            labels = c("RMSE1 = sqrt(tr M)", "RMSE2 = (det M)^(1/8)")))
+  bad  <- long |> filter(!is.finite(value)) |> distinct(model, method, n)
+  long <- long |> filter(is.finite(value))
+  ggplot(long, aes(x = n, y = value, colour = method, group = method)) +
+    geom_line() + geom_point(size = 1.8) +
+    facet_grid(measure ~ model_lab, scales = "free_y") +
+    scale_x_continuous(breaks = sort(unique(long$n))) +
+    expand_limits(y = 0) +
+    labs(title = "Estimation accuracy of theta by efficacy model",
+         subtitle = "M = empirical MSE matrix of theta-hat over usable replicates",
+         caption = .dropped_caption(bad),
+         x = "Total sample size n", y = "RMSE", colour = "Method") +
+    theme_bw() +
+    theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
+}
+
+#' RMSE of the plug-in target doses, target x model grid (paper Figure 5)
+plot_rmse_targets_grid <- function(oc_all) {
+  df <- oc_all |>
+    filter(parameter %in% c("MinED", "OBD", "MTD")) |>
+    mutate(model_lab = vapply(model, .model_facet, character(1)),
+           parameter = factor(parameter, levels = c("MinED", "OBD", "MTD"),
+                              labels = c("MED", "OBD", "MTD")))
+  bad <- df |> filter(!is.finite(RMSE)) |> distinct(model, method, n)
+  df  <- df |> filter(is.finite(RMSE))
+  ggplot(df, aes(x = n, y = RMSE, colour = method, group = method)) +
+    geom_line() + geom_point(size = 1.8) +
+    facet_grid(parameter ~ model_lab, scales = "free_y") +
+    scale_x_continuous(breaks = sort(unique(df$n))) +
+    expand_limits(y = 0) +
+    labs(title = "Estimation accuracy of the target doses by efficacy model",
+         subtitle = "Plug-in estimates, usable replicates only",
+         caption = .dropped_caption(bad),
+         x = "Total sample size n", y = "RMSE (log-dose)", colour = "Method") +
+    theme_bw() +
+    theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
 }
 
 
