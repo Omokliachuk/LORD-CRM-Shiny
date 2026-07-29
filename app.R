@@ -42,10 +42,10 @@ default_design <- local({
   lg <- c(-1.20, 2.02, 4.38)
   # rho = 16/60, 22/60, 22/60 — the paper's Sec 4.2 D-LORD allocation
   # n = {16, 22, 22} at N = 60, stated verbatim in the paper and in the task
-  # notes appended to the .tex. Written as exact thirds-of-60 rather than the
-  # rounded 0.28/0.36/0.36 printed in Figure 1, because the app converts rho to
-  # counts with round() and absorbs the residual in the last element: 0.28 ->
-  # (17, 22, 21), which is neither the paper's split nor symmetric in rho2/rho3.
+  # notes appended to the .tex. Written as exact sixtieths rather than rounded
+  # decimals, because the app converts rho to counts with round() and absorbs
+  # the residual in the last element, so a coarsely rounded rho1 (e.g. 0.28)
+  # yields (17, 22, 21) — neither the paper's split nor symmetric in rho2/rho3.
   data.frame(dose_mg = exp(lg), dose = lg, rho = c(16, 22, 22) / 60)
 })
 default_n_vals <- "30, 45, 60, 90"
@@ -256,7 +256,7 @@ ui <- fluidPage(
                    "MLE/FMLE estimation study."),
           numericInput("N_sim", "Monte Carlo replicates",
                        value = 200, min = 10, step = 50),
-          helpText("Publication default = 1000. Use 100-500 for exploration."),
+          helpText("Section 3 of the paper uses 5000. Use 100-500 for exploration."),
 
           checkboxGroupInput("method", "Steps to run",
                              choices  = c("MLE" = "MLE", "FMLE" = "FMLE"),
@@ -350,7 +350,7 @@ ui <- fluidPage(
           helpText(strong("Paper Section 3.2."), " Estimation of theta and the ",
                    "target doses on the D-LORD design ('CR Model doses' tab), ",
                    "by MLE and FMLE, over the sample sizes in 'Total sample ",
-                   "sizes'. The paper's Figures 6-8 additionally sweep the four ",
+                   "sizes'. The paper's Figures 3-5 additionally sweep the four ",
                    "efficacy models M1-M4; this app runs one model per ",
                    "simulation, so the curves in this and the following tabs ",
                    "show the selected model only."),
@@ -403,7 +403,7 @@ ui <- fluidPage(
         tabPanel(
           "RMSE - theta",
           br(),
-          helpText(strong("Paper Section 3.2, Figure 7."), " RMSE1 = sqrt(tr M) ",
+          helpText(strong("Paper Section 3.2, Figure 4."), " RMSE1 = sqrt(tr M) ",
                    "and RMSE2 = (det M)^(1/8), where M is the empirical MSE ",
                    "matrix of theta-hat over usable replicates. Selected ",
                    "efficacy model only."),
@@ -416,7 +416,7 @@ ui <- fluidPage(
         tabPanel(
           "RMSE - target doses",
           br(),
-          helpText(strong("Paper Section 3.2, Figure 8."), " RMSE of the ",
+          helpText(strong("Paper Section 3.2, Figure 5."), " RMSE of the ",
                    "plug-in MED / OBD / MTD estimates against total sample ",
                    "size. Selected efficacy model only."),
           downloadButton("dl_rmse_targets_plot", "Download as PNG",
@@ -428,7 +428,7 @@ ui <- fluidPage(
         tabPanel(
           "Pr(estimate exists)",
           br(),
-          helpText(strong("Paper Section 3.2, Figure 6,"), " with a caveat: ",
+          helpText(strong("Paper Section 3.2, Figure 3,"), " with a caveat: ",
                    "this is the proportion of replicates that converged AND ",
                    "were monotone (theta2 > 0, theta4 > 0) AND had every ",
                    "|target| within the stability limit. That is stricter ",
@@ -1468,19 +1468,33 @@ server <- function(input, output, session) {
     )
     Gamma <- input$Gamma %||% 0.2
     mtd   <- (log(Gamma / (1 - Gamma)) - theta[3]) / theta[4]
+    # The D-LORD is optimal on [x_L, MTD] and solve_dlord() never sees x_U, so
+    # an MTD above dmax is a displayable design, not an error — plot_sensitivity()
+    # widens the axis and captions the overrun. Shipped Scenario C is this case.
+    # Only MTD <= x_L is fatal: that leaves no restricted domain to optimise over.
     validate(
-      need(is.finite(mtd) && mtd > x_L && mtd < x_U,
-           sprintf("MTD (%.2f) must lie strictly within (x_L, x_U) = (%.2f, %.2f).",
-                   mtd, x_L, x_U))
+      need(is.finite(mtd) && mtd > x_L,
+           sprintf("MTD (%.2f) must lie strictly above dmin (%.2f).", mtd, x_L))
     )
-    plot_sensitivity(
-      theta_true = theta,
-      x_L        = x_L,
-      x_U        = x_U,
-      Gamma      = Gamma,
-      Delta      = input$Delta %||% 0.2,
-      model      = input$cr_model %||% "M1"
+    # Some theta/model pairs have no D-optimal design at all — M3's efficacy
+    # information diverges where its link's support begins, so if that point
+    # falls inside [x_L, MTD] the supremum of |M| is unbounded and not attained.
+    # solve_dlord() signals that rather than returning a meaningless "best so
+    # far"; surface its explanation as a validation message instead of letting
+    # a raw error reach the plot panel.
+    res <- tryCatch(
+      plot_sensitivity(
+        theta_true = theta,
+        x_L        = x_L,
+        x_U        = x_U,
+        Gamma      = Gamma,
+        Delta      = input$Delta %||% 0.2,
+        model      = input$cr_model %||% "M1"
+      ),
+      dlord_illposed = function(e) conditionMessage(e)
     )
+    if (is.character(res)) validate(need(FALSE, res))
+    res
   })
 
   output$sensitivity_plot <- renderPlot({
@@ -1628,6 +1642,24 @@ server <- function(input, output, session) {
     if (length(est_methods) > 0 && length(inp$n_sizes) < 1) {
       showNotification("Provide at least one valid sample size (CR Model doses tab).",
                        type = "error"); return()
+    }
+
+    # Warn, do NOT halt (same rationale as the window-ordering warning above):
+    # doses above the MTD mean the design is no longer "restricted" in the
+    # paper's sense (Sec 3.1), but the run is still a meaningful robustness
+    # check. Shipped "Scenario D - all toxic" is exactly this case — MTD=0.113,
+    # so its 2.02 and 4.38 both sit above it. The D-Optimal button makes the
+    # same point, but only when pressed; this covers a scenario that is loaded
+    # and run without ever touching that button.
+    over_idx <- which(inp$x_k > true_targets[["MTD"]] + ord_tol)
+    if (length(over_idx) > 0) {
+      showNotification(
+        sprintf(paste0("%d of %d design dose(s) exceed the MTD (%.3f): %s. ",
+                       "This is not a restricted design (D-LORD). Running ",
+                       "anyway; interpret the target-dose summaries with care."),
+                length(over_idx), length(inp$x_k), true_targets[["MTD"]],
+                paste(sprintf("%.2f", inp$x_k[over_idx]), collapse = ", ")),
+        type = "warning", duration = 10)
     }
 
     n_cores_val <- if (input$n_cores == 0) NULL else input$n_cores
@@ -1845,7 +1877,7 @@ server <- function(input, output, session) {
     }
   )
   
-  # ---- Section 3.2 sample-size curves (paper Figures 6-8) ----
+  # ---- Section 3.2 sample-size curves (paper Figures 3-5) ----
   # Derived entirely from the run already in results_rv — no extra simulation.
   # They sit in the "CR Model simulation" group, so they honour the same
   # Both/MLE/FMLE switch as the rest of that group.

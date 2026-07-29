@@ -586,49 +586,191 @@ design_fim_blocks <- function(x_k, rho_k, theta, model = "M1") {
   list(ME = ME, MT = MT)
 }
 
+#' Vectorised log|M_E| + log|M_T| for a design {x, rho}
+#'
+#' Same quantity as design_fim_blocks() + determinant(), but building each 2x2
+#' block as crossprod(X, w*X) instead of looping over support points — the
+#' first-order solver below evaluates this on a fine grid many times over.
+dlord_logdet <- function(x, rho, theta, model = "M1") {
+  X  <- cbind(1, x)
+  ME <- crossprod(X, (rho * eff_info_weight(x, theta, model)) * X)
+  MT <- crossprod(X, (rho * tox_info_weight(x, theta))        * X)
+  dE <- tryCatch(determinant(ME, logarithm = TRUE)$modulus, error = function(e) NA_real_)
+  dT <- tryCatch(determinant(MT, logarithm = TRUE)$modulus, error = function(e) NA_real_)
+  if (!is.finite(dE) || !is.finite(dT)) return(NA_real_)
+  as.numeric(dE + dT)
+}
+
 #' Solve for the restricted D-optimal design (D-LORD)
 #'
-#' A 3-point design with x1 = x_L and x3 = MTD (theta/Gamma-implied) pinned
-#' at the extremes of the restricted domain [x_L, MTD] — matching the paper's
-#' observation (Section 3.1) that all four models' D-LORDs share these two
-#' boundary doses — and the interior point x2 plus the allocation weights
-#' rho found by maximizing log|M_E| + log|M_T| (D-optimality on theta; the
-#' block-diagonal FIM makes the log-determinant additive across the efficacy/
-#' toxicity sub-problems, though both blocks share the same support points
-#' and weights, so the two sub-problems remain coupled through the design).
+#' Maximises log|M_E| + log|M_T| (D-optimality on theta; the block-diagonal FIM
+#' makes the log-determinant additive across the efficacy/toxicity sub-problems,
+#' though both blocks share the same support points and weights, so the two
+#' remain coupled through the design) over ALL designs on the restricted domain
+#' [x_L, MTD] — the number of support points, their locations, and the weights
+#' are all free, exactly as the paper defines the design problem (Sec 2.3) and
+#' the D-LORD restriction (Sec 3.1: "subject to the restriction that design
+#' doses do not exceed the MTD").
+#'
+#' This deliberately does NOT pin x1 = x_L and x_K = MTD. The paper's remark
+#' that all four models' D-LORDs share those two boundary doses (Sec 3.1) is an
+#' OBSERVATION about the solutions at its nominal theta, not part of the
+#' definition — and it does not generalise. Wong et al. (2025, Clinical Trials
+#' 22(4), Table 1) report a restricted D-optimal design for this same CR model
+#' class whose lowest support point is 2.33 on a design space starting at 0.
+#' Pinning the endpoints returned designs that failed the General Equivalence
+#' Theorem outright (max phi ~ +103 and +30 on two of the shipped scenarios),
+#' which surfaced as a sensitivity curve running off the top of the plot.
+#'
+#' Method: the multiplicative first-order algorithm on a fine grid — the
+#' classical approach the paper cites (Fedorov 1972; Fedorov & Leonov 2014,
+#' Ch. 3). Weights are updated by w <- w * (phi + p) / p, which increases
+#' |M| monotonically for the D-criterion, then near-zero-weight points are
+#' pruned, near-coincident points merged, and the surviving support polished
+#' by a local search. Deterministic by construction: no RNG is touched, so
+#' calling this cannot perturb the seeded simulation stream.
 #'
 #' @param theta_true True parameter vector length-4
 #' @param x_L        Lower bound of the full design space (dose_min)
 #' @param Gamma      Toxicity threshold defining MTD (default 0.2)
 #' @param model      CR efficacy model: "M1".."M4" (default "M1")
-#' @param n_starts   Number of spread restarts for the interior point (robustness)
-#' @return list(x = c(x1,x2,x3), rho = c(rho1,rho2,rho3), logdet = value)
-solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1", n_starts = 6) {
-  x3 <- (log(Gamma / (1 - Gamma)) - theta_true[3]) / theta_true[4]   # MTD
+#' @param n_grid     Grid resolution for the first-order pass
+#' @param max_iter   Iteration cap for the multiplicative updates
+#' @param w_tol      Weights below this are pruned from the support
+#' @param merge_tol  Support points closer than this (in x) are merged
+#' @return list(x, rho, logdet, mtd, max_phi) — max_phi is the GET residual,
+#'         which is ~0 for a verified-optimal design and > 0 if the solver
+#'         failed to converge (callers should surface that rather than trust it)
+solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
+                        n_grid = 801, max_iter = 1200,
+                        w_tol = 1e-4, merge_tol = 5e-2) {
+  mtd <- (log(Gamma / (1 - Gamma)) - theta_true[3]) / theta_true[4]
+  if (!is.finite(mtd) || mtd <= x_L)
+    stop("MTD is not finite or does not exceed x_L; no restricted domain exists.")
 
-  neg_logdet <- function(par) {
-    x2 <- par[1]
-    if (!is.finite(x2) || x2 <= x_L || x2 >= x3) return(1e6)
-    e    <- exp(par[2:3])
-    rhos <- c(e, 1) / (sum(e) + 1)
-    fb <- design_fim_blocks(c(x_L, x2, x3), rhos, theta_true, model)
-    dE <- tryCatch(determinant(fb$ME, logarithm = TRUE)$modulus, error = function(e) NA_real_)
-    dT <- tryCatch(determinant(fb$MT, logarithm = TRUE)$modulus, error = function(e) NA_real_)
-    if (!is.finite(dE) || !is.finite(dT)) return(1e6)
-    -(dE + dT)
+  # ---- Well-posedness check for links with bounded z-support (M3) ----------
+  # M3 has G(z) = 1 - e^{-z} on z > 0, so at the boundary g(0+) = 1 while
+  # G(0+) = 0 and the per-observation efficacy information g^2/(G(1-G))
+  # diverges like 1/(z - z_lower). Verified numerically: eff_info goes
+  # 8.4e0 -> 8.9e9 as the offset shrinks 1e-1 -> 1e-10, and log|M| rises by
+  # log(10) per decade without bound.
+  #
+  # So if that boundary falls strictly inside [x_L, MTD], sup|M| = +Inf and NO
+  # D-optimal design exists — the supremum is not attained. Whatever a solver
+  # returns there is an artifact of where it stopped, not a design, and it will
+  # fail the equivalence theorem. Refuse rather than return it. (The paper's
+  # own nominal theta is unaffected: its boundary sits at d = -1.51, below
+  # x_L = -1.20, leaving G >= 0.16 across the whole design space.)
+  m_reg <- resolve_model(model)
+  if (is.finite(m_reg$z_lower) && isTRUE(theta_true[2] > 0)) {
+    d_c <- (m_reg$z_lower - theta_true[1]) / theta_true[2]
+    if (d_c >= mtd)
+      stop(structure(class = c("dlord_illposed", "error", "condition"), list(
+        message = sprintf(paste0(
+          "No D-optimal design exists for %s at this theta: the efficacy model ",
+          "carries zero information over the whole restricted domain (its ",
+          "support starts at d = %.3f, at or above the MTD %.3f), so the ",
+          "efficacy information matrix is singular everywhere."),
+          m_reg$label, d_c, mtd), call = NULL)))
+    if (d_c > x_L)
+      stop(structure(class = c("dlord_illposed", "error", "condition"), list(
+        message = sprintf(paste0(
+          "No D-optimal design exists for %s at this theta. Its efficacy ",
+          "information diverges at d = %.3f (where the link's support begins), ",
+          "which lies inside the restricted domain [%.2f, %.2f]; |M| is ",
+          "unbounded above, so the optimum is not attained. Choose a different ",
+          "efficacy model, or a theta/dose range that keeps d = %.3f at or ",
+          "below d_min."),
+          m_reg$label, d_c, x_L, mtd, d_c), call = NULL)))
   }
 
-  starts <- seq(x_L + 0.15 * (x3 - x_L), x3 - 0.15 * (x3 - x_L), length.out = n_starts)
-  best <- NULL
-  for (x2_start in starts) {
-    fit <- optim(c(x2_start, 0, 0), neg_logdet, method = "Nelder-Mead",
-                 control = list(maxit = 3000, reltol = 1e-12))
-    if (is.null(best) || fit$value < best$value) best <- fit
+  grid <- seq(x_L, mtd, length.out = n_grid)
+  we   <- eff_info_weight(grid, theta_true, model)
+  wt   <- tox_info_weight(grid, theta_true)
+  X    <- cbind(1, grid)
+  p    <- 4                       # length(theta)
+
+  # Sensitivity on the whole grid at once: phi(d) = we*x'ME^-1 x + wt*x'MT^-1 x - p
+  phi_grid <- function(w) {
+    ME <- crossprod(X, (w * we) * X)
+    MT <- crossprod(X, (w * wt) * X)
+    Ei <- tryCatch(solve(ME), error = function(e) NULL)
+    Ti <- tryCatch(solve(MT), error = function(e) NULL)
+    if (is.null(Ei) || is.null(Ti)) return(NULL)
+    we * rowSums((X %*% Ei) * X) + wt * rowSums((X %*% Ti) * X) - p
   }
-  x2   <- best$par[1]
-  e    <- exp(best$par[2:3])
-  rhos <- c(e, 1) / (sum(e) + 1)
-  list(x = c(x_L, x2, x3), rho = rhos, logdet = -best$value)
+
+  # --- First-order pass: multiplicative weight updates on the fixed grid ----
+  w <- rep(1 / n_grid, n_grid)
+  for (i in seq_len(max_iter)) {
+    ph <- phi_grid(w)
+    if (is.null(ph)) break
+    if (max(ph) < 1e-8) break
+    w <- w * (ph + p) / p
+    w <- w / sum(w)
+  }
+
+  # --- Collapse the grid measure to a discrete design ----------------------
+  keep <- which(w > w_tol)
+  if (length(keep) < 2) keep <- order(w, decreasing = TRUE)[1:2]
+  xs <- grid[keep]; ws <- w[keep]
+  # Merge runs of adjacent grid points into one support point at their
+  # weight-weighted centroid (the first-order pass spreads mass over the two
+  # or three cells straddling each true support point).
+  ord <- order(xs); xs <- xs[ord]; ws <- ws[ord]
+  grp <- cumsum(c(TRUE, diff(xs) > merge_tol))
+  xs  <- vapply(split(seq_along(xs), grp),
+                function(ii) sum(xs[ii] * ws[ii]) / sum(ws[ii]), numeric(1))
+  ws  <- vapply(split(seq_along(ws), grp), function(ii) sum(ws[ii]), numeric(1))
+  ws  <- ws / sum(ws)
+  names(xs) <- NULL; names(ws) <- NULL
+
+  # --- Polish support locations and weights on the reduced design ----------
+  k <- length(xs)
+  if (k >= 2) {
+    neg <- function(par) {
+      xx <- x_L + (mtd - x_L) / (1 + exp(-par[1:k]))
+      e  <- exp(par[(k + 1):(2 * k - 1)])
+      rr <- c(e, 1) / (sum(e) + 1)
+      v  <- dlord_logdet(xx, rr, theta_true, model)
+      if (!is.finite(v)) return(1e6)
+      -v
+    }
+    # Deterministic start: logit of the current support, equal-ish weights.
+    u   <- pmin(pmax((xs - x_L) / (mtd - x_L), 1e-6), 1 - 1e-6)
+    par0 <- c(log(u / (1 - u)), log(ws[-k] / ws[k]))
+    # Nelder-Mead collapses its simplex and can stall short of the optimum —
+    # M4 stopped with max phi ~ 1e-3, above the GET tolerance. Restarting from
+    # its own result rebuilds the simplex and is the standard remedy; three
+    # passes is comfortably enough for every scenario/model pair tested.
+    fit <- NULL
+    for (pass in 1:3) {
+      nxt <- tryCatch(optim(if (is.null(fit)) par0 else fit$par, neg,
+                            method = "Nelder-Mead",
+                            control = list(maxit = 20000, reltol = 1e-14)),
+                      error = function(e) NULL)
+      if (is.null(nxt)) break
+      if (!is.null(fit) && nxt$value >= fit$value - 1e-13) { fit <- nxt; break }
+      fit <- nxt
+    }
+    if (!is.null(fit) && fit$value < 1e6) {
+      cand_x <- x_L + (mtd - x_L) / (1 + exp(-fit$par[1:k]))
+      e      <- exp(fit$par[(k + 1):(2 * k - 1)])
+      cand_r <- c(e, 1) / (sum(e) + 1)
+      o      <- order(cand_x)
+      if (isTRUE(dlord_logdet(cand_x, cand_r, theta_true, model) >
+                 dlord_logdet(xs, ws, theta_true, model))) {
+        xs <- cand_x[o]; ws <- cand_r[o]
+      }
+    }
+  }
+
+  design  <- list(x = xs, rho = ws)
+  max_phi <- max(sensitivity_function(grid, design, theta_true, model))
+  list(x = xs, rho = ws,
+       logdet  = dlord_logdet(xs, ws, theta_true, model),
+       mtd     = mtd,
+       max_phi = max_phi)
 }
 
 #' GET sensitivity function phi(d;xi) = tr[M(xi)^-1 mu(d,theta)] - p for a
@@ -818,7 +960,7 @@ plot_targets <- function(results, oc, true_targets, xlim_range = c(-5, 12)) {
 }
 
 
-# --- Section 3.2 sample-size curves (paper Figures 6-8) ----------------------
+# --- Section 3.2 sample-size curves (paper Figures 3-5) ----------------------
 # All three read data the main run already produced; none triggers a new
 # simulation. Each shows the CURRENTLY SELECTED efficacy model only — the
 # paper's figures additionally sweep M1-M4, which the app does not do in one
@@ -840,7 +982,7 @@ plot_targets <- function(results, oc, true_targets, xlim_range = c(-5, 12)) {
   )
 }
 
-#' Pr(usable estimate) vs total sample size, by estimation method (cf. Figure 6)
+#' Pr(usable estimate) vs total sample size, by estimation method (cf. Figure 3)
 #'
 #' @param exist_df data.frame from compute_existence()
 #' @param model    CR efficacy model key, for the title (optional)
@@ -860,7 +1002,7 @@ plot_existence <- function(exist_df, model = NULL) {
     )
 }
 
-#' RMSE1 / RMSE2 of theta-hat vs total sample size (cf. Figure 7)
+#' RMSE1 / RMSE2 of theta-hat vs total sample size (cf. Figure 4)
 #'
 #' @param rmse_df data.frame from compute_rmse_theta()
 #' @param model   CR efficacy model key, for the title (optional)
@@ -883,7 +1025,7 @@ plot_rmse_theta <- function(rmse_df, model = NULL) {
     )
 }
 
-#' RMSE of the plug-in target doses vs total sample size (cf. Figure 8)
+#' RMSE of the plug-in target doses vs total sample size (cf. Figure 5)
 #'
 #' @param oc    data.frame from compute_oc()
 #' @param model CR efficacy model key, for the title (optional)
@@ -1117,7 +1259,8 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
   m       <- resolve_model(model)
   design  <- solve_dlord(theta_true, x_L = x_L, Gamma = Gamma, model = model)
   targets <- get_target_doses(theta_true, Gamma = Gamma, Delta = Delta, model = model)
-  mtd     <- design$x[3]
+  # From the solver, not design$x[3]: the support size is not fixed at 3.
+  mtd     <- design$mtd
 
   # Curve is only meaningful/defined on the restricted domain [x_L, MTD] —
   # the design's own support points — NOT the full [x_L, x_U] design space.
@@ -1137,9 +1280,41 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
   )
 
   y_lo  <- min(-1.2, 1.15 * min(curve_df$phi, na.rm = TRUE))
-  y_hi  <- max(0.3, 0.15 * abs(y_lo))
+  # y_hi must track the actual maximum, not just assume phi <= 0. A converged
+  # D-LORD touches 0 and no more, but a design that fails the equivalence
+  # theorem can peak far above it — clamping the axis at 0.3 drew that case as
+  # a curve vanishing off the top of the panel, which read as a plot bug
+  # rather than as the optimality failure it actually was.
+  phi_hi <- max(curve_df$phi, na.rm = TRUE)
+  y_hi   <- max(0.3, 0.15 * abs(y_lo), 1.1 * phi_hi)
   y_lab <- y_lo * 0.85    # row for MED/OBD/MTD/d_min/d_max labels, below y=0
-  pad   <- 0.04 * (x_U - x_L)   # small margin beyond dmin/dmax to the panel edge
+
+  # The D-LORD is defined on [x_L, MTD], which need not sit inside the declared
+  # design space — solve_dlord() never sees x_U. When the theta-implied MTD
+  # exceeds d_max the curve and its upper support points would fall outside a
+  # [x_L, x_U] axis, so the axis is widened to cover MTD and the overrun is
+  # called out in the caption, rather than the design being silently clipped
+  # out of view. Shipped Scenario C is exactly this case (MTD 6.87 > d_max).
+  over  <- mtd > x_U
+  x_hi  <- max(x_U, mtd)
+  pad   <- 0.04 * (x_hi - x_L)   # small margin beyond dmin/dmax to the panel edge
+
+  cap_lines <- c(
+    # Kept short and hard-wrapped: ggplot does not wrap captions, and a single
+    # long line is silently clipped at the panel's right edge.
+    if (over) sprintf(
+      paste0("Note: MTD (%.2f) exceeds d_max (%.2f), so the D-LORD support runs\n",
+             "past the declared dose range. Axis widened to show it in full."),
+      mtd, x_U),
+    # A converged D-LORD has max phi ~ 0. Anything materially above that means
+    # the solver did not reach the optimum, and the curve genuinely does breach
+    # the theorem's bound — say so instead of drawing it plain.
+    if (isTRUE(phi_hi > 1e-4)) sprintf(
+      paste0("WARNING: max phi = %.3g > 0 — this design does NOT satisfy the\n",
+             "General Equivalence Theorem and is not D-optimal."),
+      phi_hi)
+  )
+  cap <- if (length(cap_lines)) paste(cap_lines, collapse = "\n") else NULL
 
   p <- ggplot() +
     geom_hline(yintercept = 0, linetype = "dashed", color = "grey30") +
@@ -1148,9 +1323,13 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
                linetype = "dashed", linewidth = 0.6) +
     geom_line(data = curve_df, aes(x = d, y = phi), linewidth = 0.9) +
     geom_point(data = design_df, aes(x = d, y = phi), shape = 17, size = 3.5) +
-    # Only the interior support point gets its own plain dose label — the
-    # first/last points coincide with d_min/MTD, already labelled below.
-    geom_text(data = design_df[2, , drop = FALSE],
+    # Label every support point that is NOT already named by a reference line
+    # below (d_min / d_max / MTD). The support is no longer guaranteed to be
+    # three points with the first at d_min and the last at MTD, so this cannot
+    # just hard-code row 2.
+    geom_text(data = design_df[!apply(
+                abs(outer(design_df$d, c(x_L, x_U, mtd), "-")) < 1e-3, 1, any),
+                , drop = FALSE],
               aes(x = d, y = phi, label = sprintf("%.2f", d)),
               vjust = -1.1, size = 3) +
     geom_vline(data = target_df, aes(xintercept = d, color = color),
@@ -1161,19 +1340,21 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
     annotate("text", x = x_L, y = y_lab, label = "d_min", vjust = 1, size = 2.7) +
     annotate("text", x = x_U, y = y_lab, label = "d_max", vjust = 1, size = 2.7) +
     scale_color_identity() +
-    coord_cartesian(xlim = c(x_L - pad, x_U + pad), ylim = c(y_lo, y_hi), clip = "off") +
+    coord_cartesian(xlim = c(x_L - pad, x_hi + pad), ylim = c(y_lo, y_hi), clip = "off") +
     labs(
       title    = sprintf("GET Sensitivity Function — D-LORD (%s)", m$label),
       subtitle = sprintf(
         "φ(d) = tr[M(ξ*)⁻¹μ(d)] − 4 ≤ 0 on [d_min, MTD], = 0 at ▲ design points  |  ρ* = (%s) at x = (%s)",
         paste(sprintf("%.3f", design$rho), collapse = ", "),
         paste(sprintf("%.2f", design$x), collapse = ", ")),
+      caption  = cap,
       x = "Log-Dose",
       y = expression(phi(d))
     ) +
     theme_bw() +
     theme(plot.margin = margin(8, 12, 22, 8),
-          plot.subtitle = element_text(size = 8.5))
+          plot.subtitle = element_text(size = 8.5),
+          plot.caption  = element_text(size = 8, hjust = 0, color = "#b9770e"))
 
   p
 }
