@@ -23,10 +23,6 @@ suppressPackageStartupMessages({
 # so this only defines functions).
 source("dose_sim_v2.R", local = TRUE, echo = FALSE, print.eval = TRUE, keep.source = TRUE)
 
-# Source the U-BOIN3 / D-LORD head-to-head + decision-rule engine (also gated
-# by `if (FALSE)`; reuses functions defined in dose_sim_v2.R above).
-source("uboin3_sim.R", local = TRUE, echo = FALSE, print.eval = TRUE, keep.source = TRUE)
-
 
 # -----------------------------------------------------------------------------
 # Defaults (mirror the canonical example in dose_sim_v2.R)
@@ -71,12 +67,6 @@ resolve_worker_count <- function(n_cores) {
   if (is.null(n_cores) || is.na(n_cores) || n_cores == 0) default_worker_cores()
   else max(1L, as.integer(n_cores))
 }
-
-# U-BOIN3's dose ladder is a SEPARATE object from the D-LORD design above: the
-# paper (Sec. 4.2) runs D-LORD on continuous doses and U-BOIN3 on a discrete
-# ladder simultaneously. Same log-dose scale, no allocation column — U-BOIN3
-# allocates adaptively.
-default_uboin_doses <- data.frame(dose = as.numeric(1:5))
 
 # Contingent-response efficacy models (toxicity link is always logistic).
 # Labels are pulled from the engine's registry so UI and engine stay in sync.
@@ -226,9 +216,7 @@ ui <- fluidPage(
             "Enter either ", strong("Dose"), " (actual) or ", strong("Log Dose"),
             " — editing one fills in the other. The simulation uses the log ",
             "scale; the Scenario CSVs store log doses. Right-click rows to ",
-            "add/delete. Drives the MLE/FMLE estimation study and the D-LORD ",
-            "arm of the head-to-head. The U-BOIN3 dose ladder is a separate ",
-            "input — see the 'U-BOIN3 doses' tab."
+            "add/delete. Drives the MLE/FMLE estimation study."
           ),
           rHandsontableOutput("design_table"),
           br(),
@@ -260,76 +248,21 @@ ui <- fluidPage(
           helpText("Each value is run as a separate simulation cell.")
         ),
         
-        # ---- U-BOIN3 tab ----
-        tabPanel(
-          "U-BOIN3",
-          br(),
-          helpText("Adaptive design comparison (D-LORD vs U-BOIN3) and U-BOIN3 ",
-                   "MTD/OBD decision-rule study. Runs as the 'U-BOIN3' step of the ",
-                   "main 'Run simulation' button (enable it under 'Steps to run' ",
-                   "on the Simulation tab). The dose-response (theta, efficacy ",
-                   "model, Gamma, Delta) is inherited from the CR Model tab; the ",
-                   "D-LORD design (doses + allocation) from the 'CR Model doses' ",
-                   "tab; the dose ladder from the 'U-BOIN3 doses' tab; MC ",
-                   "replicates / seed / cores from the Simulation tab. Only the ",
-                   "U-BOIN3-specific settings below are entered here. See the two ",
-                   "output tab groups."),
-          fluidRow(
-            column(4, numericInput("uboin_cohort", "Cohort size", value = 3, min = 1)),
-            column(4, numericInput("uboin_s1", "s1 (Stage 1→2)", value = 15, min = 1)),
-            column(4, numericInput("uboin_s2", "s2 (per-dose stop)", value = 24, min = 1))
-          ),
-          fluidRow(
-            column(4, numericInput("uboin_N", "Max N", value = 60, min = 6)),
-            column(4, numericInput("uboin_CT", "C_T (tox cutoff)",
-                                   value = 0.95, min = 0.5, max = 1, step = 0.01)),
-            column(4, numericInput("uboin_CN", "C_N (neutral cutoff)",
-                                   value = 0.90, min = 0.5, max = 1, step = 0.01))
-          ),
-          helpText("Utility weights ψ (neutral, success, toxic):"),
-          fluidRow(
-            column(4, numericInput("psi_neutral", "neutral", value = 40)),
-            column(4, numericInput("psi_success", "success", value = 100)),
-            column(4, numericInput("psi_toxic",   "toxic",   value = 0))
-          ),
-          helpText("Adaptive trials are slower than the fixed-design study; ",
-                   "1000 replicates (Simulation tab) = paper default.")
-        ),
-
-        # ---- U-BOIN3 doses tab ----
-        tabPanel(
-          "U-BOIN3 doses",
-          br(),
-          helpText(
-            "The U-BOIN3 dose ladder: the pre-specified levels Stage 1 ",
-            "escalates over and Stage 2 optimizes within. Same log-dose scale ",
-            "as the CR Model doses tab, but a SEPARATE object — paper Sec. 4.2 ",
-            "runs D-LORD on continuous doses and U-BOIN3 on this ladder at the ",
-            "same time. Right-click rows to add/delete. No allocation column: ",
-            "U-BOIN3 decides allocation adaptively."
-          ),
-          rHandsontableOutput("uboin_design_table"),
-          br(),
-          uiOutput("uboin_design_status")
-        ),
-
         # ---- Simulation tab ----
         tabPanel(
           "Simulation",
           br(),
-          helpText("General Monte Carlo settings shared by every study on this ",
-                   "page (fixed-design MLE/FMLE and the U-BOIN3 comparison)."),
+          helpText("General Monte Carlo settings for the fixed-design ",
+                   "MLE/FMLE estimation study."),
           numericInput("N_sim", "Monte Carlo replicates",
                        value = 200, min = 10, step = 50),
           helpText("Publication default = 1000. Use 100-500 for exploration."),
 
           checkboxGroupInput("method", "Steps to run",
-                             choices  = c("MLE" = "MLE", "FMLE" = "FMLE",
-                                          "U-BOIN3" = "U-BOIN3"),
-                             selected = c("MLE", "FMLE", "U-BOIN3"), inline = TRUE),
-          helpText("MLE / FMLE = fixed-design estimation study. U-BOIN3 = adaptive ",
-                   "D-LORD vs U-BOIN3 comparison + decision rules (uses FMLE; it is ",
-                   "the slowest step). All run in sequence from 'Run simulation'."),
+                             choices  = c("MLE" = "MLE", "FMLE" = "FMLE"),
+                             selected = c("MLE", "FMLE"), inline = TRUE),
+          helpText("Estimation method for the fixed-design study. Both run in ",
+                   "sequence from 'Run simulation'."),
 
           numericInput("stability_lim", "Stability limit (|target| cap)",
                        value = 30, min = 1),
@@ -514,128 +447,15 @@ ui <- fluidPage(
               helpText("Paper Figure 6, with a caveat: this is the proportion of ",
                        "replicates that converged AND were monotone (theta2 > 0, ",
                        "theta4 > 0) AND had every |target| within the stability ",
-                       "limit. That is stricter than the monotonicity-only test ",
-                       "used in the Section 4.2 head-to-head, so the two are not ",
-                       "directly comparable."),
+                       "limit. That is stricter than a monotonicity-only test, so ",
+                       "it reads slightly lower than the paper's Pr(estimate ",
+                       "exists)."),
               downloadButton("dl_existence_plot", "Download as PNG",
                              class = "btn-sm"),
               br(), br(),
               plotOutput("existence_plot", height = "480px"),
               br(),
               DTOutput("existence_table")
-            )
-            )
-        ),
-
-        # =============== Section 4.2 — design head-to-head ===============
-        tabPanel(
-          "D-LORD vs U-BOIN3",
-          br(),
-          helpText(strong("Paper Section 4.2."), " Head-to-head of the ",
-                   "non-adaptive D-LORD ('CR Model doses' tab) and the adaptive ",
-                   "U-BOIN3 ('U-BOIN3 doses' tab), both estimated by FMLE at a ",
-                   "common total N. The two designs sit on DIFFERENT dose sets, ",
-                   "as in the paper. Runs when 'U-BOIN3' is enabled under 'Steps ",
-                   "to run'."),
-          uiOutput("uboin_hh_status"),
-
-            tabsetPanel(
-              id = "out_hh_tabs",
-
-            tabPanel(
-              "Operating characteristics",
-              br(),
-              helpText("Paper Table 1."),
-              downloadButton("dl_uboin_oc_csv", "Download OC table (CSV)",
-                             class = "btn-sm"),
-              br(), br(),
-              DTOutput("uboin_oc_table")
-            ),
-
-            tabPanel(
-              "Allocation",
-              br(),
-              helpText("Paper Figure 10. D-LORD's allocation is deterministic by ",
-                       "construction (SD = 0); U-BOIN3's varies trial to trial."),
-              downloadButton("dl_uboin_alloc_plot", "Download as PNG",
-                             class = "btn-sm"),
-              br(), br(),
-              plotOutput("uboin_alloc_plot", height = "480px")
-            ),
-
-            tabPanel(
-              "Theta estimates",
-              br(),
-              helpText("Paper Figure 11. FMLE estimates of theta, converged ",
-                       "replicates only."),
-              downloadButton("dl_uboin_theta_plot", "Download as PNG",
-                             class = "btn-sm"),
-              br(), br(),
-              plotOutput("uboin_theta_plot", height = "560px")
-            ),
-
-            tabPanel(
-              "Target doses",
-              br(),
-              helpText("Paper Figure 12. Plug-in MED / OBD / MTD estimates, ",
-                       "converged replicates only."),
-              downloadButton("dl_uboin_targets_plot", "Download as PNG",
-                             class = "btn-sm"),
-              br(), br(),
-              plotOutput("uboin_targets_plot", height = "480px")
-            ),
-
-            tabPanel(
-              "Outcomes",
-              br(),
-              helpText("Paper Figure 13. Neutral / success / toxicity proportions ",
-                       "actually observed across the trial."),
-              downloadButton("dl_uboin_outcome_plot", "Download as PNG",
-                             class = "btn-sm"),
-              br(), br(),
-              plotOutput("uboin_outcome_plot", height = "480px")
-            )
-            )
-        ),
-
-        # ================= Section 4.3 — decision rules ==================
-        tabPanel(
-          "Decision rules",
-          br(),
-          helpText(strong("Paper Section 4.3."), " U-BOIN3 MTD (Stage-1 data) ",
-                   "and OBD (combined data) recommendations under 4 decision ",
-                   "rules each. All rules see the same simulated trial, so ",
-                   "differences reflect only the decision logic. Runs with the ",
-                   "'U-BOIN3' step of 'Run simulation'."),
-          uiOutput("uboin_dr_status"),
-
-            tabsetPanel(
-              id = "out_dr_tabs",
-
-            tabPanel(
-              "Selection panel",
-              br(),
-              downloadButton("dl_uboin_selection_plot", "Download as PNG",
-                             class = "btn-sm"),
-              br(), br(),
-              plotOutput("uboin_selection_plot", height = "560px")
-            ),
-
-            tabPanel(
-              "MTD selection",
-              br(),
-              h4("MTD selection (%) — Stage-1 data"),
-              DTOutput("uboin_mtd_table"),
-              br(),
-              downloadButton("dl_uboin_selection_csv",
-                             "Download selection tables (CSV)", class = "btn-sm")
-            ),
-
-            tabPanel(
-              "OBD selection",
-              br(),
-              h4("OBD selection (%) — combined data"),
-              DTOutput("uboin_obd_table")
             )
             )
         ),
@@ -923,45 +743,6 @@ server <- function(input, output, session) {
     showNotification(msg, duration = 10)
   })
 
-  # ---- Reactive: U-BOIN3 dose ladder ----
-  # Separate from design_rv: the D-LORD design and the U-BOIN3 ladder are
-  # different objects (paper Sec. 4.2 runs one on each). No rho column —
-  # U-BOIN3 allocates adaptively.
-  # The render/emit guard is the same one design_table needs: the renderer
-  # depends on uboin_table_redraw and reads uboin_design_rv() via isolate(),
-  # so a cell edit updates the truth WITHOUT re-rendering the widget. Drop the
-  # isolate() and the widget re-emits its own value in an endless cycle.
-  uboin_design_rv    <- reactiveVal(default_uboin_doses)
-  uboin_table_redraw <- reactiveVal(0)
-
-  output$uboin_design_table <- renderRHandsontable({
-    uboin_table_redraw()                 # only external redraws re-run this
-    rhandsontable(isolate(uboin_design_rv()), rowHeaders = NULL) |>
-      hot_col("dose", format = "0.000") |>
-      hot_context_menu(allowRowEdit = TRUE, allowColEdit = FALSE)
-  })
-
-  observeEvent(input$uboin_design_table, {
-    uboin_design_rv(hot_to_r(input$uboin_design_table))
-  })
-
-  # Ladder validity: escalation needs at least two distinct, ordered levels.
-  output$uboin_design_status <- renderUI({
-    d <- uboin_design_rv()$dose
-    d <- d[is.finite(d)]
-    if (length(d) < 2) {
-      div(style = "color: #c0392b;",
-          strong("⚠ Need at least 2 finite dose levels."))
-    } else if (anyDuplicated(d) > 0) {
-      div(style = "color: #c0392b;",
-          strong("⚠ Duplicate dose levels — each rung must be distinct."))
-    } else {
-      div(style = "color: #27ae60;",
-          strong(sprintf("✓ %d levels: %s", length(d),
-                         paste(sprintf("%g", sort(d)), collapse = ", "))))
-    }
-  })
-
   # ===========================================================================
   # Full-app UI history (cross-tab undo / redo)
   # ===========================================================================
@@ -983,10 +764,7 @@ server <- function(input, output, session) {
   # usual "suppress flag + timer" race entirely.
   HIST_NUMERIC <- c("theta1", "theta2", "theta3", "theta4", "Gamma", "Delta",
                     "x_L", "x_U",
-                    "N_sim", "stability_lim", "seed", "n_cores",
-                    "uboin_cohort", "uboin_s1", "uboin_s2", "uboin_N",
-                    "uboin_CT", "uboin_CN",
-                    "psi_neutral", "psi_success", "psi_toxic")
+                    "N_sim", "stability_lim", "seed", "n_cores")
   HIST_TEXT    <- "n_vals"
   HIST_SELECT  <- "cr_model"
   HIST_CHKGRP  <- "method"
@@ -1003,13 +781,8 @@ server <- function(input, output, session) {
              c("cr_model", "theta1", "theta2", "theta3", "theta4",
                "Gamma", "Delta")),
     setNames(rep("CR Model doses", 4), c("x_L", "x_U", "n_vals", ".design")),
-    c(.uboin_design = "U-BOIN3 doses"),
     setNames(rep("Simulation", 5),
              c("N_sim", "method", "stability_lim", "seed", "n_cores")),
-    setNames(rep("U-BOIN3", 9),
-             c("uboin_cohort", "uboin_s1", "uboin_s2", "uboin_N",
-               "uboin_CT", "uboin_CN",
-               "psi_neutral", "psi_success", "psi_toxic")),
     c(band_range = "π curves - empirical")   # must match the tabPanel title
   )
 
@@ -1043,8 +816,6 @@ server <- function(input, output, session) {
     s$.design <- data.frame(dose_mg = as.numeric(d$dose_mg),
                             dose    = as.numeric(d$dose),
                             rho     = as.numeric(d$rho))
-    u <- uboin_design_rv()
-    s$.uboin_design <- data.frame(dose = as.numeric(u$dose))
     s
   }
 
@@ -1130,9 +901,6 @@ server <- function(input, output, session) {
     }
     out <- c(out, table_patches(prev$.design, snap$.design, ".design",
                                 atomic = design_atomic))
-    # The ladder has no bulk-rewrite button, so it is never atomic.
-    out <- c(out, table_patches(prev$.uboin_design, snap$.uboin_design,
-                                ".uboin_design"))
     out
   }
 
@@ -1181,12 +949,6 @@ server <- function(input, output, session) {
     updateSliderInput(session, HIST_SLIDER, value = s[[HIST_SLIDER]])
     design_rv(s$.design)
     table_redraw(table_redraw() + 1)
-    # A state captured before the ladder existed (or a partial scenario load)
-    # can carry a NULL here; leave the ladder alone rather than blanking it.
-    if (!is.null(s$.uboin_design)) {
-      uboin_design_rv(s$.uboin_design)
-      uboin_table_redraw(uboin_table_redraw() + 1)
-    }
   }
 
   hist_past   <- reactiveVal(list())   # older states, most recent first
@@ -1307,13 +1069,7 @@ server <- function(input, output, session) {
   SCEN_DIR <- "Scenarios"
 
   # CSV row order and per-row parse rule. `dose` and `rho` are two rows that
-  # together rebuild the single state field `.design` (the D-LORD design);
-  # `uboin_dose` is one row rebuilding `.uboin_design` (the U-BOIN3 ladder).
-  #
-  # NOTE for files written before the dose inputs were split: back then the
-  # Doses tab WAS the ladder, so `dose`/`rho` in an old U-BOIN3 scenario hold
-  # ladder values and would land in the D-LORD table. Such files must be
-  # migrated by hand — see the migration note in changes.MD.
+  # together rebuild the single state field `.design` (the D-LORD design).
   SCEN_SPEC <- c(
     cr_model      = "select",
     theta1        = "numeric", theta2 = "numeric",
@@ -1321,24 +1077,32 @@ server <- function(input, output, session) {
     Gamma         = "numeric", Delta  = "numeric",
     x_L           = "numeric", x_U    = "numeric",
     dose          = "design",  rho    = "design",
-    uboin_dose    = "udesign",
     n_vals        = "text",
     N_sim         = "numeric", method = "chkgrp",
     stability_lim = "numeric", seed   = "numeric",
-    uboin_cohort  = "numeric", uboin_s1 = "numeric", uboin_s2 = "numeric",
-    uboin_N       = "numeric", uboin_CT = "numeric", uboin_CN = "numeric",
-    psi_neutral   = "numeric", psi_success = "numeric", psi_toxic = "numeric",
     band_range    = "slider"
   )
-  SCEN_METHODS <- c("MLE", "FMLE", "U-BOIN3")
+
+  # Rows this build no longer has an input for, but which a file written by the
+  # U-BOIN3 version legitimately contains. Skipped in silence on load rather
+  # than reported as "unrecognized", so a scenario saved by that version still
+  # opens here cleanly and simply keeps its LORD half.
+  SCEN_LEGACY <- c("uboin_dose", "uboin_cohort", "uboin_s1", "uboin_s2",
+                   "uboin_N", "uboin_CT", "uboin_CN",
+                   "psi_neutral", "psi_success", "psi_toxic")
+
+  # Methods a CSV may legally name, and the subset this build can actually run.
+  # A legacy file listing "U-BOIN3" parses fine and simply loses that entry,
+  # instead of the whole `method` row being rejected as unusable.
+  SCEN_METHODS        <- c("MLE", "FMLE", "U-BOIN3")
+  SCEN_METHODS_ACTIVE <- c("MLE", "FMLE")
 
   # Guard against drift: any input added to the undo history later must also be
   # added here, or scenarios would silently stop round-tripping it. Warn rather
   # than stop — a stale spec should not prevent the app from starting.
   local({
     gap <- setdiff(HIST_INPUTS,
-                   c(setdiff(names(SCEN_SPEC), c("dose", "rho", "uboin_dose")),
-                     "n_cores"))
+                   c(setdiff(names(SCEN_SPEC), c("dose", "rho")), "n_cores"))
     if (length(gap) > 0) {
       warning("SCEN_SPEC does not cover tracked input(s): ",
               paste(gap, collapse = ", "), call. = FALSE)
@@ -1377,7 +1141,6 @@ server <- function(input, output, session) {
     vals <- vapply(names(SCEN_SPEC), function(nm) {
       kind <- SCEN_SPEC[[nm]]
       if (identical(kind, "design"))       scen_encode(s$.design[[nm]])
-      else if (identical(kind, "udesign")) scen_encode(s$.uboin_design$dose)
       else                                 scen_encode(s[[nm]])
     }, character(1))
     data.frame(parameter = names(SCEN_SPEC), value = unname(vals),
@@ -1412,7 +1175,8 @@ server <- function(input, output, session) {
       numeric = { x <- num(parts); if (length(x) == 1) x else NULL },
       text    = txt,
       select  = if (txt %in% names(CR_MODELS)) txt else NULL,
-      chkgrp  = if (all(parts %in% SCEN_METHODS)) intersect(SCEN_METHODS, parts)
+      chkgrp  = if (all(parts %in% SCEN_METHODS))
+                  intersect(SCEN_METHODS_ACTIVE, parts)
                 else NULL,
       slider  = { x <- num(parts)
                   if (length(x) == 2) sort(pmin(1, pmax(0, x))) else NULL },
@@ -1430,15 +1194,6 @@ server <- function(input, output, session) {
     # The CSV stores LOG doses only; the actual-dose column is derived, so the
     # file format is unchanged by the extra column in the table.
     data.frame(dose_mg = exp(d), dose = d, rho = r)
-  }
-
-  # The U-BOIN3 ladder is a single row of dose values, no allocation. Two
-  # distinct finite levels are the minimum for escalation to mean anything.
-  scen_parse_uboin_design <- function(dose_txt) {
-    d <- suppressWarnings(as.numeric(
-      trimws(strsplit(trimws(dose_txt %||% ""), ",", fixed = TRUE)[[1]])))
-    if (length(d) < 2 || !all(is.finite(d))) return(NULL)
-    data.frame(dose = d)
   }
 
   # ---- Load ------------------------------------------------------------
@@ -1466,7 +1221,7 @@ server <- function(input, output, session) {
     names(tab) <- trimws(as.character(raw$parameter))
 
     vals <- list(); bad <- character(0)
-    for (nm in setdiff(names(SCEN_SPEC), c("dose", "rho", "uboin_dose"))) {
+    for (nm in setdiff(names(SCEN_SPEC), c("dose", "rho"))) {
       if (!nm %in% names(tab)) next
       v <- scen_parse(tab[[nm]], SCEN_SPEC[[nm]])
       if (is.null(v)) bad <- c(bad, nm) else vals[nm] <- list(v)
@@ -1475,13 +1230,8 @@ server <- function(input, output, session) {
       d <- scen_parse_design(tab[["dose"]], tab[["rho"]])
       if (is.null(d)) bad <- c(bad, "dose/rho") else vals[[".design"]] <- d
     }
-    if ("uboin_dose" %in% names(tab)) {
-      u <- scen_parse_uboin_design(tab[["uboin_dose"]])
-      if (is.null(u)) bad <- c(bad, "uboin_dose")
-      else vals[[".uboin_design"]] <- u
-    }
     missing <- setdiff(setdiff(names(SCEN_SPEC), names(tab)), bad)
-    unknown <- setdiff(names(tab), names(SCEN_SPEC))
+    unknown <- setdiff(names(tab), c(names(SCEN_SPEC), SCEN_LEGACY))
 
     if (length(vals) == 0) {
       showNotification(sprintf("Nothing usable in '%s.csv'.", name),
@@ -1654,12 +1404,10 @@ server <- function(input, output, session) {
     n_vec <- suppressWarnings(
       as.integer(trimws(strsplit(input$n_vals, ",", fixed = TRUE)[[1]]))
     )
-    u     <- uboin_design_rv()
     list(
       theta_true = theta,
       x_k        = df$dose[ok],
       rho_k      = df$rho[ok],
-      uboin_x    = u$dose[is.finite(u$dose)],
       n_sizes    = n_vec[!is.na(n_vec) & n_vec > 0]
     )
   })
@@ -1789,11 +1537,10 @@ server <- function(input, output, session) {
 
     steps <- input$method
     if (length(steps) < 1) {
-      showNotification("Select at least one step (MLE, FMLE, or U-BOIN3).",
+      showNotification("Select at least one step (MLE or FMLE).",
                        type = "error"); return()
     }
-    est_methods    <- intersect(c("MLE", "FMLE"), steps)   # ordered
-    run_uboin_step <- "U-BOIN3" %in% steps
+    est_methods <- intersect(c("MLE", "FMLE"), steps)   # ordered
 
     # Small validators reused by the checks below. isTRUE() guards every one
     # against NA (an emptied numeric input) so a blank field halts cleanly
@@ -1850,9 +1597,9 @@ server <- function(input, output, session) {
     }
     # Warn, do NOT halt: a disordered window is a legitimate scenario, not a
     # malformed input. The shipped "UBOIN D - all toxic" scenario (MinED=-1.017,
-    # OBD=-1.800, MTD=0.113) is precisely the case where every dose is too toxic
-    # and "None" is the CORRECT MTD/OBD recommendation — the thing the U-BOIN3
-    # decision-rule study exists to measure. Blocking it made a shipped scenario
+    # OBD=-1.800, MTD=0.113) is precisely that case — every dose is too toxic,
+    # so no therapeutic window exists — and estimating theta there is still a
+    # meaningful robustness check. Blocking it made a shipped scenario
     # impossible to run. Targets that cannot be solved at all (anyNA above) are
     # still a hard stop, since nothing downstream can use them.
     ord_tol <- 1e-6
@@ -1868,7 +1615,6 @@ server <- function(input, output, session) {
     }
 
     # --- Validation: the D-LORD design ('CR Model doses' tab) ---
-    # Used by the MLE/FMLE study AND by the D-LORD arm of the head-to-head.
     if (length(inp$x_k) < 2) {
       showNotification("Need at least 2 dose levels (CR Model doses tab).",
                        type = "error"); return()
@@ -1906,48 +1652,9 @@ server <- function(input, output, session) {
       showNotification("Provide at least one valid sample size (CR Model doses tab).",
                        type = "error"); return()
     }
-    # --- Validation: the U-BOIN3 ladder ('U-BOIN3 doses' tab) ---
-    if (run_uboin_step) {
-      if (length(inp$uboin_x) < 2) {
-        showNotification("Need at least 2 dose levels on the U-BOIN3 doses tab.",
-                         type = "error"); return()
-      }
-      if (anyDuplicated(inp$uboin_x) > 0) {
-        showNotification("U-BOIN3 dose levels must be distinct.",
-                         type = "error"); return()
-      }
-
-      # --- Validation: U-BOIN3 tab settings ---
-      if (!in_range(input$psi_neutral, 0, 100) || !in_range(input$psi_success, 0, 100) ||
-          !in_range(input$psi_toxic, 0, 100)) {
-        showNotification(
-          "Utility weights psi (neutral / success / toxic) must each be within [0, 100] (U-BOIN3 tab).",
-          type = "error"); return()
-      }
-      if (!in_range(input$uboin_CT, 0, 1) || !in_range(input$uboin_CN, 0, 1)) {
-        showNotification("C_T and C_N must each be within [0, 1] (U-BOIN3 tab).",
-                         type = "error"); return()
-      }
-      if (!is_pos_int(input$uboin_N)) {
-        showNotification("Max N must be a positive integer (U-BOIN3 tab).",
-                         type = "error"); return()
-      }
-      if (!is_pos_int(input$uboin_cohort) || input$uboin_cohort > input$uboin_N) {
-        showNotification("Cohort size must be a positive integer no greater than Max N (U-BOIN3 tab).",
-                         type = "error"); return()
-      }
-      if (!is_pos_int(input$uboin_s1) || input$uboin_s1 > input$uboin_N) {
-        showNotification("s1 must be a positive integer no greater than Max N (U-BOIN3 tab).",
-                         type = "error"); return()
-      }
-      if (!is_pos_int(input$uboin_s2) || input$uboin_s2 > input$uboin_N) {
-        showNotification("s2 must be a positive integer no greater than Max N (U-BOIN3 tab).",
-                         type = "error"); return()
-      }
-    }
 
     n_cores_val <- if (input$n_cores == 0) NULL else input$n_cores
-    n_steps     <- length(est_methods) + as.integer(run_uboin_step)
+    n_steps     <- length(est_methods)
     log_buffer  <- character(0)
 
     # Workers spawned, not workers busy: this is the cluster size the engines
@@ -2004,71 +1711,6 @@ server <- function(input, output, session) {
               model = input$cr_model
             )
           }
-
-          # ---- U-BOIN3 adaptive comparison (Studies 1 & 2) ----
-          if (run_uboin_step) {
-            # Two DIFFERENT dose sets, as in paper Sec. 4.2: D-LORD runs on the
-            # continuous design from the 'CR Model doses' tab, U-BOIN3 on the
-            # ladder from the 'U-BOIN3 doses' tab. Sorted because BOIN
-            # escalation is defined over an ordered ladder.
-            ord     <- order(inp$x_k)
-            dlord_x <- inp$x_k[ord]
-            rho     <- inp$rho_k[ord]
-            x_doses <- sort(inp$uboin_x)
-            theta   <- inp$theta_true
-            model   <- input$cr_model
-            psi     <- c(input$psi_neutral, input$psi_success, input$psi_toxic)
-            N       <- input$uboin_N
-            n_sim   <- input$N_sim
-            seed    <- input$seed
-
-            # Exact design: approximate weights rho -> integer counts n_k,
-            # with the last element absorbing the rounding residual so the
-            # allocation sums to N exactly.
-            dlord_n <- round(N * rho)
-            dlord_n[length(dlord_n)] <- N - sum(dlord_n[-length(dlord_n)])
-            td <- true_discrete_doses(theta, x_doses, model, input$Gamma)
-
-            # Denominator for the incremental callback below: total replicates
-            # across the whole U-BOIN3 step (2 head-to-head arms + 1
-            # decision-rules pass, all counted toward this step's single
-            # 1/n_steps slice). Each chunk of ~100 replicates (see
-            # run_headtohead/run_decision_rules's progress_chunk) advances the
-            # bar by its share, instead of the whole slice landing in two
-            # jumps when each sub-study finishes.
-            uboin_total_reps <- 3 * n_sim
-            uboin_progress <- function(n_done) {
-              incProgress(n_done / uboin_total_reps / n_steps)
-            }
-
-            incProgress(0, detail = "U-BOIN3: head-to-head vs D-LORD")
-            hh <- run_headtohead(
-              theta, model = model, x_doses = x_doses,
-              dlord_x = dlord_x, dlord_n = dlord_n,
-              N_total = N, N_sim = n_sim,
-              Gamma = input$Gamma, Delta = input$Delta, psi = psi,
-              cohort_size = input$uboin_cohort, s1 = input$uboin_s1,
-              s2 = input$uboin_s2, CT = input$uboin_CT, CN = input$uboin_CN,
-              x_L = input$x_L, master_seed = seed, n_cores = n_cores_val,
-              progress_callback = uboin_progress
-            )
-            incProgress(0, detail = "U-BOIN3: decision-rule study")
-            dr <- run_decision_rules(
-              theta, model = model, x_doses = x_doses,
-              N_total = N, N_sim = n_sim,
-              Gamma = input$Gamma, Delta = input$Delta, psi = psi,
-              cohort_size = input$uboin_cohort, s1 = input$uboin_s1,
-              s2 = input$uboin_s2, CT = input$uboin_CT, CN = input$uboin_CN,
-              true_mtd_dose = td$mtd, true_obd_dose = td$obd,
-              master_seed = seed, n_cores = n_cores_val,
-              progress_callback = uboin_progress
-            )
-            uboin_rv$hh      <- hh
-            uboin_rv$oc      <- compute_headtohead_oc(hh)
-            uboin_rv$dr      <- dr
-            uboin_rv$mtd_tbl <- selection_table(dr$results, "MTD", dr$x_doses, td$mtd)
-            uboin_rv$obd_tbl <- selection_table(dr$results, "OBD", dr$x_doses, td$obd)
-          }
         },
         message = function(m) {
           log_buffer <<- c(log_buffer, conditionMessage(m))
@@ -2078,7 +1720,6 @@ server <- function(input, output, session) {
     })
 
     results_rv$log <- paste(log_buffer, collapse = "")
-    uboin_rv$log   <- paste(log_buffer, collapse = "")
     showNotification("Simulation complete.", type = "message")
   })
   
@@ -2365,108 +2006,6 @@ server <- function(input, output, session) {
     }
   )
 
-  # ===========================================================================
-  # U-BOIN3 / D-LORD comparison (Studies 1 & 2)
-  # ===========================================================================
-  uboin_rv <- reactiveValues(hh = NULL, oc = NULL, dr = NULL,
-                             mtd_tbl = NULL, obd_tbl = NULL, log = "")
-
-  # True discrete MTD/OBD from theta+grid: MTD = highest safe dose (pi3 <= Gamma);
-  # OBD = safe dose maximizing pi2. NA = "None".
-  true_discrete_doses <- function(theta, x_doses, model, Gamma) {
-    pi3  <- vapply(x_doses, function(x) cr_probs_model(theta, x, model)[3], numeric(1))
-    pi2  <- vapply(x_doses, function(x) cr_probs_model(theta, x, model)[2], numeric(1))
-    safe <- which(pi3 <= Gamma)
-    if (length(safe) == 0) return(list(mtd = NA_integer_, obd = NA_integer_))
-    list(mtd = max(safe), obd = safe[which.max(pi2[safe])])
-  }
-
-  # (The U-BOIN3 comparison now runs as the "U-BOIN3" step inside the main
-  # `observeEvent(input$run, ...)` handler above — no separate run button.)
-
-  # Round numeric columns of a selection table for display.
-  .disp_tbl <- function(tbl) {
-    num <- vapply(tbl, is.numeric, logical(1))
-    tbl[num] <- lapply(tbl[num], function(x) round(x, 1))
-    tbl
-  }
-
-  # ---- Study 1 outputs ----
-  output$uboin_hh_status <- renderUI({
-    if (is.null(uboin_rv$hh)) {
-      div(style = "color:#666;", em("Not run yet"))
-    } else {
-      m <- uboin_rv$hh$meta
-      div(strong("Last run: "),
-          sprintf("%s | N=%d | %d sims | D-LORD doses %s (n = %s)",
-                  resolve_model(m$model)$label, m$N_total, m$N_sim,
-                  paste(round(uboin_rv$hh$dlord_x, 2), collapse = ", "),
-                  paste(uboin_rv$hh$dlord_n, collapse = ":")))
-    }
-  })
-  output$uboin_oc_table <- renderDT({
-    req(uboin_rv$oc)
-    datatable(uboin_rv$oc, rownames = FALSE,
-              options = list(dom = "t", pageLength = 20))
-  })
-  output$uboin_alloc_plot   <- renderPlot({ req(uboin_rv$hh); plot_allocation_compare(uboin_rv$hh) })
-  output$uboin_outcome_plot <- renderPlot({ req(uboin_rv$hh); plot_outcome_compare(uboin_rv$hh) })
-  output$uboin_theta_plot   <- renderPlot({ req(uboin_rv$hh); plot_theta_compare(uboin_rv$hh) })
-  output$uboin_targets_plot <- renderPlot({ req(uboin_rv$hh); plot_targets_compare(uboin_rv$hh) })
-
-  # ---- Study 2 outputs ----
-  output$uboin_dr_status <- renderUI({
-    if (is.null(uboin_rv$dr)) {
-      div(style = "color:#666;", em("Not run yet."))
-    } else {
-      d <- uboin_rv$dr
-      # Shown as dose VALUE (not level index), matching the MTD/OBD selection
-      # tables and the selection-panel plot below.
-      dose_lab <- function(idx) {
-        if (is.na(idx)) "None" else sprintf("%.3f", d$x_doses[idx])
-      }
-      div(strong("True doses: "),
-          sprintf("MTD = %s, OBD = %s",
-                  dose_lab(d$true_mtd_dose), dose_lab(d$true_obd_dose)))
-    }
-  })
-  output$uboin_selection_plot <- renderPlot({ req(uboin_rv$dr); plot_selection_panel(uboin_rv$dr) })
-  output$uboin_mtd_table <- renderDT({
-    req(uboin_rv$mtd_tbl)
-    datatable(.disp_tbl(uboin_rv$mtd_tbl), rownames = FALSE, options = list(dom = "t"))
-  })
-  output$uboin_obd_table <- renderDT({
-    req(uboin_rv$obd_tbl)
-    datatable(.disp_tbl(uboin_rv$obd_tbl), rownames = FALSE, options = list(dom = "t"))
-  })
-  # ---- U-BOIN3 downloads ----
-  output$dl_uboin_oc_csv <- downloadHandler(
-    filename = function() paste0("uboin_oc_", Sys.Date(), ".csv"),
-    content  = function(file) { req(uboin_rv$oc); write.csv(uboin_rv$oc, file, row.names = FALSE) }
-  )
-  .dl_uboin_plot <- function(plot_fun, w = 10, h = 6) {
-    downloadHandler(
-      filename = function() paste0("uboin_plot_", Sys.Date(), ".png"),
-      content  = function(file) { req(uboin_rv$hh); ggsave(file, plot_fun(uboin_rv$hh), width = w, height = h, dpi = 150) }
-    )
-  }
-  output$dl_uboin_alloc_plot   <- .dl_uboin_plot(plot_allocation_compare)
-  output$dl_uboin_outcome_plot <- .dl_uboin_plot(plot_outcome_compare)
-  output$dl_uboin_theta_plot   <- .dl_uboin_plot(plot_theta_compare, h = 8)
-  output$dl_uboin_targets_plot <- .dl_uboin_plot(plot_targets_compare, h = 7)
-  output$dl_uboin_selection_plot <- downloadHandler(
-    filename = function() paste0("uboin_selection_", Sys.Date(), ".png"),
-    content  = function(file) { req(uboin_rv$dr); ggsave(file, plot_selection_panel(uboin_rv$dr), width = 10, height = 8, dpi = 150) }
-  )
-  output$dl_uboin_selection_csv <- downloadHandler(
-    filename = function() paste0("uboin_selection_", Sys.Date(), ".csv"),
-    content  = function(file) {
-      req(uboin_rv$mtd_tbl, uboin_rv$obd_tbl)
-      m <- uboin_rv$mtd_tbl; m$Target <- "MTD"
-      o <- uboin_rv$obd_tbl; o$Target <- "OBD"
-      write.csv(dplyr::bind_rows(m, o), file, row.names = FALSE)
-    }
-  )
 }
 
 # Small null-coalescing helper (Shiny ships one but keep self-contained)

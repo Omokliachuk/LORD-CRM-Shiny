@@ -356,9 +356,9 @@ pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
 #' default Run takes 20.7 s on 8 workers and 20.9 s on 15. Falls back to the
 #' logical count on platforms where detectCores(logical = FALSE) returns NA.
 #'
-#' Single source of truth for "auto" — .open_backend() in uboin3_sim.R and the
-#' Simulation tab's help text both defer to this, so the UI can never disagree
-#' with the cluster that actually gets spawned.
+#' Single source of truth for "auto" — run_simulation() and the Simulation tab's
+#' help text both defer to this, so the UI can never disagree with the cluster
+#' that actually gets spawned.
 default_worker_cores <- function() {
   phys <- parallel::detectCores(logical = FALSE)
   if (is.na(phys)) phys <- parallel::detectCores()
@@ -687,9 +687,7 @@ compute_oc <- function(results, theta_true, Gamma = 0.2, Delta = 0.2,
 #' Aggregate MSE-matrix summaries of theta-hat (paper Section 3.2, Eq. RMSE1/RMSE2)
 #'
 #' RMSE1 = sqrt(tr M) and RMSE2 = (det M)^(1/8), where M is the empirical MSE
-#' matrix of theta-hat over the converged replicates. Lifted here from a closure
-#' inside compute_headtohead_oc() (uboin3_sim.R) so both the head-to-head OC
-#' table and the Section 3.2 RMSE plots use one implementation.
+#' matrix of theta-hat over the converged replicates.
 #'
 #' @param df         data.frame with columns theta1..theta4 and `exists`
 #' @param theta_true True parameter vector length-4
@@ -728,9 +726,9 @@ compute_rmse_theta <- function(results, theta_true) {
 #'
 #' NOTE this is deliberately NOT the paper's "Pr(FMLE exists)". `exists` here is
 #' set by run_simulation() and means converged AND monotone (theta2>0, theta4>0)
-#' AND all |targets| <= stability_lim — a stricter condition than the
-#' monotonicity-only test used in the Section 4.2 head-to-head. Labelled
-#' "Pr(usable estimate)" in the UI so the two are not conflated.
+#' AND all |targets| <= stability_lim — a stricter condition than a
+#' monotonicity-only test. Labelled "Pr(usable estimate)" in the UI so the two
+#' are not conflated.
 #'
 #' @param results data.frame from run_simulation()
 #' @return data.frame(method, n, N_Total, N_Usable, Pr_Usable)
