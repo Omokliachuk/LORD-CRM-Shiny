@@ -305,159 +305,141 @@ ui <- fluidPage(
     mainPanel(
       width = 8,
       
-      # Outputs are grouped by the paper study they belong to; each Level-1 tab
-      # carries a note naming that section. Inputs are deliberately NOT nested
-      # (see the sidebar) — only these outputs are.
-      
+      # Outputs are a single flat tabset — no grouping level above the
+      # individual tabs. Each tab that used to rely on its group's shared
+      # helpText for paper-section context now carries that context itself.
+      uiOutput("display_method_ui"),
+
       tabsetPanel(
         id = "output_tabs",
 
-        # ==================== Section 3.1 \u2014 analytic =====================
+        # ---- Paper Section 3.1 — analytic (no simulation run required) ----
         tabPanel(
-          "CR Model properties",
+          "π curves",
           br(),
-          helpText(strong("Paper Section 3.1."), " Analytic properties of the ",
-                   "contingent-response model at the current theta. No ",
-                   "simulation run required."),
-
-            tabsetPanel(
-              id = "out_props_tabs",
-
-            tabPanel(
-              "\u03c0 curves",
-              br(),
-              helpText("Theoretical response curves for the currently selected ",
-                       "efficacy model (CR Model tab), from the current theta/design ",
-                       "settings. Purely analytic \u2014 updates instantly, no simulation run required."),
-              downloadButton("dl_pi_theoretical_plot", "Download as PNG",
-                             class = "btn-sm"),
-              br(), br(),
-              plotOutput("pi_theoretical_plot", height = "550px")
-            ),
-
-            tabPanel(
-              "Sensitivity function",
-              br(),
-              helpText("Confirms local D-optimality of the restricted design (D-LORD) ",
-                       "for the currently selected efficacy model via the General ",
-                       "Equivalence Theorem: solves a small internal optimization for ",
-                       "the D-LORD (no simulation), then plots its sensitivity function, ",
-                       "which must be ≤ 0 on [x_L, MTD] with equality exactly at the ",
-                       "design's support points (▲)."),
-              downloadButton("dl_sensitivity_plot", "Download as PNG",
-                             class = "btn-sm"),
-              br(), br(),
-              plotOutput("sensitivity_plot", height = "550px")
-            )
-            )
+          helpText(strong("Paper Section 3.1."), " Theoretical response curves ",
+                   "for the currently selected efficacy model (CR Model tab), ",
+                   "from the current theta/design settings. Purely analytic ",
+                   "— updates instantly, no simulation run required."),
+          downloadButton("dl_pi_theoretical_plot", "Download as PNG",
+                         class = "btn-sm"),
+          br(), br(),
+          plotOutput("pi_theoretical_plot", height = "550px")
         ),
 
-        # ================ Section 3.2 — estimation study =================
         tabPanel(
-          "CR Model simulation",
+          "Sensitivity function",
+          br(),
+          helpText(strong("Paper Section 3.1."), " Confirms local D-optimality ",
+                   "of the restricted design (D-LORD) for the currently ",
+                   "selected efficacy model via the General Equivalence ",
+                   "Theorem: solves a small internal optimization for the ",
+                   "D-LORD (no simulation), then plots its sensitivity ",
+                   "function, which must be ≤ 0 on [x_L, MTD] with equality ",
+                   "exactly at the design's support points (▲)."),
+          downloadButton("dl_sensitivity_plot", "Download as PNG",
+                         class = "btn-sm"),
+          br(), br(),
+          plotOutput("sensitivity_plot", height = "550px")
+        ),
+
+        # ---- Paper Section 3.2 — MLE/FMLE estimation study -----------------
+        tabPanel(
+          "MLE vs FMLE",
           br(),
           helpText(strong("Paper Section 3.2."), " Estimation of theta and the ",
                    "target doses on the D-LORD design ('CR Model doses' tab), ",
                    "by MLE and FMLE, over the sample sizes in 'Total sample ",
                    "sizes'. The paper's Figures 6-8 additionally sweep the four ",
                    "efficacy models M1-M4; this app runs one model per ",
-                   "simulation, so the curves below show the selected model ",
-                   "only."),
-          # Only this group's outputs respect the method switch, so it lives
-          # here rather than above the whole tabset.
-          uiOutput("display_method_ui"),
+                   "simulation, so the curves in this and the following tabs ",
+                   "show the selected model only."),
+          h4("Operating characteristics"),
+          downloadButton("dl_oc_csv", "Download OC table (CSV)",
+                         class = "btn-sm"),
+          br(), br(),
+          DTOutput("oc_table")
+        ),
 
-            tabsetPanel(
-              id = "out_sim_tabs",
+        tabPanel(
+          "Theta plots",
+          br(),
+          helpText(strong("Paper Section 3.2.")),
+          downloadButton("dl_theta_plot", "Download as PNG",
+                         class = "btn-sm"),
+          br(), br(),
+          uiOutput("theta_plots_ui")
+        ),
 
-            tabPanel(
-              "MLE vs FMLE",
-              br(),
-              h4("Operating characteristics"),
-              downloadButton("dl_oc_csv", "Download OC table (CSV)",
-                             class = "btn-sm"),
-              br(), br(),
-              DTOutput("oc_table")
-            ),
+        tabPanel(
+          "Target plots",
+          br(),
+          helpText(strong("Paper Section 3.2.")),
+          downloadButton("dl_target_plot", "Download as PNG",
+                         class = "btn-sm"),
+          br(), br(),
+          uiOutput("target_plots_ui")
+        ),
 
-            tabPanel(
-              "Theta plots",
-              br(),
-              downloadButton("dl_theta_plot", "Download as PNG",
-                             class = "btn-sm"),
-              br(), br(),
-              uiOutput("theta_plots_ui")
-            ),
+        tabPanel(
+          "π curves - empirical",
+          br(),
+          helpText(strong("Paper Section 3.2.")),
+          fluidRow(
+            column(6,
+                   sliderInput("band_range",
+                               "Pointwise band quantiles",
+                               min = 0, max = 1, value = c(0.05, 0.95),
+                               step = 0.025)),
+            column(6,
+                   downloadButton("dl_pi_plot", "Download as PNG",
+                                  class = "btn-sm",
+                                  style = "margin-top: 25px;"))
+          ),
+          br(),
+          uiOutput("pi_plots_ui")
+        ),
 
-            tabPanel(
-              "Target plots",
-              br(),
-              downloadButton("dl_target_plot", "Download as PNG",
-                             class = "btn-sm"),
-              br(), br(),
-              uiOutput("target_plots_ui")
-            ),
+        tabPanel(
+          "RMSE - theta",
+          br(),
+          helpText(strong("Paper Section 3.2, Figure 7."), " RMSE1 = sqrt(tr M) ",
+                   "and RMSE2 = (det M)^(1/8), where M is the empirical MSE ",
+                   "matrix of theta-hat over usable replicates. Selected ",
+                   "efficacy model only."),
+          downloadButton("dl_rmse_theta_plot", "Download as PNG",
+                         class = "btn-sm"),
+          br(), br(),
+          plotOutput("rmse_theta_plot", height = "480px")
+        ),
 
-            tabPanel(
-              "π curves - empirical",
-              br(),
-              fluidRow(
-                column(6,
-                       sliderInput("band_range",
-                                   "Pointwise band quantiles",
-                                   min = 0, max = 1, value = c(0.05, 0.95),
-                                   step = 0.025)),
-                column(6,
-                       downloadButton("dl_pi_plot", "Download as PNG",
-                                      class = "btn-sm",
-                                      style = "margin-top: 25px;"))
-              ),
-              br(),
-              uiOutput("pi_plots_ui")
-            ),
+        tabPanel(
+          "RMSE - target doses",
+          br(),
+          helpText(strong("Paper Section 3.2, Figure 8."), " RMSE of the ",
+                   "plug-in MED / OBD / MTD estimates against total sample ",
+                   "size. Selected efficacy model only."),
+          downloadButton("dl_rmse_targets_plot", "Download as PNG",
+                         class = "btn-sm"),
+          br(), br(),
+          plotOutput("rmse_targets_plot", height = "480px")
+        ),
 
-            tabPanel(
-              "RMSE - theta",
-              br(),
-              helpText("Paper Figure 7. RMSE1 = sqrt(tr M) and ",
-                       "RMSE2 = (det M)^(1/8), where M is the empirical MSE matrix ",
-                       "of theta-hat over usable replicates. Selected efficacy ",
-                       "model only."),
-              downloadButton("dl_rmse_theta_plot", "Download as PNG",
-                             class = "btn-sm"),
-              br(), br(),
-              plotOutput("rmse_theta_plot", height = "480px")
-            ),
-
-            tabPanel(
-              "RMSE - target doses",
-              br(),
-              helpText("Paper Figure 8. RMSE of the plug-in MED / OBD / MTD ",
-                       "estimates against total sample size. Selected efficacy ",
-                       "model only."),
-              downloadButton("dl_rmse_targets_plot", "Download as PNG",
-                             class = "btn-sm"),
-              br(), br(),
-              plotOutput("rmse_targets_plot", height = "480px")
-            ),
-
-            tabPanel(
-              "Pr(estimate exists)",
-              br(),
-              helpText("Paper Figure 6, with a caveat: this is the proportion of ",
-                       "replicates that converged AND were monotone (theta2 > 0, ",
-                       "theta4 > 0) AND had every |target| within the stability ",
-                       "limit. That is stricter than a monotonicity-only test, so ",
-                       "it reads slightly lower than the paper's Pr(estimate ",
-                       "exists)."),
-              downloadButton("dl_existence_plot", "Download as PNG",
-                             class = "btn-sm"),
-              br(), br(),
-              plotOutput("existence_plot", height = "480px"),
-              br(),
-              DTOutput("existence_table")
-            )
-            )
+        tabPanel(
+          "Pr(estimate exists)",
+          br(),
+          helpText(strong("Paper Section 3.2, Figure 6,"), " with a caveat: ",
+                   "this is the proportion of replicates that converged AND ",
+                   "were monotone (theta2 > 0, theta4 > 0) AND had every ",
+                   "|target| within the stability limit. That is stricter ",
+                   "than a monotonicity-only test, so it reads slightly lower ",
+                   "than the paper's Pr(estimate exists)."),
+          downloadButton("dl_existence_plot", "Download as PNG",
+                         class = "btn-sm"),
+          br(), br(),
+          plotOutput("existence_plot", height = "480px"),
+          br(),
+          DTOutput("existence_table")
         ),
 
         tabPanel(
@@ -786,19 +768,14 @@ server <- function(input, output, session) {
     c(band_range = "π curves - empirical")   # must match the tabPanel title
   )
 
-  # Where to navigate for a field, as an ordered (tabset id -> tab title) path.
-  # updateTabsetPanel only reaches ONE tabset per call, so a nested panel needs
-  # one call per level, outermost first.
-  #
-  # Input tabs are a FLAT tabset, so every input field yields a single-element
-  # path and behaves exactly as it did before the output tabs were nested.
-  # `band_range` is the only tracked field living on an output tab, and its
-  # panel sits one level down, so it is the only two-element path.
+  # Where to navigate for a field, as a (tabset id -> tab title) pair. Both the
+  # input tabs and the output tabs are flat tabsets, so every tracked field —
+  # `band_range` included — resolves to a single updateTabsetPanel() call.
   HIST_TAB_PATH <- function(field) {
     tab <- unname(HIST_TAB[field])   # [ not [[ : unmapped -> NA, no error
     if (is.na(tab)) return(character(0))
     if (identical(field, "band_range")) {
-      c(output_tabs = "CR Model simulation", out_sim_tabs = tab)
+      c(output_tabs = tab)
     } else {
       c(input_tabs = tab)
     }
