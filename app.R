@@ -1573,7 +1573,7 @@ server <- function(input, output, session) {
       return()
     }
     # Warn, do NOT halt: a disordered window is a legitimate scenario, not a
-    # malformed input. The shipped "UBOIN D - all toxic" scenario (MinED=-1.017,
+    # malformed input. The shipped "Scenario D - all toxic" scenario (MinED=-1.017,
     # OBD=-1.800, MTD=0.113) is precisely that case — every dose is too toxic,
     # so no therapeutic window exists — and estimating theta there is still a
     # meaningful robustness check. Blocking it made a shipped scenario
