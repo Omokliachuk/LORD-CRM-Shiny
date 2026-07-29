@@ -18,7 +18,6 @@
 # 4. Explicitly allow ONLY your specific root-level files
 !D-LORDs.Rproj
 !app.R
-!uboin3_sim.R
 !dose_sim_v2.R
 
 # 5. Keep .gitignore tracked
