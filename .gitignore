@@ -25,7 +25,6 @@
 !shiny_ui.R
 !shiny_server.R
 !dose_sim_v2.R
-!Existence_probability_MLE_FMLE_flag.md
 
 # 5. Keep .gitignore tracked
 !.gitignore
