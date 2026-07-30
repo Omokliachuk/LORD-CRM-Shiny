@@ -4,20 +4,15 @@
 # Place this file in the same directory as dose_sim_v2.R, then:
 #   shiny::runApp()
 #
-# Required packages:
-#   shiny, DT, rhandsontable, shinybusy
-#   plus whatever dose_sim_v2.R already needs
-#     (tidyverse, doParallel, foreach, detectseparation)
+# Missing packages are installed on first launch; the list lives in
+# shiny_deps.R, sourced immediately below.
 # =============================================================================
 
-suppressPackageStartupMessages({
-  library(shiny)
-  library(DT)
-  library(rhandsontable)
-  library(shinybusy)
-  library(ggplot2)
-  library(dplyr)
-})
+# Dependencies first, before anything else in this file: it installs whatever is
+# missing and attaches the lot, so the source() calls further down cannot fail
+# on a package that was never there. Uses base R only, hence safe to source on a
+# machine with nothing but R installed.
+source("shiny_deps.R", local = TRUE, echo = FALSE)
 
 # ---------------------------------------------------------------------------
 # EXTRA_OUTPUTS — show the output tabs that have no counterpart in the paper's
@@ -43,6 +38,7 @@ EXTRA_OUTPUTS <- FALSE
 # ---------------------------------------------------------------------------
 # Load order matters and is not alphabetical, which is why these are explicit
 # source() calls rather than Shiny's auto-sourced R/ directory:
+#   shiny_deps.R   -> packages (already sourced at the top; must precede all)
 #   dose_sim_v2.R  -> engine (CR_MODELS, default_worker_cores, solvers, plots)
 #   shiny_const.R  -> defaults + model_choices, built FROM CR_MODELS
 #   shiny_ui.R     -> `ui`, evaluated at load time, reads those constants

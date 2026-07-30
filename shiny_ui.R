@@ -53,24 +53,46 @@ ui <- fluidPage(
   # with the select instead of floating above it.
   # The bar itself is right-aligned, but text-align cascades — without this the
   # select's own text would be right-aligned too and run underneath the caret.
+  #
+  # The open dropdown is allowed to exceed the control's width and is anchored
+  # to its RIGHT edge, so a name longer than the box still reads in full instead
+  # of being clipped, and the menu grows leftwards into the empty title row
+  # rather than off the side of the page.
   tags$head(tags$style(HTML("
     #scenario_bar .form-group { margin-bottom: 0; }
     #scenario_bar .selectize-control { margin-bottom: 0; text-align: left; }
     #scenario_bar .selectize-input { padding-right: 26px; }
-    #scenario_bar .selectize-dropdown { text-align: left; }
+    #scenario_bar .selectize-dropdown {
+      text-align: left;
+      width: auto !important;
+      min-width: 100%;
+      right: 0;
+      left: auto;
+    }
+    #scenario_bar .selectize-dropdown .option { white-space: nowrap; }
   "))),
 
+  # 6/6 rather than 7/5: the widened scenario select plus its two icon buttons
+  # need ~450px, which overflowed a 5-column cell at a 1024px window and pushed
+  # the buttons off the right edge. The title wraps to two lines either way.
   fluidRow(
-    column(7, titlePanel("Phase I-II Dose-Finding Simulation (MLE & FMLE)")),
+    column(6, titlePanel("Phase I-II Dose-Finding Simulation (MLE & FMLE)")),
     column(
-      5,
+      6,
       div(
         id = "scenario_bar",
-        style = paste("text-align:right; padding-top:26px;",
-                      "white-space:nowrap;"),
+        # Deliberately NOT nowrap: on a genuinely narrow window the buttons
+        # should drop to a second line, right-aligned, rather than be clipped
+        # away where they cannot be clicked.
+        style = "text-align:right; padding-top:26px;",
         span(style = "font-weight:600; margin-right:6px; vertical-align:middle;",
              "Scenario"),
-        div(style = "display:inline-block; vertical-align:middle; width:200px;",
+        # 300px fits the longest shipped name in full — "Scenario E - shallow
+        # toxicity - M1-M4" needs 264px including the caret padding — now that
+        # every file carries a mode suffix. A longer name a user saves still
+        # ellipsises here, but the open dropdown grows past this width (see the
+        # CSS above) so it stays readable.
+        div(style = "display:inline-block; vertical-align:middle; width:300px;",
             # The "no selection" entry carries the literal "---" as its VALUE,
             # not "": selectize.js treats an empty-valued choice as a
             # placeholder and hides it, which left the box looking blank.

@@ -12,15 +12,21 @@
 !Outputs/**
 !Reports/**
 !Datasets/**
-!Shiny_v1/
-!Shiny_v1/**
+
+# Shiny_v1/ is deliberately NOT un-ignored: it is a local working copy of the
+# previous version, kept on disk for reference but out of the repository. It
+# was tracked once, so removing the allow rules alone is not enough — the four
+# files were also untracked with `git rm -r --cached Shiny_v1`, which drops
+# them from the index without touching the folder.
 
 # 4. Explicitly allow ONLY your specific root-level files
 #    NOTE: everything is ignored by rule 1, so a NEW source file is invisible to
-#    `git add` until it is listed here. app.R sources the three shiny_*.R files,
+#    `git add` until it is listed here. app.R sources the four shiny_*.R files,
 #    so omitting any of them yields a clone that cannot start the app.
 !D-LORDs.Rproj
+!README.md
 !app.R
+!shiny_deps.R
 !shiny_const.R
 !shiny_ui.R
 !shiny_server.R
