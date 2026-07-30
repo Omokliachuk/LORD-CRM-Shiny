@@ -16,8 +16,14 @@
 !Shiny_v1/**
 
 # 4. Explicitly allow ONLY your specific root-level files
+#    NOTE: everything is ignored by rule 1, so a NEW source file is invisible to
+#    `git add` until it is listed here. app.R sources the three shiny_*.R files,
+#    so omitting any of them yields a clone that cannot start the app.
 !D-LORDs.Rproj
 !app.R
+!shiny_const.R
+!shiny_ui.R
+!shiny_server.R
 !dose_sim_v2.R
 
 # 5. Keep .gitignore tracked

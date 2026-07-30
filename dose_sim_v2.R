@@ -1410,8 +1410,11 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
 # helpers build that per-model view; the single-model plot functions above are
 # unchanged and still drive the one-model-at-a-time tabs.
 
-#' Model facet label, matching the paper's panel strips ("M1: Logistic efficacy")
-.model_facet <- function(mk) paste0(mk, ": ", resolve_model(mk)$label)
+#' Model facet label, matching the paper's panel strips verbatim
+#' ("M1: Logistic efficacy", "M2: Probit efficacy", ...). The trailing word is
+#' the paper's, not decoration: M1-M4 are all "contingent response models" and
+#' differ only in the CONDITIONAL EFFICACY link, which is what the strip names.
+.model_facet <- function(mk) paste0(mk, ": ", resolve_model(mk)$label, " efficacy")
 
 #' Solve the D-LORD for several models at once
 #'
@@ -1482,7 +1485,7 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
     facet_wrap(~ model_lab, ncol = 2) +
     coord_cartesian(ylim = c(y_lo, y_hi)) +
     labs(
-      title = "GET Sensitivity Functions — D-LORD per efficacy model",
+      title = "GET Sensitivity Functions — D-LORD per contingent response model",
       subtitle = paste("Each panel uses that model's OWN D-LORD.",
                        "φ(d) ≤ 0 on [d_min, MTD], = 0 at ▲ support points."),
       caption = paste(c(
@@ -1512,7 +1515,7 @@ plot_existence_grid <- function(exist_all) {
               position = position_dodge(width = 0.8), vjust = -0.4, size = 2.5) +
     facet_wrap(~ model_lab, nrow = 1) +
     scale_y_continuous(limits = c(0, 1.1), breaks = seq(0, 1, 0.1)) +
-    labs(title = "Pr(usable estimate) by efficacy model",
+    labs(title = "Pr(usable estimate) by contingent response model",
          subtitle = paste("Converged & monotone (theta2 > 0, theta4 > 0) &",
                           "all |targets| <= stability limit"),
          x = "Sample size", y = "Proportion of replicates", fill = "Method") +
@@ -1550,7 +1553,7 @@ plot_rmse_theta_grid <- function(rmse_all) {
     facet_grid(measure ~ model_lab, scales = "free_y") +
     scale_x_continuous(breaks = sort(unique(long$n))) +
     expand_limits(y = 0) +
-    labs(title = "Estimation accuracy of theta by efficacy model",
+    labs(title = "Estimation accuracy of theta by contingent response model",
          subtitle = "M = empirical MSE matrix of theta-hat over usable replicates",
          caption = .dropped_caption(bad),
          x = "Total sample size n", y = "RMSE", colour = "Method") +
@@ -1572,7 +1575,7 @@ plot_rmse_targets_grid <- function(oc_all) {
     facet_grid(parameter ~ model_lab, scales = "free_y") +
     scale_x_continuous(breaks = sort(unique(df$n))) +
     expand_limits(y = 0) +
-    labs(title = "Estimation accuracy of the target doses by efficacy model",
+    labs(title = "Estimation accuracy of the target doses by contingent response model",
          subtitle = "Plug-in estimates, usable replicates only",
          caption = .dropped_caption(bad),
          x = "Total sample size n", y = "RMSE (log-dose)", colour = "Method") +
