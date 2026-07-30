@@ -388,12 +388,21 @@ estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1") {
 #' @param theta_true  True parameter vector length-4
 #' @param model       CR efficacy model: "M1".."M4" (default "M1" logistic)
 #' @param seed        RNG seed (NULL = do not call set.seed(); inherit caller's RNG state)
+#' @param progress_callback Optional function(n_done, n_val) called every
+#'   `progress_chunk` replicates with the count just generated and the sample
+#'   size being generated for. Mirrors run_simulation()'s callback so a caller
+#'   can drive one bar across both phases; generation happens here in the
+#'   master process, so without it a large N_sim looks like a hang.
+#' @param progress_chunk Replicates per callback (default 100). Does not affect
+#'   results — only how often progress is reported.
 #' @return A list, one element per n_sizes value (named by n as character),
 #'         each a list of N_sim data.frames as returned by generate_data();
 #'         each element carries an "n_k" attribute (the per-dose sample sizes
 #'         used to generate it).
 pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
-                                 model = "M1", seed = NULL) {
+                                 model = "M1", seed = NULL,
+                                 progress_callback = NULL,
+                                 progress_chunk = 100) {
   if (!is.null(seed)) set.seed(seed)
 
   out <- vector("list", length(n_sizes))
@@ -405,9 +414,20 @@ pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
     n_k <- round(n_val * rho_k)
     n_k[length(n_k)] <- n_val - sum(n_k[-length(n_k)])
 
-    datasets <- lapply(seq_len(N_sim), function(s) {
-      generate_data(theta_true, x_k, n_k, model = model)
-    })
+    # Chunked purely so progress_callback can fire while this runs. Generation
+    # is sequential in the CALLING process (that is the whole point — see the
+    # reproducibility note above), so with a big N_sim it is a visible stretch
+    # of wall time during which nothing else reports. Chunking does not touch
+    # the RNG: generate_data() is called for s = 1..N_sim in the same order
+    # either way, so the stream — and therefore every result — is unchanged.
+    datasets <- vector("list", N_sim)
+    for (lo in seq(1, N_sim, by = progress_chunk)) {
+      hi <- min(lo + progress_chunk - 1, N_sim)
+      datasets[lo:hi] <- lapply(lo:hi, function(s) {
+        generate_data(theta_true, x_k, n_k, model = model)
+      })
+      if (!is.null(progress_callback)) progress_callback(hi - lo + 1, n_val)
+    }
     attr(datasets, "n_k") <- n_k
     out[[idx]] <- datasets
   }
@@ -847,6 +867,40 @@ solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
        max_phi = max_phi)
 }
 
+# Number of dose levels in the Uniform comparator design (paper Section 3.3).
+UNIFORM_N_DOSES <- 5
+
+#' Uniform comparator design (paper Section 3.3)
+#'
+#' The paper benchmarks each D-LORD against "a Uniform design that is supported
+#' at five equally spaced doses in the range [-1.20, 4.38], with equal
+#' allocation proportions at these doses", where -1.20 is x_L and 4.38 is the
+#' MTD. So the two designs share their lowest and highest dose and differ in
+#' everything between.
+#'
+#' Note this design does NOT depend on the efficacy model: the MTD comes from
+#' the toxicity sub-model, and (theta3, theta4) are held fixed across M1-M4.
+#' One call therefore serves all four models — unlike solve_dlord(), which has
+#' to be re-solved per model.
+#'
+#' @param theta_true True parameter vector length-4
+#' @param x_L        Lower bound of the design space (the lowest dose)
+#' @param Gamma      Toxicity threshold defining the MTD (default 0.2)
+#' @param k          Number of equally spaced dose levels (default 5)
+#' @return list(x, rho, mtd), shaped like solve_dlord()'s return so callers can
+#'   treat the two designs interchangeably
+uniform_design <- function(theta_true, x_L, Gamma = 0.2, k = UNIFORM_N_DOSES) {
+  mtd <- (log(Gamma / (1 - Gamma)) - theta_true[3]) / theta_true[4]
+  # Same failure mode solve_dlord() guards: with no room between x_L and the
+  # MTD there is no restricted domain to spread doses over.
+  if (!is.finite(mtd) || mtd <= x_L)
+    stop("MTD is not finite or does not exceed x_L; no Uniform design exists.")
+  if (!is.finite(k) || k < 2)
+    stop("A Uniform design needs at least 2 dose levels.")
+  k <- as.integer(k)
+  list(x = seq(x_L, mtd, length.out = k), rho = rep(1 / k, k), mtd = mtd)
+}
+
 #' GET sensitivity function phi(d;xi) = tr[M(xi)^-1 mu(d,theta)] - p for a
 #' design xi (list with $x, $rho, as returned by solve_dlord())
 sensitivity_function <- function(d_grid, design, theta, model = "M1") {
@@ -872,7 +926,26 @@ sensitivity_function <- function(d_grid, design, theta, model = "M1") {
 #' @param Gamma       Toxicity threshold (default 0.2)
 #' @param Delta       Efficacy/neutrality threshold (default 0.2)
 #' @param model       CR efficacy model: "M1".."M4" (default "M1" logistic)
-#' @return Tidy data.frame with Rel_Bias, SD, RMSE, N_Ascertained
+#' @return Tidy data.frame with N_Exists, Pr_Exists, N_Ascertained, Rel_Bias,
+#'   SD, RMSE
+#'
+#' Two counts appear side by side and they answer different questions:
+#'
+#'   N_Exists / Pr_Exists  per (method, n) — the Figure 3 quantity, repeated
+#'                         on each of that cell's seven parameter rows. This is
+#'                         the denominator of the whole simulation: how many
+#'                         replicates yielded an estimate at all.
+#'   N_Ascertained         per (method, n, parameter) — how many of those had a
+#'                         finite value for THIS parameter, and hence the
+#'                         denominator behind this row's Mean/Rel_Bias/SD/RMSE
+#'                         (all of which are computed with na.rm = TRUE).
+#'
+#' They coincide for theta1..theta4 always. They can differ for the target
+#' doses when ORIGINAL_PROB_ESTIMATE is TRUE, because the original FMLE rule
+#' accepts a replicate whose plug-in MED or OBD failed to solve; MTD is closed
+#' form and finite whenever theta4 > 0, so it never diverges. Carrying both
+#' makes that visible in the table instead of leaving a silently smaller
+#' denominator on some rows.
 compute_oc <- function(results, theta_true, Gamma = 0.2, Delta = 0.2,
                        model = "M1") {
   true_targets  <- get_target_doses(theta_true, Gamma, Delta, model = model)
@@ -880,7 +953,13 @@ compute_oc <- function(results, theta_true, Gamma = 0.2, Delta = 0.2,
     c(theta_true, true_targets),
     c(paste0("theta", 1:4), "MinED", "OBD", "MTD")
   )
-  
+
+  # Counted over ALL replicates, before the exists == 1 filter below — the same
+  # source compute_existence() and the Figure 3 plot read, so the table and the
+  # plot cannot disagree.
+  existence <- compute_existence(results) |>
+    dplyr::select(method, n, N_Exists = N_Usable, Pr_Exists = Pr_Usable)
+
   results |>
     filter(exists == 1) |>
     pivot_longer(
@@ -897,7 +976,9 @@ compute_oc <- function(results, theta_true, Gamma = 0.2, Delta = 0.2,
       SD            = sd(estimate, na.rm = TRUE),
       RMSE          = sqrt(mean((estimate - first(true_val))^2, na.rm = TRUE)),
       .groups       = "drop"
-    )
+    ) |>
+    dplyr::left_join(existence, by = c("method", "n")) |>
+    dplyr::relocate(N_Exists, Pr_Exists, .before = N_Ascertained)
 }
 
 #' Aggregate MSE-matrix summaries of theta-hat (paper Section 3.2, Eq. RMSE1/RMSE2)
@@ -1636,10 +1717,14 @@ plot_existence_grid <- function(exist_all) {
 #' rows deliberately and SAY SO, rather than either crashing or hiding them.
 .dropped_caption <- function(dropped) {
   if (nrow(dropped) == 0) return(NULL)
-  lab <- if ("model" %in% names(dropped))
-    sprintf("%s/%s/n=%s", dropped$model, dropped$method, dropped$n)
-  else
-    sprintf("%s/n=%s", dropped$method, dropped$n)
+  # Build the label from whichever identifying columns the caller's frame
+  # actually carries: model in comparison mode, design in the Section 3.3
+  # plots, method and n always. Naming only the present ones keeps the caption
+  # readable instead of padding it with NAs.
+  cols <- intersect(c("model", "design", "method"), names(dropped))
+  parts <- c(lapply(cols, function(cl) as.character(dropped[[cl]])),
+             list(paste0("n=", dropped$n)))
+  lab <- do.call(paste, c(parts, list(sep = "/")))
   paste0("Not shown (no usable replicates, so no estimate exists): ",
          paste(lab, collapse = ", "))
 }
@@ -1685,6 +1770,109 @@ plot_rmse_targets_grid <- function(oc_all) {
          subtitle = paste("Plug-in estimates,", .kept_word(), "replicates only"),
          caption = .dropped_caption(bad),
          x = "Total sample size n", y = "RMSE (log-dose)", colour = "Method") +
+    theme_bw() +
+    theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
+}
+
+
+# =============================================================================
+# SECTION 5c — Design comparison: D-LORD vs Uniform (paper Section 3.3, Fig 6-8)
+# =============================================================================
+# Same three quantities as Figures 3-5, re-grouped: there the contrast is
+# MLE vs FMLE on one design, here it is Optimal vs Uniform (see
+# uniform_design()). Every input frame carries a `design` column on top of the
+# usual model / method / n.
+#
+# The paper runs this comparison with FMLE only, so its panels are a single
+# method. These functions do not assume that — `method` gets its own facet row
+# (Fig 6) or linetype (Fig 7-8), which collapses to the paper's layout when
+# only FMLE is present and still works when both methods are ticked.
+# Faceting by model likewise collapses to one column in single-model mode, so
+# the same figure identity holds whether one link or all four are run.
+
+# Optimal first so it takes the first colour and reads as the reference arm.
+DESIGN_LEVELS <- c("Optimal", "Uniform")
+
+.design_factor <- function(x) factor(x, levels = DESIGN_LEVELS)
+
+#' Pr(estimate exists), Optimal vs Uniform design (paper Figure 6)
+#'
+#' @param exist_all data.frame from compute_existence() per (model, design),
+#'                  row-bound with `model` and `design` columns added
+plot_existence_designs <- function(exist_all) {
+  lab <- .existence_labels()
+  df <- exist_all |>
+    filter(is.finite(Pr_Usable)) |>
+    mutate(model_lab = vapply(model, .model_facet, character(1)),
+           design    = .design_factor(design),
+           n_lab     = factor(paste0("n=", n),
+                              levels = paste0("n=", sort(unique(n)))))
+  ggplot(df, aes(x = n_lab, y = Pr_Usable, fill = design)) +
+    geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+    geom_text(aes(label = sub("^0\\.", ".", sprintf("%.2f", Pr_Usable))),
+              position = position_dodge(width = 0.8), vjust = -0.4, size = 2.5) +
+    facet_grid(method ~ model_lab) +
+    scale_y_continuous(limits = c(0, 1.1), breaks = seq(0, 1, 0.1)) +
+    labs(title = paste0(lab$title, ": D-LORD vs Uniform design"),
+         subtitle = lab$subtitle,
+         x = "Sample size", y = "Proportion of replicates", fill = "Design") +
+    theme_bw() +
+    theme(axis.text.x = element_text(size = 7))
+}
+
+#' RMSE1 / RMSE2 of theta-hat, Optimal vs Uniform design (paper Figure 7)
+#'
+#' @param rmse_all data.frame from compute_rmse_theta() per (model, design),
+#'                 row-bound with `model` and `design` columns added
+plot_rmse_theta_designs <- function(rmse_all) {
+  long <- rmse_all |>
+    mutate(model_lab = vapply(model, .model_facet, character(1)),
+           design    = .design_factor(design)) |>
+    pivot_longer(c("RMSE1", "RMSE2"), names_to = "measure", values_to = "value") |>
+    mutate(measure = factor(measure, levels = c("RMSE1", "RMSE2"),
+                            labels = c("RMSE1 = sqrt(tr M)", "RMSE2 = (det M)^(1/8)")))
+  bad  <- long |> filter(!is.finite(value)) |> distinct(model, design, method, n)
+  long <- long |> filter(is.finite(value))
+  ggplot(long, aes(x = n, y = value, colour = design,
+                   linetype = method, group = interaction(design, method))) +
+    geom_line() + geom_point(size = 1.8) +
+    facet_grid(measure ~ model_lab, scales = "free_y") +
+    scale_x_continuous(breaks = sort(unique(long$n))) +
+    expand_limits(y = 0) +
+    labs(title = "Estimation accuracy of theta: D-LORD vs Uniform design",
+         subtitle = paste("M = empirical MSE matrix of theta-hat over",
+                          .kept_word(), "replicates"),
+         caption = .dropped_caption(bad),
+         x = "Total sample size n", y = "RMSE",
+         colour = "Design", linetype = "Method") +
+    theme_bw() +
+    theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
+}
+
+#' RMSE of the plug-in target doses, Optimal vs Uniform design (paper Figure 8)
+#'
+#' @param oc_all data.frame from compute_oc() per (model, design), row-bound
+#'               with `model` and `design` columns added
+plot_rmse_targets_designs <- function(oc_all) {
+  df <- oc_all |>
+    filter(parameter %in% c("MinED", "OBD", "MTD")) |>
+    mutate(model_lab = vapply(model, .model_facet, character(1)),
+           design    = .design_factor(design),
+           parameter = factor(parameter, levels = c("MinED", "OBD", "MTD"),
+                              labels = c("MED", "OBD", "MTD")))
+  bad <- df |> filter(!is.finite(RMSE)) |> distinct(model, design, method, n)
+  df  <- df |> filter(is.finite(RMSE))
+  ggplot(df, aes(x = n, y = RMSE, colour = design,
+                 linetype = method, group = interaction(design, method))) +
+    geom_line() + geom_point(size = 1.8) +
+    facet_grid(parameter ~ model_lab, scales = "free_y") +
+    scale_x_continuous(breaks = sort(unique(df$n))) +
+    expand_limits(y = 0) +
+    labs(title = "Estimation accuracy of the target doses: D-LORD vs Uniform design",
+         subtitle = paste("Plug-in estimates,", .kept_word(), "replicates only"),
+         caption = .dropped_caption(bad),
+         x = "Total sample size n", y = "RMSE (log-dose)",
+         colour = "Design", linetype = "Method") +
     theme_bw() +
     theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
 }

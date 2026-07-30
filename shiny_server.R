@@ -21,15 +21,52 @@
 # -----------------------------------------------------------------------------
 server <- function(input, output, session) {
   
-  # ---- Reactive: editable design table ----
-  # design_rv holds the current design; table_redraw forces a table re-render
-  # ONLY on external changes (the rho buttons). Crucially, the render depends on
-  # table_redraw and reads design_rv() via isolate() — so a user cell edit
-  # updates design_rv (feeding the live plots) WITHOUT re-rendering the widget.
-  # Re-rendering on every edit would reset the cursor and re-emit input$design_table,
-  # creating an endless render/emit feedback loop (the "input animation" cycle).
-  design_rv    <- reactiveVal(default_design)
-  table_redraw <- reactiveVal(0)
+  # ---- Reactive: editable design tables ----
+  # design_rv holds the single-model design. Its widget, its four rho buttons and
+  # its status line are wired by register_design_editor() below, which also wires
+  # the four Model Comparison tables — see the comment on that function for how
+  # the render/redraw split avoids the "input animation" feedback cycle.
+  design_rv <- reactiveVal(default_design)
+
+  # Model Comparison mode edits FOUR designs, one per contingent response model,
+  # because the paper simulates each link on its own D-LORD and those designs
+  # differ. Kept entirely separate from design_rv: single-model mode is unchanged
+  # and switching modes never disturbs the other side's table.
+  #
+  # A named list of reactiveVals rather than one reactiveVal holding a list, so
+  # editing M2 does not invalidate M1's renderer — with a single container every
+  # keystroke in one table would redraw all four.
+  design_cmp_rv <- setNames(
+    lapply(MODEL_KEYS, function(k) reactiveVal(default_designs_cmp[[k]])),
+    MODEL_KEYS)
+
+  # State-field name for a design, and the reactiveVal behind it. "" is the
+  # single-model editor; "_M1".."_M4" are the comparison ones. These two are the
+  # single mapping from a UI suffix to everything else (history field, scenario
+  # rows, the run's designs), so a new editor needs no other change here.
+  design_field <- function(sfx) paste0(".design", sfx)
+  design_slot  <- function(sfx) if (nzchar(sfx)) design_cmp_rv[[sub("^_", "", sfx)]]
+                                else             design_rv
+  DESIGN_SFX <- c("", paste0("_", MODEL_KEYS))
+
+  # The single-model editor's suffix is the EMPTY string, and `list[[""]]` never
+  # matches a name — R treats "" as "no name", so an empty-string key silently
+  # returns NULL. Anything keyed by suffix goes through this instead.
+  sfx_key <- function(sfx) if (nzchar(sfx)) sfx else "single"
+  DESIGN_KEYS <- vapply(DESIGN_SFX, sfx_key, character(1), USE.NAMES = FALSE)
+
+  # Set by the rho buttons so the UI history records their whole-column rewrite
+  # as ONE undo step instead of one per cell (see the history section below,
+  # where it is read and cleared). One global flag, not one per editor: only one
+  # button can be pressed at a time.
+  hist_atomic <- reactiveVal(FALSE)
+
+  # Redraw and debounce counters, ONE PER EDITOR. A button on M2's tab must not
+  # redraw M1's widget: a redraw re-emits that table's input, so a shared counter
+  # would fire four spurious edit events per click — wasted work, and four more
+  # chances at the render/edit feedback loop described below.
+  table_redraw <- setNames(lapply(DESIGN_KEYS, function(s) reactiveVal(0)),
+                           DESIGN_KEYS)
 
   # Rapid-fire edits (e.g. adding several new dose rows back-to-back, or typing
   # into a new row's Dose cell before the previous row's derived Log Dose has
@@ -37,23 +74,17 @@ server <- function(input, output, session) {
   # the widget before the browser has settled on the last one lets the two
   # overlap, which can desync row indices and drive rhandsontable into a
   # render/edit feedback loop that hangs the tab. design_sync_tick coalesces a
-  # fast burst into a single redraw once the user pauses; design_rv itself (and
-  # every reactive downstream of it — plots, status, history) still updates on
-  # every keystroke, so nothing but the visual widget refresh is delayed.
-  design_sync_tick <- reactiveVal(0)
+  # fast burst into a single redraw once the user pauses; the design reactiveVal
+  # itself (and every reactive downstream of it — plots, status, history) still
+  # updates on every keystroke, so only the visual widget refresh is delayed.
+  design_sync_tick <- setNames(lapply(DESIGN_KEYS, function(s) reactiveVal(0)),
+                               DESIGN_KEYS)
 
-  # Display headers differ from the internal names (see DESIGN_COLS). hot_to_r()
-  # hands back a frame named by colHeaders, so the observer renames on the way
-  # in — that keeps `dose`/`rho` as the names the rest of the server reads.
-  output$design_table <- renderRHandsontable({
-    table_redraw()                       # only external redraws re-run this
-    rhandsontable(isolate(design_rv()), rowHeaders = NULL,
-                  colHeaders = DESIGN_COLS) |>
-      hot_col("Dose",     format = "0.000") |>
-      hot_col("Log Dose", format = "0.000") |>
-      hot_col("ρ",        format = "0.000") |>
-      hot_context_menu(allowRowEdit = TRUE, allowColEdit = FALSE)
-  })
+  # Push every table back out to the browser — used by a history restore and a
+  # scenario load, which rewrite all five at once.
+  redraw_all <- function() {
+    for (k in DESIGN_KEYS) table_redraw[[k]](isolate(table_redraw[[k]]()) + 1)
+  }
 
   # log() of a non-positive dose is undefined; carry NA rather than -Inf so the
   # existing is.finite(dose) filters drop the row and design_status flags it.
@@ -72,220 +103,278 @@ server <- function(input, output, session) {
     (is.na(ra) & is.na(rb)) | (!is.na(ra) & !is.na(rb) & ra == rb)
   }
 
-  # Keep Dose and Log Dose in sync: whichever the user edited regenerates the
-  # other. Only a real change triggers the redraw that shows the derived value —
-  # a rho edit or a plain echo leaves the widget alone, so the cursor survives.
-  # The redraw re-emits the table, but that pass finds nothing changed and stops.
+  # ---------------------------------------------------------------------------
+  # One dose editor: the table renderer, the Dose/Log-Dose sync, and the four
+  # rho buttons. Called once per suffix in DESIGN_SFX — "" for the single-model
+  # editor, "_M1".."_M4" for the Model Comparison ones — against the ids that
+  # design_editor_ui() in shiny_const.R lays out.
   #
-  # Deliberately ROW-LOCAL and stateless: each row is reconciled against ITSELF
-  # (does dose == log(dose_mg)?), not against a diff of `new` vs the last
-  # design_rv() snapshot. The redraw that shows a derived value is debounced,
-  # so the browser's own copy of an already-synced row can lag the server's by
-  # up to a second — a positional new-vs-old diff misreads that lag as a fresh
-  # edit and can overwrite the wrong column (observed: pasting a run of values
-  # down the Dose column left every other row blank or carrying a stale rho,
-  # because a later paste-generated event compared itself against a server
-  # snapshot the browser hadn't caught up to yet). Checking each row against
-  # itself is immune to how many stale or overlapping snapshots arrive
-  # meanwhile, and handles row insert/delete/paste uniformly — no separate
-  # nrow-mismatch branch needed.
-  observeEvent(input$design_table, {
-    new <- hot_to_r(input$design_table)
-    if (is.null(new) || ncol(new) != 3) return(invisible(NULL))
-    names(new) <- names(default_design)
-    old <- design_rv()
+  # `model_key` is NULL for the single-model editor, which takes its model from
+  # the CR Model tab, and the fixed model for a comparison editor, which is
+  # pinned to its own tab regardless of what cr_model says.
+  # ---------------------------------------------------------------------------
+  register_design_editor <- function(sfx, model_key) {
+    force(sfx); force(model_key)
+    id     <- function(base) paste0(base, sfx)
+    rv     <- design_slot(sfx)
+    redraw <- table_redraw[[sfx_key(sfx)]]
+    tick   <- design_sync_tick[[sfx_key(sfx)]]
 
-    has_mg     <- is.finite(new$dose_mg)
-    has_log    <- is.finite(new$dose)
-    consistent <- has_mg & has_log & cell_same(new$dose, safe_log(new$dose_mg))
-
-    fill_log <- has_mg & !has_log          # mg given, log missing
-    fill_mg  <- has_log & !has_mg          # log given, mg missing
-
-    # Both present but mismatched: only happens when an EXISTING row's mg or
-    # log is overwritten directly while the other field still holds its prior
-    # value. A brand-new row can't land here (fill_log/fill_mg already claim
-    # it), so this is the one case that still needs `old` — narrowly, just to
-    # tell which of the two fields the user actually touched.
-    ambiguous <- has_mg & has_log & !consistent
-    if (any(ambiguous)) {
-      if (nrow(new) == nrow(old)) {
-        mg_moved <- ambiguous & !cell_same(new$dose_mg, old$dose_mg)
-        fill_log <- fill_log | mg_moved
-        fill_mg  <- fill_mg  | (ambiguous & !mg_moved)
-      } else {
-        fill_log <- fill_log | ambiguous   # row count changed; trust Dose (mg)
-      }
-    }
-
-    derived <- FALSE
-    if (any(fill_log)) { new$dose[fill_log]   <- safe_log(new$dose_mg[fill_log]); derived <- TRUE }
-    if (any(fill_mg))  { new$dose_mg[fill_mg] <- exp(new$dose[fill_mg]);          derived <- TRUE }
-
-    design_rv(new)
-    if (derived) {
-      # One user edit touches two cells; collapse it to a single undo step.
-      hist_atomic(TRUE)
-      design_sync_tick(design_sync_tick() + 1)
-    }
-  })
-
-  # Debounced redraw for the observer above (see design_sync_tick). Waits a
-  # full second of no further edits before redrawing — long enough that a fast
-  # typist or a burst of new-row insertions never overlaps a redraw with a
-  # live edit (see the comment on design_sync_tick above for why that matters).
-  design_sync_debounced <- debounce(reactive(design_sync_tick()), 1000)
-  observeEvent(design_sync_debounced(), {
-    table_redraw(isolate(table_redraw()) + 1)
-  }, ignoreInit = TRUE)
-
-  # Set by the two rho buttons so the UI history records their whole-column
-  # rewrite as ONE undo step instead of one per cell (see the history section
-  # below, where it is read and cleared).
-  hist_atomic <- reactiveVal(FALSE)
-
-  # Normalize rho to sum to 1 (blank/non-finite weights treated as 0; if all
-  # zero, fall back to equal allocation). Forces a redraw to show the result.
-  observeEvent(input$normalize_rho, {
-    hist_atomic(TRUE)
-    df <- design_rv()
-    r  <- df$rho; r[!is.finite(r)] <- 0
-    s  <- sum(r)
-    df$rho <- if (s > 0) r / s else rep(1 / nrow(df), nrow(df))
-    design_rv(df)
-    table_redraw(table_redraw() + 1)
-  })
-
-  # Equal allocation: rho = 1/n for every dose.
-  observeEvent(input$equal_rho, {
-    hist_atomic(TRUE)
-    df <- design_rv()
-    n  <- nrow(df)
-    if (n > 0) {
-      df$rho <- rep(1 / n, n)
-      design_rv(df)
-      table_redraw(table_redraw() + 1)
-    }
-  })
-
-  # Drop rho = 0: delete unallocated rows, leaving the design's support. The
-  # companion to D-Optimal, which zeroes the candidate rungs it does not want
-  # rather than removing them.
-  #
-  # "Zero" means what the table SHOWS as 0.000, so the tolerance is half a unit
-  # in the last displayed place — the solver returns ~1e-9, never an exact 0.
-  # A blank rho counts as zero too, matching normalize_rho(), which already
-  # treats non-finite weights as 0.
-  #
-  # Deliberately does NOT renormalize: unnormalized weights are a legitimate
-  # intermediate state here, and silently rescaling them would destroy a
-  # half-finished entry. design_status flags the sum, and Normalize is one click.
-  observeEvent(input$drop_zero_rho, {
-    df   <- design_rv()
-    r    <- df$rho
-    drop <- !is.finite(r) | abs(r) <= 0.5 * 10^(-HIST_DP)
-    if (!any(drop)) {
-      showNotification("No zero-allocation doses to drop.", duration = 3)
-      return(invisible(NULL))
-    }
-    if (sum(!drop) < 2) {
-      showNotification(paste("That would leave fewer than 2 doses —",
-                             "set some weights first."), type = "error")
-      return(invisible(NULL))
-    }
-    kept <- df[!drop, , drop = FALSE]
-    rownames(kept) <- NULL          # subsetting keeps the original row labels
-    hist_atomic(TRUE)
-    design_rv(kept)
-    table_redraw(table_redraw() + 1)
-    showNotification(sprintf("Dropped %d dose(s) with ρ = 0; %d remain.",
-                             sum(drop), sum(!drop)), duration = 5)
-  })
-
-  # D-Optimal: optimize the ALLOCATION rho at the doses currently in the table,
-  # leaving the doses untouched. This is D-LORD restricted to the entered dose
-  # set — the discrete-support problem, which is what the paper's
-  # D-LORD(X, MTD') is. Enter the paper's nine-dose ladder and the solver zeroes
-  # the rungs it does not want; enter three doses and it just weights them.
-  #
-  # Deliberately NOT solve_dlord(): that optimizes the dose LOCATIONS over the
-  # continuous interval and would replace 2.02 (= ln 7.5 mg, a real dose) with
-  # 2.324, silently switching design space. See GET.md section 6.
-  #
-  # Only rho changes, but every row's rho changes at once, so it is one undo
-  # step — same treatment as the two buttons above.
-  observeEvent(input$dopt_design, {
-    theta <- c(input$theta1, input$theta2, input$theta3, input$theta4)
-    Gamma <- input$Gamma %||% 0.2
-    model <- input$cr_model %||% "M1"
-    if (length(theta) != 4 || anyNA(theta)) {
-      showNotification("Set all four theta values first.", type = "error")
-      return(invisible(NULL))
-    }
-    df <- design_rv()
-    ok <- is.finite(df$dose)
-    x  <- df$dose[ok]
-    if (length(x) < 2 || anyDuplicated(x) > 0) {
-      showNotification("Need at least 2 distinct finite log-doses.",
-                       type = "error")
-      return(invisible(NULL))
-    }
-
-    # Softmax parametrization (last weight as reference) keeps rho > 0 and
-    # summing to 1 under an unconstrained optimizer, exactly as solve_dlord does.
-    negld <- function(par) {
-      e <- exp(c(par, 0)); r <- e / sum(e)
-      fb <- tryCatch(design_fim_blocks(x, r, theta, model),
-                     error = function(e) NULL)
-      if (is.null(fb)) return(1e6)
-      dE <- tryCatch(as.numeric(determinant(fb$ME, logarithm = TRUE)$modulus),
-                     error = function(e) NA_real_)
-      dT <- tryCatch(as.numeric(determinant(fb$MT, logarithm = TRUE)$modulus),
-                     error = function(e) NA_real_)
-      if (!is.finite(dE) || !is.finite(dT)) return(1e6)
-      -(dE + dT)
-    }
-    k    <- length(x)
-    fits <- lapply(seq_len(12), function(s) {
-      start <- if (s == 1) rep(0, k - 1) else stats::rnorm(k - 1, 0, 1.5)
-      tryCatch(stats::optim(start, negld, method = "Nelder-Mead",
-                            control = list(maxit = 20000, reltol = 1e-13)),
-               error = function(e) NULL)
+    # Display headers differ from the internal names (see DESIGN_COLS).
+    # hot_to_r() hands back a frame named by colHeaders, so the observer renames
+    # on the way in — that keeps `dose`/`rho` as the names the rest of the
+    # server reads.
+    #
+    # The render depends on `redraw` and reads rv() via isolate(), so a user
+    # cell edit updates rv (feeding the live plots) WITHOUT re-rendering the
+    # widget. Re-rendering on every edit would reset the cursor and re-emit the
+    # table input, creating an endless render/emit cycle.
+    output[[id("design_table")]] <- renderRHandsontable({
+      redraw()                           # only external redraws re-run this
+      rhandsontable(isolate(rv()), rowHeaders = NULL,
+                    colHeaders = DESIGN_COLS) |>
+        hot_col("Dose",     format = "0.000") |>
+        hot_col("Log Dose", format = "0.000") |>
+        hot_col("ρ",        format = "0.000") |>
+        hot_context_menu(allowRowEdit = TRUE, allowColEdit = FALSE)
     })
-    fits <- Filter(Negate(is.null), fits)
-    if (length(fits) == 0) {
-      showNotification("D-optimal allocation solver failed.", type = "error")
-      return(invisible(NULL))
-    }
-    best <- fits[[which.min(vapply(fits, function(z) z$value, numeric(1)))]]
-    if (best$value >= 1e6) {
-      showNotification(paste("Information matrix is singular at these doses —",
-                            "no D-optimal allocation exists."), type = "error")
-      return(invisible(NULL))
-    }
-    e <- exp(c(best$par, 0)); r <- e / sum(e)
 
-    rho <- rep(0, nrow(df))
-    rho[ok] <- r
-    df$rho <- rho
-    hist_atomic(TRUE)
-    design_rv(df)
-    table_redraw(table_redraw() + 1)
+    # Keep Dose and Log Dose in sync: whichever the user edited regenerates the
+    # other. Only a real change triggers the redraw that shows the derived
+    # value — a rho edit or a plain echo leaves the widget alone, so the cursor
+    # survives. The redraw re-emits the table, but that pass finds nothing
+    # changed and stops.
+    #
+    # Deliberately ROW-LOCAL and stateless: each row is reconciled against
+    # ITSELF (does dose == log(dose_mg)?), not against a diff of `new` vs the
+    # last rv() snapshot. The redraw that shows a derived value is debounced, so
+    # the browser's own copy of an already-synced row can lag the server's by up
+    # to a second — a positional new-vs-old diff misreads that lag as a fresh
+    # edit and can overwrite the wrong column (observed: pasting a run of values
+    # down the Dose column left every other row blank or carrying a stale rho,
+    # because a later paste-generated event compared itself against a server
+    # snapshot the browser hadn't caught up to yet). Checking each row against
+    # itself is immune to how many stale or overlapping snapshots arrive
+    # meanwhile, and handles row insert/delete/paste uniformly — no separate
+    # nrow-mismatch branch needed.
+    observeEvent(input[[id("design_table")]], {
+      new <- hot_to_r(input[[id("design_table")]])
+      if (is.null(new) || ncol(new) != 3) return(invisible(NULL))
+      names(new) <- names(default_design)
+      old <- rv()
 
-    # The LORD is "restricted" to doses at or below the MTD; say so if the
-    # entered set breaks that, rather than silently returning a design that is
-    # optimal but not a LORD.
-    mtd  <- (log(Gamma / (1 - Gamma)) - theta[3]) / theta[4]
-    over <- if (is.finite(mtd)) sum(x > mtd) else 0L
-    msg  <- sprintf("D-optimal allocation at the entered doses: %s",
-                    paste(sprintf("%.3f", r), collapse = ", "))
-    if (over > 0) {
-      msg <- paste0(msg, sprintf("  |  NOTE: %d dose(s) exceed the MTD (%.2f), ",
-                                 over, mtd),
-                    "so this is not a restricted design.")
-    }
-    showNotification(msg, duration = 10)
-  })
+      has_mg     <- is.finite(new$dose_mg)
+      has_log    <- is.finite(new$dose)
+      consistent <- has_mg & has_log & cell_same(new$dose, safe_log(new$dose_mg))
+
+      fill_log <- has_mg & !has_log          # mg given, log missing
+      fill_mg  <- has_log & !has_mg          # log given, mg missing
+
+      # Both present but mismatched: only happens when an EXISTING row's mg or
+      # log is overwritten directly while the other field still holds its prior
+      # value. A brand-new row can't land here (fill_log/fill_mg already claim
+      # it), so this is the one case that still needs `old` — narrowly, just to
+      # tell which of the two fields the user actually touched.
+      ambiguous <- has_mg & has_log & !consistent
+      if (any(ambiguous)) {
+        if (nrow(new) == nrow(old)) {
+          mg_moved <- ambiguous & !cell_same(new$dose_mg, old$dose_mg)
+          fill_log <- fill_log | mg_moved
+          fill_mg  <- fill_mg  | (ambiguous & !mg_moved)
+        } else {
+          fill_log <- fill_log | ambiguous   # row count changed; trust Dose (mg)
+        }
+      }
+
+      derived <- FALSE
+      if (any(fill_log)) { new$dose[fill_log]   <- safe_log(new$dose_mg[fill_log]); derived <- TRUE }
+      if (any(fill_mg))  { new$dose_mg[fill_mg] <- exp(new$dose[fill_mg]);          derived <- TRUE }
+
+      rv(new)
+      if (derived) {
+        # One user edit touches two cells; collapse it to a single undo step.
+        hist_atomic(TRUE)
+        tick(tick() + 1)
+      }
+    })
+
+    # Debounced redraw for the observer above (see design_sync_tick). Waits a
+    # full second of no further edits before redrawing — long enough that a fast
+    # typist or a burst of new-row insertions never overlaps a redraw with a
+    # live edit.
+    sync_debounced <- debounce(reactive(tick()), 1000)
+    observeEvent(sync_debounced(), {
+      redraw(isolate(redraw()) + 1)
+    }, ignoreInit = TRUE)
+
+    # Normalize rho to sum to 1 (blank/non-finite weights treated as 0; if all
+    # zero, fall back to equal allocation). Forces a redraw to show the result.
+    observeEvent(input[[id("normalize_rho")]], {
+      hist_atomic(TRUE)
+      df <- rv()
+      r  <- df$rho; r[!is.finite(r)] <- 0
+      s  <- sum(r)
+      df$rho <- if (s > 0) r / s else rep(1 / nrow(df), nrow(df))
+      rv(df)
+      redraw(redraw() + 1)
+    })
+
+    # Equal allocation: rho = 1/n for every dose.
+    observeEvent(input[[id("equal_rho")]], {
+      hist_atomic(TRUE)
+      df <- rv()
+      n  <- nrow(df)
+      if (n > 0) {
+        df$rho <- rep(1 / n, n)
+        rv(df)
+        redraw(redraw() + 1)
+      }
+    })
+
+    # Drop rho = 0: delete unallocated rows, leaving the design's support. The
+    # companion to D-Optimal, which zeroes the candidate rungs it does not want
+    # rather than removing them.
+    #
+    # "Zero" means what the table SHOWS as 0.000, so the tolerance is half a
+    # unit in the last displayed place — the solver returns ~1e-9, never an
+    # exact 0. A blank rho counts as zero too, matching normalize_rho(), which
+    # already treats non-finite weights as 0.
+    #
+    # Deliberately does NOT renormalize: unnormalized weights are a legitimate
+    # intermediate state here, and silently rescaling them would destroy a
+    # half-finished entry. design_status flags the sum, and Normalize is one
+    # click.
+    observeEvent(input[[id("drop_zero_rho")]], {
+      df   <- rv()
+      r    <- df$rho
+      drop <- !is.finite(r) | abs(r) <= 0.5 * 10^(-HIST_DP)
+      if (!any(drop)) {
+        showNotification("No zero-allocation doses to drop.", duration = 3)
+        return(invisible(NULL))
+      }
+      if (sum(!drop) < 2) {
+        showNotification(paste("That would leave fewer than 2 doses —",
+                               "set some weights first."), type = "error")
+        return(invisible(NULL))
+      }
+      kept <- df[!drop, , drop = FALSE]
+      rownames(kept) <- NULL          # subsetting keeps the original row labels
+      hist_atomic(TRUE)
+      rv(kept)
+      redraw(redraw() + 1)
+      showNotification(sprintf("Dropped %d dose(s) with ρ = 0; %d remain.",
+                               sum(drop), sum(!drop)), duration = 5)
+    })
+
+    # D-Optimal: optimize the ALLOCATION rho at the doses currently in the
+    # table, leaving the doses untouched. This is D-LORD restricted to the
+    # entered dose set — the discrete-support problem, which is what the paper's
+    # D-LORD(X, MTD') is. Enter the paper's nine-dose ladder and the solver
+    # zeroes the rungs it does not want; enter three doses and it just weights
+    # them.
+    #
+    # Deliberately NOT solve_dlord(): that optimizes the dose LOCATIONS over the
+    # continuous interval and would replace 2.02 (= ln 7.5 mg, a real dose) with
+    # 2.324, silently switching design space. See GET.md section 6.
+    #
+    # Only rho changes, but every row's rho changes at once, so it is one undo
+    # step — same treatment as the two buttons above.
+    observeEvent(input[[id("dopt_design")]], {
+      theta <- c(input$theta1, input$theta2, input$theta3, input$theta4)
+      Gamma <- input$Gamma %||% 0.2
+      # A comparison editor is pinned to its own model; the single-model editor
+      # follows the CR Model tab. resolve_model() would silently fall back to M1
+      # on the CMP_KEY pseudo-model, so never let that value through.
+      model <- model_key %||% (input$cr_model %||% "M1")
+      if (is_cmp(model)) model <- MODEL_KEYS[1]
+      if (length(theta) != 4 || anyNA(theta)) {
+        showNotification("Set all four theta values first.", type = "error")
+        return(invisible(NULL))
+      }
+      df <- rv()
+      ok <- is.finite(df$dose)
+      x  <- df$dose[ok]
+      if (length(x) < 2 || anyDuplicated(x) > 0) {
+        showNotification("Need at least 2 distinct finite log-doses.",
+                         type = "error")
+        return(invisible(NULL))
+      }
+
+      # Softmax parametrization (last weight as reference) keeps rho > 0 and
+      # summing to 1 under an unconstrained optimizer, exactly as solve_dlord
+      # does.
+      negld <- function(par) {
+        e <- exp(c(par, 0)); r <- e / sum(e)
+        fb <- tryCatch(design_fim_blocks(x, r, theta, model),
+                       error = function(e) NULL)
+        if (is.null(fb)) return(1e6)
+        dE <- tryCatch(as.numeric(determinant(fb$ME, logarithm = TRUE)$modulus),
+                       error = function(e) NA_real_)
+        dT <- tryCatch(as.numeric(determinant(fb$MT, logarithm = TRUE)$modulus),
+                       error = function(e) NA_real_)
+        if (!is.finite(dE) || !is.finite(dT)) return(1e6)
+        -(dE + dT)
+      }
+      k    <- length(x)
+      fits <- lapply(seq_len(12), function(s) {
+        start <- if (s == 1) rep(0, k - 1) else stats::rnorm(k - 1, 0, 1.5)
+        tryCatch(stats::optim(start, negld, method = "Nelder-Mead",
+                              control = list(maxit = 20000, reltol = 1e-13)),
+                 error = function(e) NULL)
+      })
+      fits <- Filter(Negate(is.null), fits)
+      if (length(fits) == 0) {
+        showNotification("D-optimal allocation solver failed.", type = "error")
+        return(invisible(NULL))
+      }
+      best <- fits[[which.min(vapply(fits, function(z) z$value, numeric(1)))]]
+      if (best$value >= 1e6) {
+        showNotification(paste("Information matrix is singular at these doses —",
+                              "no D-optimal allocation exists."), type = "error")
+        return(invisible(NULL))
+      }
+      e <- exp(c(best$par, 0)); r <- e / sum(e)
+
+      rho <- rep(0, nrow(df))
+      rho[ok] <- r
+      df$rho <- rho
+      hist_atomic(TRUE)
+      rv(df)
+      redraw(redraw() + 1)
+
+      # The LORD is "restricted" to doses at or below the MTD; say so if the
+      # entered set breaks that, rather than silently returning a design that is
+      # optimal but not a LORD.
+      mtd  <- (log(Gamma / (1 - Gamma)) - theta[3]) / theta[4]
+      over <- if (is.finite(mtd)) sum(x > mtd) else 0L
+      msg  <- sprintf("%sD-optimal allocation at the entered doses: %s",
+                      if (nzchar(sfx)) paste0(model, ": ") else "",
+                      paste(sprintf("%.3f", r), collapse = ", "))
+      if (over > 0) {
+        msg <- paste0(msg, sprintf("  |  NOTE: %d dose(s) exceed the MTD (%.2f), ",
+                                   over, mtd),
+                      "so this is not a restricted design.")
+      }
+      showNotification(msg, duration = 10)
+    })
+
+    # ---- Design status indicator ----
+    output[[id("design_status")]] <- renderUI({
+      df  <- rv()
+      s   <- sum(df$rho[is.finite(df$dose)], na.rm = TRUE)
+      msg <- sprintf("Sum of rho = %.4f", s)
+      if (abs(s - 1) > RHO_TOL) {
+        div(style = "color: #c0392b;", strong("⚠ ", msg,
+                                              " (click 'Normalize ρ')"))
+      } else {
+        div(style = "color: #27ae60;", strong("✓ ", msg))
+      }
+    })
+  }
+
+  for (.s in DESIGN_SFX) {
+    register_design_editor(.s, if (nzchar(.s)) sub("^_", "", .s) else NULL)
+  }
 
   # ===========================================================================
   # Full-app UI history (cross-tab undo / redo)
@@ -308,13 +397,19 @@ server <- function(input, output, session) {
   # usual "suppress flag + timer" race entirely.
   HIST_NUMERIC <- c("theta1", "theta2", "theta3", "theta4", "Gamma", "Delta",
                     "x_L", "x_U",
-                    "N_sim", "stability_lim", "seed", "n_cores")
+                    "N_sim", "stability_lim", "seed", "n_cores", "uniform_k")
   HIST_TEXT    <- "n_vals"
   HIST_SELECT  <- "cr_model"
   HIST_CHKGRP  <- "method"
-  HIST_SLIDER  <- "band_range"
+  HIST_CHECK   <- "run_uniform"
+  # `band_range` lives on the "π curves - empirical" tab, which EXTRA_OUTPUTS
+  # removes from the UI entirely. With no widget there is no input to read, so
+  # tracking it would snapshot NULL on every undo entry and write an empty
+  # scenario row. Drop it from the tracked set instead — SCEN_SPEC below is
+  # filtered to match, so the two stay in step.
+  HIST_SLIDER  <- if (isTRUE(EXTRA_OUTPUTS)) "band_range" else character(0)
   HIST_INPUTS  <- c(HIST_NUMERIC, HIST_TEXT, HIST_SELECT, HIST_CHKGRP,
-                    HIST_SLIDER)
+                    HIST_CHECK, HIST_SLIDER)
   HIST_MAX     <- 100        # depth cap; oldest entries are dropped
 
   # Which tab each field lives on, so undo/redo can bring the user to the
@@ -324,9 +419,12 @@ server <- function(input, output, session) {
     setNames(rep("CR Model", 7),
              c("cr_model", "theta1", "theta2", "theta3", "theta4",
                "Gamma", "Delta")),
-    setNames(rep("CR Model doses", 4), c("x_L", "x_U", "n_vals", ".design")),
-    setNames(rep("Simulation", 5),
-             c("N_sim", "method", "stability_lim", "seed", "n_cores")),
+    setNames(rep("CR Model doses", 3 + length(DESIGN_SFX)),
+             c("x_L", "x_U", "n_vals", vapply(DESIGN_SFX, design_field,
+                                              character(1)))),
+    setNames(rep("Simulation", 7),
+             c("N_sim", "method", "run_uniform", "uniform_k",
+               "stability_lim", "seed", "n_cores")),
     c(band_range = "π curves - empirical")   # must match the tabPanel title
   )
 
@@ -349,12 +447,17 @@ server <- function(input, output, session) {
   capture_state <- function() {
     s <- lapply(HIST_INPUTS, function(id) input[[id]])
     names(s) <- HIST_INPUTS
-    d <- design_rv()
-    # Column order must match default_design / scen_parse_design, since
-    # field_equal() compares the frames whole.
-    s$.design <- data.frame(dose_mg = as.numeric(d$dose_mg),
-                            dose    = as.numeric(d$dose),
-                            rho     = as.numeric(d$rho))
+    # All five designs, every time: the four comparison tables are part of the
+    # app's state whether or not that mode is selected, so undo and scenarios
+    # cover them even while they are hidden behind the conditionalPanel.
+    for (sfx in DESIGN_SFX) {
+      d <- design_slot(sfx)()
+      # Column order must match default_design / scen_parse_design, since
+      # field_equal() compares the frames whole.
+      s[[design_field(sfx)]] <- data.frame(dose_mg = as.numeric(d$dose_mg),
+                                           dose    = as.numeric(d$dose),
+                                           rho     = as.numeric(d$rho))
+    }
     s
   }
 
@@ -438,8 +541,13 @@ server <- function(input, output, session) {
         out[[length(out) + 1]] <- list(field = nm, cell = NULL)
       }
     }
-    out <- c(out, table_patches(prev$.design, snap$.design, ".design",
-                                atomic = design_atomic))
+    # Every design field, or an edit to a comparison table records no patch at
+    # all and the recorder drops it silently (see table_patches).
+    for (sfx in DESIGN_SFX) {
+      f <- design_field(sfx)
+      out <- c(out, table_patches(prev[[f]], snap[[f]], f,
+                                  atomic = design_atomic))
+    }
     out
   }
 
@@ -485,9 +593,13 @@ server <- function(input, output, session) {
     # character(0) to actually clear.
     updateCheckboxGroupInput(session, HIST_CHKGRP,
                              selected = s[[HIST_CHKGRP]] %||% character(0))
-    updateSliderInput(session, HIST_SLIDER, value = s[[HIST_SLIDER]])
-    design_rv(s$.design)
-    table_redraw(table_redraw() + 1)
+    updateCheckboxInput(session, HIST_CHECK,
+                        value = isTRUE(s[[HIST_CHECK]]))
+    # character(0) when EXTRA_OUTPUTS is FALSE, so this loop simply does nothing.
+    for (id in HIST_SLIDER) updateSliderInput(session, id, value = s[[id]])
+    # All five tables in the same flush, so they add no new settling phase.
+    for (sfx in DESIGN_SFX) design_slot(sfx)(s[[design_field(sfx)]])
+    redraw_all()
   }
 
   hist_past   <- reactiveVal(list())   # older states, most recent first
@@ -609,6 +721,12 @@ server <- function(input, output, session) {
 
   # CSV row order and per-row parse rule. `dose` and `rho` are two rows that
   # together rebuild the single state field `.design` (the D-LORD design).
+  #
+  # `dose`/`rho` are the single-model design; `dose_M1`/`rho_M1` ... are the four
+  # Model Comparison ones. Old files simply lack the per-model rows and load with
+  # a "kept current" note; files written here open in a build without them, since
+  # the extra rows are listed in SCEN_LEGACY there. Both directions are lossy but
+  # neither errors.
   SCEN_SPEC <- c(
     cr_model      = "select",
     theta1        = "numeric", theta2 = "numeric",
@@ -616,11 +734,62 @@ server <- function(input, output, session) {
     Gamma         = "numeric", Delta  = "numeric",
     x_L           = "numeric", x_U    = "numeric",
     dose          = "design",  rho    = "design",
+    setNames(rep("design", 2 * length(MODEL_KEYS)),
+             c(rbind(paste0("dose_", MODEL_KEYS), paste0("rho_", MODEL_KEYS)))),
     n_vals        = "text",
     N_sim         = "numeric", method = "chkgrp",
+    run_uniform   = "logical", uniform_k = "numeric",
     stability_lim = "numeric", seed   = "numeric",
     band_range    = "slider"
   )
+
+  # A "design" row's (state field, column) pair. `dose` -> (.design, "dose");
+  # `rho_M2` -> (.design_M2, "rho"). One place decides how a row name maps onto
+  # the state, so scen_encode_state() and scen_load() cannot drift apart.
+  scen_design_ref <- function(nm) {
+    parts <- strsplit(nm, "_", fixed = TRUE)[[1]]
+    list(field = design_field(if (length(parts) > 1) paste0("_", parts[2]) else ""),
+         col   = parts[1])
+  }
+  # The design rows grouped into the (dose, rho) pairs a table needs, since
+  # neither half is usable alone.
+  SCEN_DESIGN_PAIRS <- setNames(lapply(DESIGN_SFX, function(sfx) {
+    tag <- sub("^_", "", sfx)
+    list(sfx   = sfx,
+         field = design_field(sfx),
+         dose  = if (nzchar(tag)) paste0("dose_", tag) else "dose",
+         rho   = if (nzchar(tag)) paste0("rho_",  tag) else "rho")
+  }), DESIGN_KEYS)
+
+  # ---- Which rows a scenario carries, given its mode -----------------------
+  # A scenario is a screenshot of the input tabs AS THEY STAND FOR THE SELECTED
+  # efficacy model — nothing more. So a single-model file holds `dose`/`rho` and
+  # no per-model rows; a Model Comparison file holds the four `dose_Mk`/`rho_Mk`
+  # pairs and no single-model design.
+  #
+  # The consequence that matters: loading an M1 file cannot disturb the four
+  # comparison tables, and loading a sweep file cannot disturb the single-model
+  # one. Each file only ever writes the tables its own mode displays.
+  #
+  # (History is NOT scoped this way — capture_state() still snapshots all five
+  # designs, so one Ctrl+Z always restores everything the load touched.)
+  # Selected on each pair's own `sfx`, not by list name: the names carry the
+  # leading underscore ("_M1"), and indexing them with a bare model key silently
+  # yields NULLs rather than an error.
+  scen_pairs_for <- function(model) {
+    want_cmp <- isTRUE(is_cmp(model))
+    Filter(function(p) nzchar(p$sfx) == want_cmp, SCEN_DESIGN_PAIRS)
+  }
+  scen_rows_for <- function(model) {
+    keep <- unlist(lapply(scen_pairs_for(model), function(p) c(p$dose, p$rho)))
+    drop <- setdiff(names(SCEN_SPEC)[SCEN_SPEC == "design"], keep)
+    setdiff(names(SCEN_SPEC), drop)
+  }
+  # `band_range` has no widget when EXTRA_OUTPUTS is FALSE (see HIST_SLIDER),
+  # so drop its row rather than writing an empty one. Files written by the
+  # other configuration still LOAD fine either way: an unknown row is reported,
+  # and a missing row simply leaves that input alone.
+  if (!isTRUE(EXTRA_OUTPUTS)) SCEN_SPEC <- SCEN_SPEC[names(SCEN_SPEC) != "band_range"]
 
   # Rows this build no longer has an input for, but which a file written by the
   # U-BOIN3 version legitimately contains. Skipped in silence on load rather
@@ -629,6 +798,11 @@ server <- function(input, output, session) {
   SCEN_LEGACY <- c("uboin_dose", "uboin_cohort", "uboin_s1", "uboin_s2",
                    "uboin_N", "uboin_CT", "uboin_CN",
                    "psi_neutral", "psi_success", "psi_toxic")
+  # Same idea for the other direction: a file saved with EXTRA_OUTPUTS = TRUE
+  # carries a `band_range` row that this configuration has no widget for.
+  # Tolerate it silently rather than reporting it as unrecognized — the two
+  # configurations are meant to read each other's scenarios.
+  if (!isTRUE(EXTRA_OUTPUTS)) SCEN_LEGACY <- c(SCEN_LEGACY, "band_range")
 
   # Methods a CSV may legally name, and the subset this build can actually run.
   # A legacy file listing "U-BOIN3" parses fine and simply loses that entry,
@@ -639,9 +813,11 @@ server <- function(input, output, session) {
   # Guard against drift: any input added to the undo history later must also be
   # added here, or scenarios would silently stop round-tripping it. Warn rather
   # than stop — a stale spec should not prevent the app from starting.
+  # Row names that carry a plain input value — everything except the paired
+  # dose/rho rows, which rebuild a table rather than setting an input.
+  SCEN_PLAIN <- names(SCEN_SPEC)[SCEN_SPEC != "design"]
   local({
-    gap <- setdiff(HIST_INPUTS,
-                   c(setdiff(names(SCEN_SPEC), c("dose", "rho")), "n_cores"))
+    gap <- setdiff(HIST_INPUTS, c(SCEN_PLAIN, "n_cores"))
     if (length(gap) > 0) {
       warning("SCEN_SPEC does not cover tracked input(s): ",
               paste(gap, collapse = ", "), call. = FALSE)
@@ -677,12 +853,16 @@ server <- function(input, output, session) {
   }
 
   scen_encode_state <- function(s) {
-    vals <- vapply(names(SCEN_SPEC), function(nm) {
-      kind <- SCEN_SPEC[[nm]]
-      if (identical(kind, "design"))       scen_encode(s$.design[[nm]])
-      else                                 scen_encode(s[[nm]])
+    rows <- scen_rows_for(s$cr_model)
+    vals <- vapply(rows, function(nm) {
+      if (identical(SCEN_SPEC[[nm]], "design")) {
+        ref <- scen_design_ref(nm)
+        scen_encode(s[[ref$field]][[ref$col]])
+      } else {
+        scen_encode(s[[nm]])
+      }
     }, character(1))
-    data.frame(parameter = names(SCEN_SPEC), value = unname(vals),
+    data.frame(parameter = rows, value = unname(vals),
                stringsAsFactors = FALSE)
   }
 
@@ -720,6 +900,11 @@ server <- function(input, output, session) {
       select  = if (txt %in% c(names(CR_MODELS), CMP_KEY)) txt else NULL,
       chkgrp  = if (all(parts %in% SCEN_METHODS))
                   intersect(SCEN_METHODS_ACTIVE, parts)
+                else NULL,
+      # scen_encode() writes a logical through as.character(), so the file
+      # holds "TRUE"/"FALSE"; accept the R spellings and nothing else.
+      logical = if (toupper(txt) %in% c("TRUE", "T"))       TRUE
+                else if (toupper(txt) %in% c("FALSE", "F")) FALSE
                 else NULL,
       slider  = { x <- num(parts)
                   if (length(x) == 2) sort(pmin(1, pmax(0, x))) else NULL },
@@ -763,17 +948,46 @@ server <- function(input, output, session) {
     tab[is.na(tab)] <- ""
     names(tab) <- trimws(as.character(raw$parameter))
 
+    # The file's OWN mode decides which design rows it is expected to carry —
+    # not whatever mode the app happens to be in. A file with no cr_model row
+    # (hand-written, or from a build predating the mode) is judged against the
+    # single-model shape, which is what those files hold.
+    file_model <- if ("cr_model" %in% names(tab))
+                    scen_parse(tab[["cr_model"]], "select") else NULL
+    want_pairs <- scen_pairs_for(file_model %||% MODEL_KEYS[1])
+
     vals <- list(); bad <- character(0)
-    for (nm in setdiff(names(SCEN_SPEC), c("dose", "rho"))) {
+    for (nm in SCEN_PLAIN) {
       if (!nm %in% names(tab)) next
       v <- scen_parse(tab[[nm]], SCEN_SPEC[[nm]])
       if (is.null(v)) bad <- c(bad, nm) else vals[nm] <- list(v)
     }
-    if (all(c("dose", "rho") %in% names(tab))) {
-      d <- scen_parse_design(tab[["dose"]], tab[["rho"]])
-      if (is.null(d)) bad <- c(bad, "dose/rho") else vals[[".design"]] <- d
+    # Apply every design pair the file actually carries, whichever mode it
+    # declares — a hand-edited file holding both shapes is honoured rather than
+    # half-read. `want_pairs` governs only what counts as MISSING below.
+    # A table needs both its rows; one alone is not enough to rebuild it, and a
+    # file carrying only one is reported rather than half-applied.
+    for (p in SCEN_DESIGN_PAIRS) {
+      if (!any(c(p$dose, p$rho) %in% names(tab))) next
+      if (!all(c(p$dose, p$rho) %in% names(tab))) {
+        bad <- c(bad, paste0(p$dose, "/", p$rho)); next
+      }
+      d <- scen_parse_design(tab[[p$dose]], tab[[p$rho]])
+      if (is.null(d)) bad <- c(bad, paste0(p$dose, "/", p$rho))
+      else            vals[[p$field]] <- d
     }
-    missing <- setdiff(setdiff(names(SCEN_SPEC), names(tab)), bad)
+    # Only rows the file's own mode is supposed to carry count as missing: a
+    # single-model scenario legitimately has no dose_M1..M4, and saying so on
+    # every load would be noise, not information. A table is reported as one
+    # name ("dose_M1/rho_M1") rather than two rows.
+    missing <- c(
+      setdiff(setdiff(SCEN_PLAIN, names(tab)), bad),
+      vapply(want_pairs, function(p) {
+        if (any(c(p$dose, p$rho) %in% names(tab))) "" else
+          paste0(p$dose, "/", p$rho)
+      }, character(1))
+    )
+    missing <- setdiff(missing[nzchar(missing)], bad)
     unknown <- setdiff(names(tab), c(names(SCEN_SPEC), SCEN_LEGACY))
 
     if (length(vals) == 0) {
@@ -868,7 +1082,17 @@ server <- function(input, output, session) {
       textInput("scenario_name", "File name (without .csv)",
                 value = { cur <- input$scenario_sel %||% SCEN_NONE
                           if (identical(cur, SCEN_NONE)) "" else cur }),
-      helpText("Stores every input parameter except 'Worker cores'"),
+      helpText(
+        "Stores every input parameter except 'Worker cores', for the ",
+        strong(if (is_cmp(input$cr_model %||% "")) "Model Comparison"
+               else input$cr_model %||% ""),
+        " mode only — ",
+        if (is_cmp(input$cr_model %||% "")) {
+          "the four per-model dose tables, not the single-model one."
+        } else {
+          "that model's dose table, not the Model Comparison ones."
+        },
+        " Loading it selects that mode and leaves the other's tables alone."),
       footer = tagList(modalButton("Cancel"),
                        actionButton("scenario_save_ok", "Save",
                                     class = "btn-primary")),
@@ -941,38 +1165,58 @@ server <- function(input, output, session) {
   # simulation or the live plots. rho is passed through as entered (use the
   # Normalize / Equal buttons to make it sum to 1).
   parsed_inputs <- reactive({
-    df    <- design_rv()
-    ok    <- is.finite(df$dose)
     theta <- c(input$theta1, input$theta2, input$theta3, input$theta4)
     n_vec <- suppressWarnings(
       as.integer(trimws(strsplit(input$n_vals, ",", fixed = TRUE)[[1]]))
     )
-    list(
-      theta_true = theta,
-      x_k        = df$dose[ok],
-      rho_k      = df$rho[ok],
-      n_sizes    = n_vec[!is.na(n_vec) & n_vec > 0]
-    )
+    c(list(theta_true = theta,
+           n_sizes    = n_vec[!is.na(n_vec) & n_vec > 0]),
+      parsed_design(""))
   })
+
+  # One editor's design, blank rows dropped, in the (x, rho) shape the engine
+  # and the plots take. Shared by parsed_inputs() and the Model Comparison run,
+  # so the single-model and per-model paths clean their tables identically.
+  parsed_design <- function(sfx) {
+    df <- design_slot(sfx)()
+    ok <- is.finite(df$dose)
+    list(x_k = df$dose[ok], rho_k = df$rho[ok])
+  }
+
+  # The four Model Comparison designs as solve_dlord()-shaped lists, so they
+  # drop straight into plot_pi_theoretical(designs=), plot_sensitivity_grid()
+  # and run_arm(). `mtd` is closed-form from the toxicity sub-model and is
+  # therefore the same for all four; the GET plot needs it to bound its domain.
+  designs_cmp <- reactive({
+    theta <- c(input$theta1, input$theta2, input$theta3, input$theta4)
+    Gamma <- input$Gamma %||% 0.2
+    mtd   <- (log(Gamma / (1 - Gamma)) - theta[3]) / theta[4]
+    setNames(lapply(MODEL_KEYS, function(k) {
+      d <- parsed_design(paste0("_", k))
+      list(x = d$x_k, rho = d$rho_k, mtd = mtd)
+    }), MODEL_KEYS)
+  })
+
+  # Why a design cannot be run, or NULL if it can. Same rules the single-model
+  # branch of the run observer applies to the one table, so a comparison model
+  # is held to exactly the standard M1-alone would be.
+  design_problem <- function(d) {
+    if (length(d$x) < 2)                       return("fewer than 2 dose levels")
+    if (length(d$x) != length(d$rho))          return("dose and rho differ in length")
+    if (any(!is.finite(d$rho)))                return("blank rho cell(s)")
+    if (abs(sum(d$rho) - 1) > RHO_TOL)
+      return(sprintf("rho sums to %.4f, not 1", sum(d$rho)))
+    NULL
+  }
 
   # rho sum tolerance: display rounds to a few decimals, so equal thirds store
   # as 0.333... and can never hit exactly 1. 1e-3 accepts normalized weights
   # while still flagging genuinely-unnormalized ones (e.g. 0.3/0.3/0.3 = 0.9).
   RHO_TOL <- 1e-3
 
-  # ---- Design status indicator ----
-  output$design_status <- renderUI({
-    df  <- design_rv()
-    s   <- sum(df$rho[is.finite(df$dose)], na.rm = TRUE)
-    msg <- sprintf("Sum of rho = %.4f", s)
-    if (abs(s - 1) > RHO_TOL) {
-      div(style = "color: #c0392b;", strong("\u26A0 ", msg,
-                                            " (click 'Normalize \u03C1')"))
-    } else {
-      div(style = "color: #27ae60;", strong("\u2713 ", msg))
-    }
-  })
-  
+  # The per-editor status indicators live in register_design_editor() above,
+  # so all five read the same rule.
+
   # ---- True-target preview ----
   output$true_targets_preview <- renderPrint({
     theta <- c(input$theta1, input$theta2, input$theta3, input$theta4)
@@ -1018,22 +1262,24 @@ server <- function(input, output, session) {
     df  <- design_rv()
     mdl <- input$cr_model %||% "M1"
 
-    # Model Comparison: facet all four links and draw EACH model's own D-LORD,
-    # as the paper's Figure 1 does. The design table is deliberately ignored
-    # here — the paper's panels show per-model optimal designs, not one shared
-    # design, and their bars/weights differ accordingly.
+    # Model Comparison: facet all four links, each drawn with ITS OWN design
+    # from the per-model tables on the CR Model doses tab — which default to the
+    # paper's Figure 1 D-LORDs and are what the run will use. Reading the tables
+    # rather than re-solving is what keeps this plot, the GET grid and the
+    # simulation describing the same four designs.
     if (is_cmp(mdl)) {
       validate(need(!is.na(input$x_L) && !is.na(input$x_U) && input$x_U > input$x_L,
                     "Set dmin < dmax on the CR Model doses tab."))
-      dz <- solve_dlord_all(theta, x_L = input$x_L, Gamma = input$Gamma %||% 0.2)
+      dz <- designs_cmp()
       return(plot_pi_theoretical(
         theta_true = theta,
         Gamma      = input$Gamma %||% 0.2,
         Delta      = input$Delta %||% 0.2,
         x_L        = input$x_L,
         x_U        = input$x_U,
-        models     = names(CR_MODELS),
-        designs    = lapply(dz, function(d) if (is.null(d$error)) d else NULL)
+        models     = MODEL_KEYS,
+        designs    = lapply(dz, function(d)
+                       if (length(d$x) >= 1) d else NULL)
       ))
     }
 
@@ -1092,12 +1338,19 @@ server <- function(input, output, session) {
     mdl <- input$cr_model %||% "M1"
     res <- tryCatch(
       if (is_cmp(mdl)) {
-        # Comparison: 2x2 grid, each panel on that model's own D-LORD (paper
-        # Figure 2). A model with no D-optimal design loses its panel and is
-        # named in the caption, rather than sinking the whole grid.
+        # Comparison: 2x2 grid, one panel per model, drawn for the design in
+        # that model's table (paper Figure 2). Defaults are the D-LORDs, so out
+        # of the box this is the paper's optimality confirmation; edit a table
+        # and the curve rising above 0 is the honest answer that the design you
+        # entered is not D-optimal. A model whose table is unusable loses its
+        # panel and is named in the caption, rather than sinking the whole grid.
         plot_sensitivity_grid(
           theta_true = theta, x_L = x_L, x_U = x_U,
-          Gamma = Gamma, Delta = input$Delta %||% 0.2
+          Gamma = Gamma, Delta = input$Delta %||% 0.2,
+          designs = lapply(designs_cmp(), function(d) {
+            p <- design_problem(d)
+            if (is.null(p)) d else list(error = p)
+          })
         )
       } else {
         plot_sensitivity(
@@ -1255,10 +1508,10 @@ server <- function(input, output, session) {
         type = "warning", duration = 10)
     }
 
-    # --- Validation: the D-LORD design ('CR Model doses' tab) ---
-    # Skipped in comparison mode: there the design is not taken from the table
-    # at all, it is solved per model (each panel of the paper's Figures 1-5 uses
-    # that model's own D-LORD), so the table's contents are irrelevant.
+    # --- Validation: the design(s) on the 'CR Model doses' tab ---
+    # Single-model mode checks the one table; comparison mode checks each
+    # model's own. Both go through design_problem() so the rules cannot diverge.
+    cmp_designs <- NULL
     if (!cmp) {
       if (length(inp$x_k) < 2) {
         showNotification("Need at least 2 dose levels (CR Model doses tab).",
@@ -1274,6 +1527,28 @@ server <- function(input, output, session) {
       if (abs(sum(inp$rho_k) - 1) > RHO_TOL) {
         showNotification("rho must sum to 1 (click 'Normalize ρ' on the CR Model doses tab).",
                          type = "error"); return()
+      }
+    } else {
+      # Drop a model whose table is unusable rather than aborting the sweep —
+      # the same treatment models with no solvable target doses already get.
+      cmp_designs <- designs_cmp()
+      probs <- vapply(run_models,
+                      function(mk) design_problem(cmp_designs[[mk]]) %||% "",
+                      character(1))
+      bad_d <- run_models[nzchar(probs)]
+      if (length(bad_d) == length(run_models)) {
+        showNotification(
+          sprintf("No usable design on any model's tab (%s: %s).",
+                  bad_d[1], probs[[bad_d[1]]]),
+          type = "error", duration = 10); return()
+      }
+      if (length(bad_d) > 0) {
+        showNotification(
+          sprintf("Excluded from the comparison — %s. Fix on the CR Model doses tab.",
+                  paste(sprintf("%s (%s)", bad_d, probs[bad_d]), collapse = "; ")),
+          type = "warning", duration = 12)
+        run_models       <- setdiff(run_models, bad_d)
+        targets_by_model <- targets_by_model[run_models]
       }
     }
     if (length(est_methods) > 0) {
@@ -1306,22 +1581,76 @@ server <- function(input, output, session) {
     # so its 2.02 and 4.38 both sit above it. The D-Optimal button makes the
     # same point, but only when pressed; this covers a scenario that is loaded
     # and run without ever touching that button.
-    # Not applicable in comparison mode: solve_dlord() optimises over
-    # [x_L, MTD] by construction, so a solved design can never exceed the MTD.
-    over_idx <- if (cmp) integer(0) else which(inp$x_k > true_targets[["MTD"]] + ord_tol)
-    if (length(over_idx) > 0) {
+    # The MTD is toxicity-only and therefore shared across M1-M4, so comparison
+    # mode checks each model's own table against the same bound. (This used to
+    # be skipped in that mode, when the designs were solved rather than entered
+    # and so could not exceed it by construction.)
+    # A SEPARATE tolerance from ord_tol, which compares two exactly-computed
+    # target doses. Here one side is a table value, and handsontable hands cells
+    # back at its display format ("0.000") — so a dose stored exactly AT the MTD
+    # comes back rounded up to half a unit in the last shown place. Every D-LORD
+    # puts its top dose exactly at the MTD, so at ord_tol = 1e-6 the default
+    # comparison tables warned that all four designs exceed it, by 3e-4. Half a
+    # displayed unit is the smallest tolerance that cannot be a rounding echo.
+    dose_tol <- 0.5 * 10^(-HIST_DP)
+    over_msg <- function(x_k, label) {
+      idx <- which(x_k > true_targets[["MTD"]] + dose_tol)
+      if (length(idx) == 0) return(NULL)
+      sprintf("%s%d of %d dose(s) exceed the MTD (%.3f): %s",
+              label, length(idx), length(x_k), true_targets[["MTD"]],
+              paste(sprintf("%.2f", x_k[idx]), collapse = ", "))
+    }
+    overs <- if (cmp) {
+      Filter(Negate(is.null),
+             lapply(run_models, function(mk)
+               over_msg(cmp_designs[[mk]]$x, paste0(mk, ": "))))
+    } else {
+      Filter(Negate(is.null), list(over_msg(inp$x_k, "")))
+    }
+    if (length(overs) > 0) {
       showNotification(
-        sprintf(paste0("%d of %d design dose(s) exceed the MTD (%.3f): %s. ",
-                       "This is not a restricted design (D-LORD). Running ",
-                       "anyway; interpret the target-dose summaries with care."),
-                length(over_idx), length(inp$x_k), true_targets[["MTD"]],
-                paste(sprintf("%.2f", inp$x_k[over_idx]), collapse = ", ")),
+        paste0(paste(unlist(overs), collapse = ". "),
+               ". This is not a restricted design (D-LORD). Running anyway; ",
+               "interpret the target-dose summaries with care."),
         type = "warning", duration = 10)
     }
 
     n_cores_val <- if (input$n_cores == 0) NULL else input$n_cores
     n_steps     <- length(est_methods)
     log_buffer  <- character(0)
+
+    # --- Uniform comparator arm (paper Section 3.3, Figures 6-8) ------------
+    # One design serves every model: it is fixed by x_L and the MTD, and the
+    # toxicity sub-model is shared across M1-M4. Solved once here so a failure
+    # is reported before any simulation starts, and so the arm can be dropped
+    # cleanly rather than aborting the whole run.
+    want_uniform <- isTRUE(input$run_uniform) && length(est_methods) > 0
+    uni_d <- NULL
+    if (want_uniform) {
+      uni_d <- tryCatch(
+        uniform_design(inp$theta_true, x_L = input$x_L, Gamma = input$Gamma,
+                       k = input$uniform_k),
+        error = function(e) {
+          showNotification(paste("Uniform design skipped:", conditionMessage(e)),
+                           type = "warning", duration = 10)
+          NULL
+        })
+      want_uniform <- !is.null(uni_d)
+    }
+    # Named list of arms; every model is simulated on each. "Optimal" is the
+    # paper's word for the D-LORD arm — in comparison mode it genuinely is one
+    # (solved per model below); in single-model mode it is whatever design the
+    # Doses tab holds, which the tab's help text spells out.
+    n_arms <- 1L + as.integer(want_uniform)
+
+    # Weight of one dataset-generation pass relative to one estimation pass,
+    # for the progress bar only. Generation costs far less CPU than estimation,
+    # but it runs SEQUENTIALLY in this process while estimation is spread over
+    # the workers — so its share of WALL time is much larger than its share of
+    # work, and at a big N_sim it is long enough to look like a hang. This buys
+    # it a visible slice of the bar; it is a felt-duration estimate, not an
+    # accounting of cost.
+    GEN_SHARE <- 0.25
 
     # Workers spawned, not workers busy: this is the cluster size the engines
     # will ask makeCluster() for, so the bar reports what was initiated.
@@ -1335,44 +1664,98 @@ server <- function(input, output, session) {
     withProgress(message = progress_msg, value = 0, {
       withCallingHandlers(
         {
-          # ---- Model Comparison: sweep M1-M4, each on its OWN D-LORD ----
-          # Paper Sec 3.2 simulates "a trial using D-LORD for the given model",
-          # so the design is re-solved per model rather than shared. Models with
-          # no D-optimal design (M3 when its information diverges inside the
-          # domain) are dropped with a notice instead of aborting the sweep.
-          if (cmp && length(est_methods) > 0) {
-            incProgress(0, detail = "Solving the D-LORD for each model")
-            dz  <- solve_dlord_all(inp$theta_true, x_L = input$x_L,
-                                   Gamma = input$Gamma, models = run_models)
-            bad <- run_models[vapply(run_models,
-                                     function(mk) !is.null(dz[[mk]]$error), logical(1))]
-            usable <- setdiff(run_models, bad)
-            if (length(usable) == 0)
-              stop("No D-optimal design exists for any efficacy model at this theta.")
-
-            # One progress slice per (model, method) pair.
-            est_total_reps <- input$N_sim * length(inp$n_sizes)
-            n_cells        <- length(usable) * n_steps
-            per <- lapply(usable, function(mk) {
-              d <- dz[[mk]]
-              incProgress(0, detail = paste("Model", mk, "- generating datasets"))
-              sd_mk <- pregenerate_datasets(
-                N_sim = input$N_sim, n_sizes = inp$n_sizes, x_k = d$x,
-                rho_k = d$rho, theta_true = inp$theta_true,
-                model = mk, seed = input$seed
+          # Run one (model, design) cell: generate its data, then estimate with
+          # every ticked method. Shared by the comparison and single-model
+          # branches below and by the Uniform arm, so all three stay in step —
+          # in particular they all pass the SAME seed, which keeps a run
+          # reproducible without making the two designs see the same data
+          # (they cannot: different doses and allocation).
+          # `units` is the whole run's work expressed in method-passes (see
+          # GEN_SHARE), so both phases advance the same single bar.
+          run_arm <- function(mk, d, design_label, units) {
+            gen_step <- GEN_SHARE / units
+            est_step <- 1 / units
+            # Name the arm only when there IS more than one. With the Uniform
+            # comparison off — the default — every cell would otherwise be
+            # labelled "Optimal", which discriminates nothing; and in
+            # single-model mode it would be a claim we cannot make, since that
+            # arm is whatever design the Doses tab holds and is a D-LORD only
+            # if "D-Optimal" was pressed.
+            what <- if (n_arms > 1L) paste0(mk, " / ", design_label) else mk
+            # Report BEFORE the first chunk as well: with a small N_sim the
+            # callback might not fire before generation is over, and the bar
+            # would still show the previous phase's text.
+            incProgress(0, detail = sprintf("%s - generating data", what))
+            sd_mk <- pregenerate_datasets(
+              N_sim = input$N_sim, n_sizes = inp$n_sizes, x_k = d$x,
+              rho_k = d$rho, theta_true = inp$theta_true,
+              model = mk, seed = input$seed,
+              progress_callback = function(n_done, n_val) {
+                incProgress(n_done * gen_step,
+                            detail = sprintf("%s - generating data (n = %d)",
+                                             what, n_val))
+              }
+            )
+            comb <- bind_rows(lapply(est_methods, function(m) {
+              incProgress(0, detail = sprintf("%s - %s", what, m))
+              run_simulation(
+                method = m, sim_data = sd_mk, x_k = d$x,
+                theta_true = inp$theta_true, Gamma = input$Gamma,
+                Delta = input$Delta, stability_lim = input$stability_lim,
+                n_cores = n_cores_val, model = mk,
+                progress_callback = function(n_done) {
+                  incProgress(n_done * est_step)
+                }
               )
-              comb <- bind_rows(lapply(est_methods, function(m) {
-                incProgress(0, detail = paste("Model", mk, "-", m))
-                run_simulation(
-                  method = m, sim_data = sd_mk, x_k = d$x,
-                  theta_true = inp$theta_true, Gamma = input$Gamma,
-                  Delta = input$Delta, stability_lim = input$stability_lim,
-                  n_cores = n_cores_val, model = mk,
-                  progress_callback = function(n_done) {
-                    incProgress(n_done / est_total_reps / n_cells)
-                  }
-                )
-              }))
+            }))
+            # Deliberately NOT tagged with `design` here: the Optimal frame is
+            # what every existing tab reads, and an extra column would ride
+            # along into results_rv$combined. summarise_arm() attaches the tag
+            # to the summaries instead, which is the only place it is needed.
+            comb
+          }
+
+          # Summaries for the Section 3.3 tabs, tagged with both grouping
+          # variables. Reuses the same three engine functions the Figure 3-5
+          # tabs call, so the two families cannot drift apart.
+          summarise_arm <- function(comb, mk, design_label) {
+            tag <- function(d) { d$model <- mk; d$design <- design_label; d }
+            list(
+              exist = tag(compute_existence(comb)),
+              rmse  = tag(compute_rmse_theta(comb, inp$theta_true)),
+              oc    = tag(compute_oc(comb, inp$theta_true, Gamma = input$Gamma,
+                                     Delta = input$Delta, model = mk))
+            )
+          }
+          uni_parts <- list()
+          # ---- Model Comparison: sweep M1-M4, each on its OWN design ----
+          # Paper Sec 3.2 simulates "a trial using D-LORD for the given model",
+          # so the design is per model rather than shared. Those designs come
+          # from the four tables on the CR Model doses tab, which default to the
+          # paper's Figure 1 D-LORDs and which a scenario can override — the run
+          # never re-solves behind the user's back, so what the tables show, the
+          # π-curve bars show, and the simulation uses are the same three things.
+          # Models whose table failed validation were already dropped from
+          # run_models above.
+          if (cmp && length(est_methods) > 0) {
+            usable <- run_models
+
+            # Total work in replicate-passes: every (model, arm) cell runs one
+            # generation pass (weighted GEN_SHARE) plus one estimation pass per
+            # ticked method.
+            est_total_reps <- input$N_sim * length(inp$n_sizes)
+            units <- est_total_reps * length(usable) * n_arms *
+                     (n_steps + GEN_SHARE)
+            per <- lapply(usable, function(mk) {
+              d    <- cmp_designs[[mk]]
+              comb <- run_arm(mk, d, "Optimal", units)
+              if (want_uniform) {
+                uc <- run_arm(mk, uni_d, "Uniform", units)
+                uni_parts[[length(uni_parts) + 1]] <<-
+                  summarise_arm(uc, mk, "Uniform")
+                uni_parts[[length(uni_parts) + 1]] <<-
+                  summarise_arm(comb, mk, "Optimal")
+              }
               list(
                 model   = mk,
                 design  = d,
@@ -1394,8 +1777,10 @@ server <- function(input, output, session) {
               rmse_all = tag("rmse"),
               exist_all= tag("exist"),
               designs  = lapply(per, `[[`, "design"),
-              dropped  = bad,
-              reasons  = vapply(bad, function(mk) dz[[mk]]$error %||% "", character(1))
+              dropped  = setdiff(MODEL_KEYS, usable),
+              reasons  = setNames(rep("no usable design or target doses",
+                                      length(setdiff(MODEL_KEYS, usable))),
+                                  setdiff(MODEL_KEYS, usable))
             )
             results_rv$combined     <- bind_rows(lapply(per, function(z) {
               z$combined$model <- z$model; z$combined
@@ -1404,43 +1789,33 @@ server <- function(input, output, session) {
             results_rv$theta_true   <- inp$theta_true
             results_rv$model        <- CMP_KEY
             results_rv$true_targets <- targets_by_model[[usable[1]]]
-            if (length(bad) > 0)
-              showNotification(
-                sprintf("%s excluded from the comparison: no D-optimal design exists at this theta.",
-                        paste(bad, collapse = ", ")),
-                type = "warning", duration = 12)
+            # Any exclusion was already reported at the point it was decided
+            # (unsolvable target doses, or an unusable design table), with the
+            # specific reason — no second, vaguer notification here.
           }
 
           # ---- Fixed-design MLE / FMLE estimation study (single model) ----
           if (!cmp && length(est_methods) > 0) {
-            # Pre-generate all Monte Carlo datasets ONCE, under the user's seed,
-            # before any parallel work; MLE and FMLE then estimate from the SAME
-            # data (paired), reproducible regardless of worker count.
-            incProgress(0, detail = "Generating Monte Carlo datasets")
-            sim_data <- pregenerate_datasets(
-              N_sim = input$N_sim, n_sizes = inp$n_sizes, x_k = inp$x_k,
-              rho_k = inp$rho_k, theta_true = inp$theta_true,
-              model = input$cr_model, seed = input$seed
-            )
-            # Denominator for the incremental callback below: total replicates
-            # this ONE method's call will process, across all n_sizes. Each
-            # chunk of ~100 (see run_simulation's progress_chunk) advances the
-            # bar by its share of this method's 1/n_steps slice, instead of
-            # the whole slice landing in one jump when the method finishes.
+            # run_arm() pre-generates all Monte Carlo datasets ONCE, under the
+            # user's seed, before any parallel work; MLE and FMLE then estimate
+            # from the SAME data (paired), reproducible regardless of worker
+            # count. The Uniform arm gets its own datasets — it has to, since
+            # its doses and allocation differ — under the same seed.
+            # Denominator for the incremental callbacks inside run_arm(): the
+            # run's total work in replicate-passes, generation included. Each
+            # chunk of ~100 (see progress_chunk in both engine functions)
+            # advances the bar by its share, instead of a whole slice landing in
+            # one jump when a phase finishes.
             est_total_reps <- input$N_sim * length(inp$n_sizes)
-            combined <- bind_rows(lapply(est_methods, function(m) {
-              incProgress(0, detail = paste("Estimator:", m))
-              res <- run_simulation(
-                method = m, sim_data = sim_data, x_k = inp$x_k,
-                theta_true = inp$theta_true, Gamma = input$Gamma,
-                Delta = input$Delta, stability_lim = input$stability_lim,
-                n_cores = n_cores_val, model = input$cr_model,
-                progress_callback = function(n_done) {
-                  incProgress(n_done / est_total_reps / n_steps)
-                }
-              )
-              res
-            }))
+            units <- est_total_reps * n_arms * (n_steps + GEN_SHARE)
+            mk    <- input$cr_model
+            combined <- run_arm(mk, list(x = inp$x_k, rho = inp$rho_k),
+                                "Optimal", units)
+            if (want_uniform) {
+              uc <- run_arm(mk, uni_d, "Uniform", units)
+              uni_parts <- list(summarise_arm(combined, mk, "Optimal"),
+                                summarise_arm(uc,       mk, "Uniform"))
+            }
             results_rv$combined     <- combined
             results_rv$oc           <- compute_oc(combined, inp$theta_true,
                                                   Gamma = input$Gamma,
@@ -1453,6 +1828,21 @@ server <- function(input, output, session) {
               model = input$cr_model
             )
           }
+
+          # ---- Section 3.3 (Figures 6-8): Optimal vs Uniform ----------------
+          # Kept in its own slot, NOT row-bound into results_rv$combined:
+          # every Figure 1-5 tab filters that frame, and pooling two designs
+          # into it would silently change all of them. Cleared when the arm was
+          # not run, so a previous run's comparison cannot linger behind a
+          # result it does not belong to.
+          results_rv$design_cmp <- if (length(uni_parts) > 0) {
+            gather <- function(field)
+              bind_rows(lapply(uni_parts, `[[`, field))
+            list(exist_all = gather("exist"),
+                 rmse_all  = gather("rmse"),
+                 oc_all    = gather("oc"),
+                 uniform   = uni_d)
+          } else NULL
         },
         message = function(m) {
           log_buffer <<- c(log_buffer, conditionMessage(m))
@@ -1483,8 +1873,14 @@ server <- function(input, output, session) {
   # Filtered views respecting the display switch
   filter_methods <- function(df) {
     sel <- input$display_method %||% "BOTH"
-    if (sel == "BOTH" || is.null(df)) df
-    else dplyr::filter(df, method == sel)
+    if (sel == "BOTH" || is.null(df)) return(df)
+    # The radio is rendered only when BOTH methods ran, but Shiny keeps its last
+    # value after renderUI drops it. So "MLE only" can still be in force when the
+    # next run is FMLE-only, and filtering on it would empty EVERY downstream
+    # frame — which used to take the session down (see panel_keys() below).
+    # A selection the results cannot honour is treated as no selection.
+    if (!"method" %in% names(df) || !sel %in% df$method) return(df)
+    dplyr::filter(df, method == sel)
   }
   
   oc_display       <- reactive(filter_methods(results_rv$oc))
@@ -1517,7 +1913,14 @@ server <- function(input, output, session) {
       k <- unique(df[, c("method", "model")])
       k[order(k$model, k$method), , drop = FALSE]
     } else {
-      data.frame(method = sort(unique(df$method)), model = NA_character_,
+      # rep() rather than a scalar NA: data.frame() refuses to recycle a
+      # length-1 column against a length-0 one and throws "arguments imply
+      # differing number of rows: 0, 1". That throw lands inside the observe()
+      # in register_panels(), and an unhandled observer error ENDS THE SESSION —
+      # the browser freezes on stale output with no visible cause. Returning an
+      # honest zero-row frame lets the req(nrow(k) > 0) guards do their job.
+      m <- sort(unique(df$method))
+      data.frame(method = m, model = rep(NA_character_, length(m)),
                  stringsAsFactors = FALSE)
     }
   })
@@ -1672,12 +2075,78 @@ server <- function(input, output, session) {
     # every plot keep reading the same fields.
     hdr <- names(df)
     if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
-      hdr[hdr == "N_Usable"]  <- "N_Converged"
+      hdr[hdr == "N_Usable"]  <- "N_Exists"
       hdr[hdr == "Pr_Usable"] <- "Pr_Exists"
     }
     datatable(df, colnames = hdr, options = list(pageLength = 10, dom = "t"),
               rownames = FALSE)
   })
+
+  # ---- Paper Section 3.3, Figures 6-8: D-LORD vs Uniform design ------------
+  # Fed from results_rv$design_cmp, which only exists when the run included the
+  # Uniform arm. Each frame carries `design` on top of model/method/n, and goes
+  # through the same filter_methods() the Figure 3-5 tabs use so the
+  # "Show outputs for" radio applies here too.
+  design_cmp_df <- function(field) {
+    dc <- results_rv$design_cmp
+    if (is.null(dc)) return(NULL)
+    filter_methods(dc[[field]])
+  }
+
+  # Shown in place of a plot when the arm was not run. A note rather than an
+  # error: not having run it is the default state, not a failure.
+  design_cmp_note <- function() {
+    if (!is.null(results_rv$design_cmp)) return(NULL)
+    div(class = "alert alert-info", style = "margin-bottom:12px;",
+        "No Uniform-design arm in the last run. Tick ",
+        strong("Also run the Uniform design"),
+        " on the Simulation tab and re-run to populate this tab.")
+  }
+  output$existence_designs_plot_note    <- renderUI(design_cmp_note())
+  output$rmse_theta_designs_plot_note   <- renderUI(design_cmp_note())
+  output$rmse_targets_designs_plot_note <- renderUI(design_cmp_note())
+
+  output$existence_designs_plot <- renderPlot({
+    req(design_cmp_df("exist_all"))
+    plot_existence_designs(design_cmp_df("exist_all"))
+  })
+
+  output$rmse_theta_designs_plot <- renderPlot({
+    req(design_cmp_df("rmse_all"))
+    plot_rmse_theta_designs(design_cmp_df("rmse_all"))
+  })
+
+  output$rmse_targets_designs_plot <- renderPlot({
+    req(design_cmp_df("oc_all"))
+    plot_rmse_targets_designs(design_cmp_df("oc_all"))
+  })
+
+  output$dl_existence_designs_plot <- downloadHandler(
+    filename = function() paste0("fig6_existence_designs_", Sys.Date(), ".png"),
+    content  = function(file) {
+      req(design_cmp_df("exist_all"))
+      ggsave(file, plot_existence_designs(design_cmp_df("exist_all")),
+             width = 12, height = 5, dpi = 150)
+    }
+  )
+
+  output$dl_rmse_theta_designs_plot <- downloadHandler(
+    filename = function() paste0("fig7_rmse_theta_designs_", Sys.Date(), ".png"),
+    content  = function(file) {
+      req(design_cmp_df("rmse_all"))
+      ggsave(file, plot_rmse_theta_designs(design_cmp_df("rmse_all")),
+             width = 12, height = 5, dpi = 150)
+    }
+  )
+
+  output$dl_rmse_targets_designs_plot <- downloadHandler(
+    filename = function() paste0("fig8_rmse_targets_designs_", Sys.Date(), ".png"),
+    content  = function(file) {
+      req(design_cmp_df("oc_all"))
+      ggsave(file, plot_rmse_targets_designs(design_cmp_df("oc_all")),
+             width = 12, height = 6, dpi = 150)
+    }
+  )
 
   output$dl_rmse_theta_plot <- downloadHandler(
     filename = function() paste0("rmse_theta_", Sys.Date(), ".png"),

@@ -20,6 +20,27 @@ suppressPackageStartupMessages({
 })
 
 # ---------------------------------------------------------------------------
+# EXTRA_OUTPUTS — show the output tabs that have no counterpart in the paper's
+# Sections 1-3.
+#
+#   TRUE   every tab.
+#   FALSE  paper-only: hides "Theta plots", "Target plots",
+#          "π curves - empirical" and "Log", leaving the eight tabs that
+#          reproduce Figures 1-8 plus the OC table (whose summaries the paper
+#          places in its Supplementary Materials).
+#
+# Read by shiny_ui.R when the tabset is built and by shiny_server.R, which
+# drops the hidden "π curves - empirical" tab's `band_range` slider from the
+# undo history and the scenario format — the widget does not exist in that
+# configuration, so tracking it would record a NULL.
+#
+# Defined HERE rather than in shiny_const.R because it must exist before
+# shiny_ui.R is sourced, and shiny_const.R is itself one of the sourced files.
+# (ORIGINAL_PROB_ESTIMATE lives in dose_sim_v2.R instead: it changes what the
+# engine computes, not what the app displays.)
+EXTRA_OUTPUTS <- FALSE
+
+# ---------------------------------------------------------------------------
 # Load order matters and is not alphabetical, which is why these are explicit
 # source() calls rather than Shiny's auto-sourced R/ directory:
 #   dose_sim_v2.R  -> engine (CR_MODELS, default_worker_cores, solvers, plots)

@@ -43,6 +43,38 @@ default_design <- local({
 default_n_vals <- "30, 45, 60, 90"
 default_model  <- "M1"
 
+# ---------------------------------------------------------------------------
+# Per-model designs for Model Comparison mode, one editable table each.
+#
+# The defaults ARE the paper's Figure 1 D-LORDs: solve_dlord() at default_theta
+# on x_L = -1.20 with Gamma = 0.2, rounded to 4 dp (doses) and 6 dp (weights),
+# with the rounding residual absorbed in the last weight so every design sums to
+# exactly 1 and clears the RHO_TOL check without a Normalize click.
+#
+# They agree with Section 3.1 of the paper: all four are three-point designs
+# sharing the lowest dose (-1.20, the lower bound of X) and the highest (4.38,
+# the MTD — common because the toxicity sub-model is shared across M1-M4); only
+# the middle dose and the allocation differ, and each middle dose sits to the
+# LEFT of that model's own OBD.
+#
+# Hard-coded rather than solved at startup: four Nelder-Mead runs would delay
+# the first paint by seconds, and these values are a fixed property of the
+# paper's nominal theta, not of whatever theta the user later types. Press
+# D-Optimal on a model's tab (or load a scenario) to move away from them.
+default_designs_cmp <- local({
+  mk <- function(lg, rho) data.frame(dose_mg = exp(lg), dose = lg, rho = rho)
+  list(
+    M1 = mk(c(-1.2000, 2.3240, 4.3817),
+            c(0.284843, 0.357289, 0.357868)),
+    M2 = mk(c(-1.2000, 1.7325, 4.3817),
+            c(0.283272, 0.454146, 0.262582)),
+    M3 = mk(c(-1.2000, 2.1605, 4.3817),
+            c(0.289135, 0.378028, 0.332837)),
+    M4 = mk(c(-1.2000, 0.9904, 4.3817),
+            c(0.291313, 0.459285, 0.249402))
+  )
+})
+
 # Parallel backend sizing. "Auto" (the 0 sentinel on the Simulation tab) is
 # default_worker_cores() from dose_sim_v2.R — the PHYSICAL core count — and
 # both run_simulation() and .open_backend() call the same function, so the UI
@@ -70,6 +102,12 @@ resolve_worker_count <- function(n_cores) {
 CMP_KEY <- "COMPARE"
 is_cmp  <- function(m) identical(m, CMP_KEY)
 
+# The four real models, in registry order. Used wherever the app builds one
+# thing per model (the Model Comparison dose tabs, their state fields, their
+# scenario rows), so adding a fifth link to CR_MODELS carries through.
+MODEL_KEYS <- names(CR_MODELS)
+stopifnot(setequal(MODEL_KEYS, names(default_designs_cmp)))
+
 model_choices <- c(
   setNames(
     names(CR_MODELS),
@@ -82,3 +120,37 @@ model_choices <- c(
 
 # Small null-coalescing helper (Shiny ships one but keep self-contained)
 `%||%` <- function(a, b) if (is.null(a)) b else a
+
+# ---------------------------------------------------------------------------
+# One dose editor: the handsontable, its four ρ buttons, and its status line.
+#
+# `sfx` is "" for the single-model editor and "_M1".."_M4" for the Model
+# Comparison ones; every input/output id below is that base name plus the
+# suffix, and shiny_server.R's register_design_editor() wires the matching set.
+# Ids are the contract between the two files — change one and you must change
+# the other.
+#
+# The prose explaining D-Optimal / Drop ρ = 0 deliberately lives ONCE in
+# shiny_ui.R, outside this function: repeating it under all five editors would
+# be five copies of the same paragraph in one sidebar.
+design_editor_ui <- function(sfx) {
+  id <- function(base) paste0(base, sfx)
+  tagList(
+    rHandsontableOutput(id("design_table")),
+    br(),
+    fluidRow(
+      column(6, actionButton(id("normalize_rho"), "Normalize ρ (Σ→1)",
+                             class = "btn-sm btn-block")),
+      column(6, actionButton(id("equal_rho"), "Equal allocation",
+                             class = "btn-sm btn-block"))
+    ),
+    fluidRow(
+      column(6, actionButton(id("dopt_design"), "D-Optimal",
+                             class = "btn-sm btn-block btn-info")),
+      column(6, actionButton(id("drop_zero_rho"), "Drop ρ = 0",
+                             class = "btn-sm btn-block"))
+    ),
+    br(),
+    uiOutput(id("design_status"))
+  )
+}

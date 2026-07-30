@@ -48,7 +48,6 @@ ui <- fluidPage(
     })();
   "))),
 
-
   # Scenario bar sits in the top-right corner, opposite the title. The CSS
   # strips Bootstrap's form-group bottom margin so the two icon buttons line up
   # with the select instead of floating above it.
@@ -156,30 +155,36 @@ ui <- fluidPage(
             "scale; the Scenario CSVs store log doses. Right-click rows to ",
             "add/delete. Drives the MLE/FMLE estimation study."
           ),
-          rHandsontableOutput("design_table"),
-          br(),
-          fluidRow(
-            column(6, actionButton("normalize_rho", "Normalize ρ (Σ→1)",
-                                   class = "btn-sm btn-block")),
-            column(6, actionButton("equal_rho", "Equal allocation",
-                                   class = "btn-sm btn-block"))
+
+          # One editor in single-model mode; one PER MODEL under Model
+          # Comparison, since the paper simulates each link on its own D-LORD
+          # and those designs differ (Figure 1: same outer doses, different
+          # middle dose and weights). conditionalPanel rather than a uiOutput so
+          # both halves exist in the DOM from the start — the rhandsontable
+          # widgets and their buttons then keep their state across mode
+          # switches, and the history restore path can reach a table whose tab
+          # is not currently visible.
+          conditionalPanel(
+            sprintf("input.cr_model != '%s'", CMP_KEY),
+            design_editor_ui("")
           ),
-          fluidRow(
-            column(6, actionButton("dopt_design", "D-Optimal",
-                                   class = "btn-sm btn-block btn-info")),
-            column(6, actionButton("drop_zero_rho", "Drop ρ = 0",
-                                   class = "btn-sm btn-block"))
+          conditionalPanel(
+            sprintf("input.cr_model == '%s'", CMP_KEY),
+            helpText(strong("Model Comparison:"), " one design per contingent ",
+                     "response model — the run simulates each link on its own. ",
+                     "Defaults are the paper's Figure 1 D-LORDs."),
+            do.call(tabsetPanel, c(
+              list(id = "design_model_tabs"),
+              lapply(MODEL_KEYS, function(k)
+                tabPanel(k, br(), design_editor_ui(paste0("_", k))))
+            ))
           ),
           helpText("D-Optimal computes the D-optimal ", strong("allocation"),
-                   " for the doses currently in the table, at the current theta ",
-                   "and contingent response model. It rewrites ρ only — the doses are left ",
-                   "exactly as entered. Enter a full candidate ladder and the ",
-                   "solver will put ρ = 0 on the rungs it does not want; ",
-                   strong("Drop ρ = 0"), " then deletes those rows, leaving the ",
-                   "design's support. It removes any row whose ρ displays as ",
-                   "0.000, blanks included, and does not renormalize."),
-          br(),
-          uiOutput("design_status"),
+                   " for the doses currently in that table, at the current ",
+                   "theta. It rewrites ρ only — the doses are left exactly as ",
+                   "entered. Enter a full candidate ladder and the solver puts ",
+                   "ρ = 0 on the rungs it does not want; ", strong("Drop ρ = 0"),
+                   " then deletes those rows, leaving the design's support."),
           hr(),
           textInput("n_vals", "Total sample sizes (comma-separated)",
                     value = default_n_vals),
@@ -202,6 +207,19 @@ ui <- fluidPage(
           helpText("Estimation method for the fixed-design study. Both run in ",
                    "sequence from 'Run simulation'."),
 
+          hr(),
+          checkboxInput("run_uniform",
+                        "Also run the Uniform design (paper Section 3.3)",
+                        value = FALSE),
+          numericInput("uniform_k", "Uniform design dose levels",
+                       value = UNIFORM_N_DOSES, min = 2, step = 1),
+          helpText("Second arm on equally spaced doses from dmin to the MTD, ",
+                   "equal allocation — the comparator in Figures 6-8. Roughly ",
+                   "doubles the run time. The first arm is whatever the ",
+                   "'CR Model doses' table holds, so press ", strong("D-Optimal"),
+                   " first for a true D-LORD ('Model Comparison' does it for you)."),
+
+          hr(),
           numericInput("stability_lim", "Stability limit (|target| cap)",
                        value = 30, min = 1),
           if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
@@ -256,167 +274,200 @@ ui <- fluidPage(
       # helpText for paper-section context now carries that context itself.
       uiOutput("display_method_ui"),
 
-      tabsetPanel(
-        id = "output_tabs",
+      # Output tabs are one flat tabset, assembled from two lists so the
+      # non-paper ones can be dropped wholesale. Built with do.call() rather
+      # than written literally because `tabsetPanel` takes its panels as ...,
+      # and c() flattens the two lists into that argument list.
+      #
+      # Order follows the paper: Figures 1-8 in sequence, then the OC table
+      # (Supplementary Materials in the paper, so it has no figure number),
+      # then everything EXTRA_OUTPUTS governs.
+      do.call(tabsetPanel, c(
+        list(id = "output_tabs"),
 
-        # ---- Paper Section 3.1 — analytic (no simulation run required) ----
-        tabPanel(
-          "π curves",
-          br(),
-          helpText(strong("Paper Section 3.1."), " Theoretical response curves ",
-                   "for the currently selected contingent response model ",
-                   "(CR Model tab), from the current theta/design settings, or ",
-                   "all four M1-M4 with each model's own D-LORD under 'Model ",
-                   "Comparison' (paper Figure 1). Purely analytic — updates ",
-                   "instantly, no simulation run required."),
-          downloadButton("dl_pi_theoretical_plot", "Download as PNG",
-                         class = "btn-sm"),
-          br(), br(),
-          plotOutput("pi_theoretical_plot", height = "550px")
-        ),
-
-        tabPanel(
-          "Sensitivity function",
-          br(),
-          helpText(strong("Paper Section 3.1."), " Confirms local D-optimality ",
-                   "of the restricted design (D-LORD) for the currently ",
-                   "selected contingent response model — or all four M1-M4 ",
-                   "under 'Model Comparison' (paper Figure 2) — via the ",
-                   "General Equivalence ",
-                   "Theorem: solves a small internal optimization for the ",
-                   "D-LORD (no simulation), then plots its sensitivity ",
-                   "function, which must be ≤ 0 on [x_L, MTD] with equality ",
-                   "exactly at the design's support points (▲)."),
-          downloadButton("dl_sensitivity_plot", "Download as PNG",
-                         class = "btn-sm"),
-          br(), br(),
-          plotOutput("sensitivity_plot", height = "550px")
-        ),
-
-        # ---- Paper Section 3.2 — MLE/FMLE estimation study -----------------
-        tabPanel(
-          "MLE vs FMLE",
-          br(),
-          helpText(strong("Paper Section 3.2."), " Estimation of theta and the ",
-                   "target doses on the D-LORD design ('CR Model doses' tab), ",
-                   "by MLE and FMLE, over the sample sizes in 'Total sample ",
-                   "sizes'. The paper's Figures 3-5 sweep all four contingent ",
-                   "response models M1-M4; select 'Model Comparison' on the CR ",
-                   "Model tab to reproduce that grid in one run, with each model ",
-                   "simulated on its own D-LORD as the paper does. Otherwise the ",
-                   "curves here and in the following tabs show the selected ",
-                   "model only."),
-          h4("Operating characteristics"),
-          downloadButton("dl_oc_csv", "Download OC table (CSV)",
-                         class = "btn-sm"),
-          br(), br(),
-          DTOutput("oc_table")
-        ),
-
-        tabPanel(
-          "Theta plots",
-          br(),
-          helpText(strong("Paper Section 3.2.")),
-          downloadButton("dl_theta_plot", "Download as PNG",
-                         class = "btn-sm"),
-          br(), br(),
-          uiOutput("theta_plots_ui")
-        ),
-
-        tabPanel(
-          "Target plots",
-          br(),
-          helpText(strong("Paper Section 3.2.")),
-          downloadButton("dl_target_plot", "Download as PNG",
-                         class = "btn-sm"),
-          br(), br(),
-          uiOutput("target_plots_ui")
-        ),
-
-        tabPanel(
-          "π curves - empirical",
-          br(),
-          helpText(strong("Paper Section 3.2.")),
-          fluidRow(
-            column(6,
-                   sliderInput("band_range",
-                               "Pointwise band quantiles",
-                               min = 0, max = 1, value = c(0.05, 0.95),
-                               step = 0.025)),
-            column(6,
-                   downloadButton("dl_pi_plot", "Download as PNG",
-                                  class = "btn-sm",
-                                  style = "margin-top: 25px;"))
+        # ---- Paper Sections 3.1-3.3, Figures 1-8, plus the OC summaries ----
+        list(
+          tabPanel(
+            "π curves",
+            br(),
+            helpText(strong("Paper Section 3.1, Figure 1."), " Theoretical ",
+                     "response curves for the selected contingent response ",
+                     "model — analytic, no run required."),
+            downloadButton("dl_pi_theoretical_plot", "Download as PNG",
+                           class = "btn-sm"),
+            br(), br(),
+            plotOutput("pi_theoretical_plot", height = "550px")
           ),
-          br(),
-          uiOutput("pi_plots_ui")
+
+          tabPanel(
+            "Sensitivity function",
+            br(),
+            helpText(strong("Paper Section 3.1, Figure 2."), " General ",
+                     "Equivalence Theorem check on the D-LORD: the sensitivity ",
+                     "function must be ≤ 0 on [x_L, MTD], with equality at the ",
+                     "support points (▲). Analytic, no run required."),
+            downloadButton("dl_sensitivity_plot", "Download as PNG",
+                           class = "btn-sm"),
+            br(), br(),
+            plotOutput("sensitivity_plot", height = "550px")
+          ),
+
+          tabPanel(
+            "Pr(estimate exists)",
+            br(),
+            if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
+              helpText(strong("Paper Section 3.2, Figure 3."), " Original ",
+                       "acceptance rule, asymmetric by method: MLE needs no ",
+                       "separation, monotone slopes and every ",
+                       sprintf("|target| <= %g;", ORIGINAL_STABILITY_LIM[["MLE"]]),
+                       " FMLE needs monotone slopes only.")
+            } else {
+              helpText(strong("Paper Section 3.2, Figure 3."), " Proportion of ",
+                       "replicates that converged, were monotone and stayed ",
+                       "within the stability limit — stricter than the paper's ",
+                       "rule, so it reads slightly lower.")
+            },
+            downloadButton("dl_existence_plot", "Download as PNG",
+                           class = "btn-sm"),
+            br(), br(),
+            plotOutput("existence_plot", height = "480px"),
+            br(),
+            DTOutput("existence_table")
+          ),
+
+          tabPanel(
+            "RMSE - theta",
+            br(),
+            helpText(strong("Paper Section 3.2, Figure 4."), " RMSE1 = sqrt(tr M) ",
+                     "and RMSE2 = (det M)^(1/8), M the empirical MSE matrix of ",
+                     "theta-hat over ", .kept_word(), " replicates."),
+            downloadButton("dl_rmse_theta_plot", "Download as PNG",
+                           class = "btn-sm"),
+            br(), br(),
+            plotOutput("rmse_theta_plot", height = "480px")
+          ),
+
+          tabPanel(
+            "RMSE - target doses",
+            br(),
+            helpText(strong("Paper Section 3.2, Figure 5."), " RMSE of the ",
+                     "plug-in MED / OBD / MTD estimates against total sample ",
+                     "size."),
+            downloadButton("dl_rmse_targets_plot", "Download as PNG",
+                           class = "btn-sm"),
+            br(), br(),
+            plotOutput("rmse_targets_plot", height = "480px")
+          ),
+
+          tabPanel(
+            "Pr(exists) - designs",
+            br(),
+            helpText(strong("Paper Section 3.3, Figure 6."), " Probability of ",
+                     "finite estimates, D-LORD vs Uniform design. Needs ",
+                     strong("Also run the Uniform design"), " on the Simulation ",
+                     "tab; the paper uses FMLE only."),
+            downloadButton("dl_existence_designs_plot", "Download as PNG",
+                           class = "btn-sm"),
+            br(), br(),
+            uiOutput("existence_designs_plot_note"),
+            plotOutput("existence_designs_plot", height = "520px")
+          ),
+
+          tabPanel(
+            "RMSE theta - designs",
+            br(),
+            helpText(strong("Paper Section 3.3, Figure 7."), " RMSE1 and RMSE2 ",
+                     "of theta-hat, D-LORD vs Uniform design. Needs ",
+                     strong("Also run the Uniform design"), " on the Simulation ",
+                     "tab; the paper uses FMLE only."),
+            downloadButton("dl_rmse_theta_designs_plot", "Download as PNG",
+                           class = "btn-sm"),
+            br(), br(),
+            uiOutput("rmse_theta_designs_plot_note"),
+            plotOutput("rmse_theta_designs_plot", height = "520px")
+          ),
+
+          tabPanel(
+            "RMSE targets - designs",
+            br(),
+            helpText(strong("Paper Section 3.3, Figure 8."), " RMSE of the ",
+                     "plug-in MED / OBD / MTD estimates, D-LORD vs Uniform ",
+                     "design. Needs ", strong("Also run the Uniform design"),
+                     " on the Simulation tab; the paper uses FMLE only."),
+            downloadButton("dl_rmse_targets_designs_plot", "Download as PNG",
+                           class = "btn-sm"),
+            br(), br(),
+            uiOutput("rmse_targets_designs_plot_note"),
+            plotOutput("rmse_targets_designs_plot", height = "520px")
+          ),
+
+          tabPanel(
+            "MLE vs FMLE",
+            br(),
+            helpText(strong("Paper Section 3.2."), " Summaries behind Figures ",
+                     "3-5 (the paper puts these in its Supplementary Materials)."),
+            h4("Operating characteristics"),
+            helpText(strong("N_Exists / Pr_Exists"), " are per (method, n) — the ",
+                     "Figure 3 quantity. ", strong("N_Ascertained"), " is per ",
+                     "parameter: the denominator behind that row's Mean, ",
+                     "Rel_Bias, SD and RMSE. They can differ for MED and OBD, ",
+                     "whose plug-in estimates occasionally fail to solve."),
+            downloadButton("dl_oc_csv", "Download OC table (CSV)",
+                           class = "btn-sm"),
+            br(), br(),
+            DTOutput("oc_table")
+          )
         ),
 
-        tabPanel(
-          "RMSE - theta",
-          br(),
-          helpText(strong("Paper Section 3.2, Figure 4."), " RMSE1 = sqrt(tr M) ",
-                   "and RMSE2 = (det M)^(1/8), where M is the empirical MSE ",
-                   "matrix of theta-hat over ", .kept_word(), " replicates. ",
-                   "Shows the ",
-                   "selected contingent response model, or all four gridded by ",
-                   "model under 'Model Comparison'."),
-          downloadButton("dl_rmse_theta_plot", "Download as PNG",
-                         class = "btn-sm"),
-          br(), br(),
-          plotOutput("rmse_theta_plot", height = "480px")
-        ),
+        # ---- No counterpart in Sections 1-3; see EXTRA_OUTPUTS in app.R ----
+        if (isTRUE(EXTRA_OUTPUTS)) list(
+          tabPanel(
+            "Theta plots",
+            br(),
+            helpText(strong("Paper Section 3.2.")),
+            downloadButton("dl_theta_plot", "Download as PNG",
+                           class = "btn-sm"),
+            br(), br(),
+            uiOutput("theta_plots_ui")
+          ),
 
-        tabPanel(
-          "RMSE - target doses",
-          br(),
-          helpText(strong("Paper Section 3.2, Figure 5."), " RMSE of the ",
-                   "plug-in MED / OBD / MTD estimates against total sample ",
-                   "size. Shows the selected contingent response model, or all ",
-                   "four gridded by model under 'Model Comparison'."),
-          downloadButton("dl_rmse_targets_plot", "Download as PNG",
-                         class = "btn-sm"),
-          br(), br(),
-          plotOutput("rmse_targets_plot", height = "480px")
-        ),
+          tabPanel(
+            "Target plots",
+            br(),
+            helpText(strong("Paper Section 3.2.")),
+            downloadButton("dl_target_plot", "Download as PNG",
+                           class = "btn-sm"),
+            br(), br(),
+            uiOutput("target_plots_ui")
+          ),
 
-        tabPanel(
-          "Pr(estimate exists)",
-          br(),
-          if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
-            helpText(strong("Paper Section 3.2, Figure 3."), " The acceptance ",
-                     "rule is the original one and is asymmetric by method: ",
-                     "MLE needs no separation, monotone slopes, and every ",
-                     sprintf("|target| <= %g", ORIGINAL_STABILITY_LIM[["MLE"]]),
-                     "; FMLE needs only monotone slopes. That asymmetry is ",
-                     "why Pr(MLE) sits far below Pr(FMLE). Set ",
-                     "ORIGINAL_PROB_ESTIMATE <- FALSE in dose_sim_v2.R for the ",
-                     "app's stricter, method-symmetric rule.")
-          } else {
-            helpText(strong("Paper Section 3.2, Figure 3,"), " with a caveat: ",
-                     "this is the proportion of replicates that converged AND ",
-                     "were monotone (theta2 > 0, theta4 > 0) AND had every ",
-                     "|target| within the stability limit. That is stricter ",
-                     "than a monotonicity-only test, so it reads slightly ",
-                     "lower than the paper's Pr(estimate exists). Set ",
-                     "ORIGINAL_PROB_ESTIMATE <- TRUE in dose_sim_v2.R to ",
-                     "reproduce the paper.")
-          },
-          downloadButton("dl_existence_plot", "Download as PNG",
-                         class = "btn-sm"),
-          br(), br(),
-          plotOutput("existence_plot", height = "480px"),
-          br(),
-          DTOutput("existence_table")
-        ),
+          tabPanel(
+            "π curves - empirical",
+            br(),
+            helpText(strong("Paper Section 3.2.")),
+            fluidRow(
+              column(6,
+                     sliderInput("band_range",
+                                 "Pointwise band quantiles",
+                                 min = 0, max = 1, value = c(0.05, 0.95),
+                                 step = 0.025)),
+              column(6,
+                     downloadButton("dl_pi_plot", "Download as PNG",
+                                    class = "btn-sm",
+                                    style = "margin-top: 25px;"))
+          ),
+            br(),
+            uiOutput("pi_plots_ui")
+          ),
 
-        tabPanel(
-          "Log",
-          br(),
-          helpText("Console messages from the most recent run."),
-          verbatimTextOutput("run_log", placeholder = TRUE)
-        )
-      )
+          tabPanel(
+            "Log",
+            br(),
+            helpText("Console messages from the most recent run."),
+            verbatimTextOutput("run_log", placeholder = TRUE)
+          )
+        ) else list()
+      ))
     )
   )
 )
