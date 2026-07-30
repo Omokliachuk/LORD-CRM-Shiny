@@ -1667,7 +1667,15 @@ server <- function(input, output, session) {
   output$existence_table <- renderDT({
     df <- existence_df() |>
       mutate(Pr_Usable = round(Pr_Usable, 4))
-    datatable(df, options = list(pageLength = 10, dom = "t"),
+    # Column headers follow the active rule (see ORIGINAL_PROB_ESTIMATE in
+    # dose_sim_v2.R); the underlying names stay put so the CSV download and
+    # every plot keep reading the same fields.
+    hdr <- names(df)
+    if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
+      hdr[hdr == "N_Usable"]  <- "N_Converged"
+      hdr[hdr == "Pr_Usable"] <- "Pr_Exists"
+    }
+    datatable(df, colnames = hdr, options = list(pageLength = 10, dom = "t"),
               rownames = FALSE)
   })
 

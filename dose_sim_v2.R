@@ -22,6 +22,51 @@ suppressPackageStartupMessages({
 
 
 # =============================================================================
+# CONFIG — Definition of a "converged" replicate (paper Figure 3)
+# =============================================================================
+# ORIGINAL_PROB_ESTIMATE toggles which rule sets the `exists` flag that
+# run_simulation() writes, and hence what Pr(...) in Figure 3 actually measures.
+# Every downstream summary (compute_oc, compute_rmse_theta, the histograms)
+# filters on `exists == 1`, so this switch moves Figures 3, 4 and 5 together —
+# which is what the paper does too ("Based on the subset of 'converged'
+# simulations ...", Section 3.2).
+#
+#   TRUE  — reproduce the original per-paper constraints, verbatim from the
+#           author scripts in Prev/ that produced the published figures.
+#           The rule is ASYMMETRIC across methods, which is precisely why the
+#           paper reports Pr(MLE) as low as 2% while Pr(FMLE) stays 85-100%:
+#
+#             MLE  (Prev/MLE-v1.1.R:76,82)
+#               separation check, then theta2 > 0 & theta4 > 0,
+#               then reject if any target is NA or |target| > 30.
+#             FMLE (Prev/FMLE-v1.1.R:90,98-100)
+#               theta2 > 0 & theta4 > 0 and nothing else. The stability check
+#               is commented out in the original, and no NA-target test was
+#               ever applied — an FMLE replicate with a non-invertible target
+#               dose still counts as converged (its NA is dropped later by the
+#               na.rm/complete.cases guards in the OC and RMSE code).
+#
+#           The `stability_lim` argument to run_simulation() is IGNORED in this
+#           mode; ORIGINAL_STABILITY_LIM below supplies the fixed per-method
+#           caps instead, so the app's stability-limit input cannot silently
+#           perturb a figure meant to match the paper.
+#
+#   FALSE — the app's own stricter, method-symmetric rule: converged AND
+#           monotone AND no NA target AND every |target| <= stability_lim, with
+#           the limit set from the UI. Useful for exploration, but it reads
+#           lower than the paper for FMLE.
+#
+# Only the acceptance rule changes; data generation, the estimators, and the
+# RNG stream are untouched, so the two modes are directly comparable on the
+# same replicates.
+ORIGINAL_PROB_ESTIMATE <- TRUE
+
+# Per-method |target| caps used when ORIGINAL_PROB_ESTIMATE is TRUE. Inf means
+# "no cap", matching the commented-out block in the original FMLE script.
+ORIGINAL_STABILITY_LIM <- c(MLE = 30, FMLE = Inf)
+
+
+# =============================================================================
 # SECTION 0 — Link Functions & Contingent-Response Model Registry
 # =============================================================================
 # The toxicity probability is ALWAYS modelled with the logistic link
@@ -158,14 +203,36 @@ generate_data <- function(theta_true, x_k, n_k, model = "M1") {
   data.frame(x = x_k, n1 = counts[1,], n2 = counts[2,], n3 = counts[3,])
 }
 
-#' Shared biological + stability filter applied after estimation
+#' Biological + stability filter applied after estimation
+#'
+#' The monotonicity test (theta2 > 0, theta4 > 0) is common to both modes and
+#' both methods; what varies is how target doses are treated. See the
+#' ORIGINAL_PROB_ESTIMATE block at the top of this file for the rationale.
 #'
 #' @param theta_est  Estimated parameter vector
 #' @param targets    Named numeric(3) from get_target_doses()
-#' @param stability_limit  Absolute cap on target dose values
+#' @param stability_limit  Absolute cap on target dose values. Ignored when
+#'   ORIGINAL_PROB_ESTIMATE is TRUE (ORIGINAL_STABILITY_LIM is used instead).
+#' @param method     "MLE" or "FMLE". Required in original mode, where the
+#'   acceptance rule differs between the two.
 #' @return TRUE if estimates are acceptable
-passes_filter <- function(theta_est, targets, stability_limit = Inf) {
-  if (theta_est[2] <= 0 || theta_est[4] <= 0)           return(FALSE)
+passes_filter <- function(theta_est, targets, stability_limit = Inf,
+                          method = NULL) {
+  if (theta_est[2] <= 0 || theta_est[4] <= 0)            return(FALSE)
+
+  if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
+    # FMLE in the original applied no target-dose test at all: NA targets and
+    # arbitrarily large ones both counted as converged.
+    if (is.null(method) || !method %in% names(ORIGINAL_STABILITY_LIM)) {
+      stop("passes_filter(): `method` must be \"MLE\" or \"FMLE\" when ",
+           "ORIGINAL_PROB_ESTIMATE is TRUE.")
+    }
+    cap <- ORIGINAL_STABILITY_LIM[[method]]
+    if (!is.finite(cap))                                 return(TRUE)
+    if (any(is.na(targets)))                             return(FALSE)
+    return(!any(abs(targets) > cap))
+  }
+
   if (any(is.na(targets)))                               return(FALSE)
   if (is.finite(stability_limit) &&
       any(abs(targets) > stability_limit))               return(FALSE)
@@ -474,7 +541,13 @@ run_simulation <- function(
     "get_target_doses", "passes_filter",
     "estimate_mle", "estimate_fmle", "fit_eff_optim",
     "calc_firth_penalty", "neg_penalized_ll",
-    "resolve_model", "CR_MODELS", "F_tox", "f_tox"
+    "resolve_model", "CR_MODELS", "F_tox", "f_tox",
+    # Not referenced in the %dopar% body, so foreach cannot discover them —
+    # but passes_filter() reads them, and its closure is the packed
+    # environment, whose parent is globalenv(). Sourced under Shiny these
+    # constants live in the app's private environment, not globalenv(), so
+    # without packing them the workers would fail to find them.
+    "ORIGINAL_PROB_ESTIMATE", "ORIGINAL_STABILITY_LIM"
   )
   list2env(mget(exports, envir = .pack_for_workers(exports, environment())),
            envir = environment())
@@ -518,7 +591,8 @@ run_simulation <- function(
         targets <- get_target_doses(est$theta_est, Gamma = Gamma, Delta = Delta,
                                     model = model)
 
-        if (!passes_filter(est$theta_est, targets, stability_lim)) {
+        if (!passes_filter(est$theta_est, targets, stability_lim,
+                           method = method)) {
           return(c(exists = 0L, rep(NA_real_, 7)))
         }
 
@@ -864,13 +938,13 @@ compute_rmse_theta <- function(results, theta_true) {
   out[order(out$method, out$n), ]
 }
 
-#' Proportion of replicates yielding a usable estimate, per (method, n)
+#' Proportion of replicates yielding an estimate, per (method, n)
 #'
-#' NOTE this is deliberately NOT the paper's "Pr(FMLE exists)". `exists` here is
-#' set by run_simulation() and means converged AND monotone (theta2>0, theta4>0)
-#' AND all |targets| <= stability_lim — a stricter condition than a
-#' monotonicity-only test. Labelled "Pr(usable estimate)" in the UI so the two
-#' are not conflated.
+#' What `exists` means depends on ORIGINAL_PROB_ESTIMATE (see the CONFIG block
+#' at the top of this file). Under TRUE it is the paper's Pr(estimate exists);
+#' under FALSE it is the app's stricter, method-symmetric "usable" rule, which
+#' reads lower. .existence_labels() below keeps every title honest about which
+#' one is on, so the two are never conflated.
 #'
 #' @param results data.frame from run_simulation()
 #' @return data.frame(method, n, N_Total, N_Usable, Pr_Usable)
@@ -982,21 +1056,51 @@ plot_targets <- function(results, oc, true_targets, xlim_range = c(-5, 12)) {
   )
 }
 
-#' Pr(usable estimate) vs total sample size, by estimation method (cf. Figure 3)
+#' Title and subtitle for the existence plots, matching the active mode
+#'
+#' Single source of truth so plot_existence(), plot_existence_grid() and the UI
+#' can never drift from what passes_filter() is actually doing.
+#'
+#' @return list(title, subtitle)
+.existence_labels <- function() {
+  if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
+    list(
+      title    = "Pr(estimate exists)",
+      subtitle = paste0(
+        "Paper Figure 3 rule: MLE = no separation & monotone & all |targets| <= ",
+        ORIGINAL_STABILITY_LIM[["MLE"]],
+        "; FMLE = monotone only")
+    )
+  } else {
+    list(
+      title    = "Pr(usable estimate)",
+      subtitle = paste("Converged & monotone (theta2 > 0, theta4 > 0) &",
+                       "all |targets| <= stability limit")
+    )
+  }
+}
+
+#' Word for the replicates that survived the `exists` filter
+#'
+#' Figures 4 and 5 are computed on that same subset, so their subtitles must
+#' track the active mode as well.
+.kept_word <- function() if (isTRUE(ORIGINAL_PROB_ESTIMATE)) "converged" else "usable"
+
+#' Pr(estimate exists) vs total sample size, by estimation method (Figure 3)
 #'
 #' @param exist_df data.frame from compute_existence()
 #' @param model    CR efficacy model key, for the title (optional)
 #' @return ggplot object
 plot_existence <- function(exist_df, model = NULL) {
+  lab <- .existence_labels()
   ggplot(exist_df, aes(x = n, y = Pr_Usable, colour = method, group = method)) +
     .n_curve_layers(exist_df$n) +
     geom_text(aes(label = sprintf("%.3f", Pr_Usable)), vjust = -1.1,
               size = 3, show.legend = FALSE) +
     scale_y_continuous(limits = c(0, 1.08), breaks = seq(0, 1, 0.1)) +
     labs(
-      title    = paste0("Pr(usable estimate)", .model_tag(model)),
-      subtitle = paste("Converged & monotone (theta2 > 0, theta4 > 0) &",
-                       "all |targets| <= stability limit"),
+      title    = paste0(lab$title, .model_tag(model)),
+      subtitle = lab$subtitle,
       x = "Total sample size n", y = "Proportion of replicates",
       colour = "Method"
     )
@@ -1026,7 +1130,8 @@ plot_rmse_theta <- function(rmse_df, model = NULL) {
     expand_limits(y = 0) +
     labs(
       title    = paste0("Estimation accuracy of theta", .model_tag(model)),
-      subtitle = "M = empirical MSE matrix of theta-hat over usable replicates",
+      subtitle = paste("M = empirical MSE matrix of theta-hat over",
+                       .kept_word(), "replicates"),
       caption  = .dropped_caption(bad),
       x = "Total sample size n", y = "RMSE", colour = "Method"
     ) +
@@ -1054,7 +1159,7 @@ plot_rmse_targets <- function(oc, model = NULL) {
     labs(
       title    = paste0("Estimation accuracy of the target doses",
                         .model_tag(model)),
-      subtitle = "Plug-in estimates, usable replicates only",
+      subtitle = paste("Plug-in estimates,", .kept_word(), "replicates only"),
       caption  = .dropped_caption(bad),
       x = "Total sample size n", y = "RMSE (log-dose)", colour = "Method"
     ) +
@@ -1500,11 +1605,12 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
     theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
 }
 
-#' Pr(usable estimate) as grouped bars, faceted by model (paper Figure 3)
+#' Pr(estimate exists) as grouped bars, faceted by model (paper Figure 3)
 #'
 #' @param exist_all data.frame from compute_existence() per model, row-bound
 #'                  with a `model` column added
 plot_existence_grid <- function(exist_all) {
+  lab <- .existence_labels()
   df <- exist_all |>
     filter(is.finite(Pr_Usable)) |>
     mutate(model_lab = vapply(model, .model_facet, character(1)),
@@ -1515,9 +1621,8 @@ plot_existence_grid <- function(exist_all) {
               position = position_dodge(width = 0.8), vjust = -0.4, size = 2.5) +
     facet_wrap(~ model_lab, nrow = 1) +
     scale_y_continuous(limits = c(0, 1.1), breaks = seq(0, 1, 0.1)) +
-    labs(title = "Pr(usable estimate) by contingent response model",
-         subtitle = paste("Converged & monotone (theta2 > 0, theta4 > 0) &",
-                          "all |targets| <= stability limit"),
+    labs(title = paste0(lab$title, " by contingent response model"),
+         subtitle = lab$subtitle,
          x = "Sample size", y = "Proportion of replicates", fill = "Method") +
     theme_bw() +
     theme(axis.text.x = element_text(size = 7))
@@ -1554,7 +1659,8 @@ plot_rmse_theta_grid <- function(rmse_all) {
     scale_x_continuous(breaks = sort(unique(long$n))) +
     expand_limits(y = 0) +
     labs(title = "Estimation accuracy of theta by contingent response model",
-         subtitle = "M = empirical MSE matrix of theta-hat over usable replicates",
+         subtitle = paste("M = empirical MSE matrix of theta-hat over",
+                          .kept_word(), "replicates"),
          caption = .dropped_caption(bad),
          x = "Total sample size n", y = "RMSE", colour = "Method") +
     theme_bw() +
@@ -1576,7 +1682,7 @@ plot_rmse_targets_grid <- function(oc_all) {
     scale_x_continuous(breaks = sort(unique(df$n))) +
     expand_limits(y = 0) +
     labs(title = "Estimation accuracy of the target doses by contingent response model",
-         subtitle = "Plug-in estimates, usable replicates only",
+         subtitle = paste("Plug-in estimates,", .kept_word(), "replicates only"),
          caption = .dropped_caption(bad),
          x = "Total sample size n", y = "RMSE (log-dose)", colour = "Method") +
     theme_bw() +

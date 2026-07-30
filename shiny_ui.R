@@ -204,8 +204,16 @@ ui <- fluidPage(
 
           numericInput("stability_lim", "Stability limit (|target| cap)",
                        value = 30, min = 1),
-          helpText("Discard replicates with any |target| above this. ",
-                   "Set to a very large number (e.g. 1e6) to disable."),
+          if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
+            helpText(strong("Ignored:"), " ORIGINAL_PROB_ESTIMATE is TRUE in ",
+                     "dose_sim_v2.R, which fixes the cap at ",
+                     sprintf("%g for MLE and none for FMLE",
+                             ORIGINAL_STABILITY_LIM[["MLE"]]),
+                     " to reproduce the paper's Figure 3.")
+          } else {
+            helpText("Discard replicates with any |target| above this. ",
+                     "Set to a very large number (e.g. 1e6) to disable.")
+          },
           
           fluidRow(
             column(6, numericInput("seed", "Random seed",
@@ -349,7 +357,8 @@ ui <- fluidPage(
           br(),
           helpText(strong("Paper Section 3.2, Figure 4."), " RMSE1 = sqrt(tr M) ",
                    "and RMSE2 = (det M)^(1/8), where M is the empirical MSE ",
-                   "matrix of theta-hat over usable replicates. Shows the ",
+                   "matrix of theta-hat over ", .kept_word(), " replicates. ",
+                   "Shows the ",
                    "selected contingent response model, or all four gridded by ",
                    "model under 'Model Comparison'."),
           downloadButton("dl_rmse_theta_plot", "Download as PNG",
@@ -374,12 +383,25 @@ ui <- fluidPage(
         tabPanel(
           "Pr(estimate exists)",
           br(),
-          helpText(strong("Paper Section 3.2, Figure 3,"), " with a caveat: ",
-                   "this is the proportion of replicates that converged AND ",
-                   "were monotone (theta2 > 0, theta4 > 0) AND had every ",
-                   "|target| within the stability limit. That is stricter ",
-                   "than a monotonicity-only test, so it reads slightly lower ",
-                   "than the paper's Pr(estimate exists)."),
+          if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
+            helpText(strong("Paper Section 3.2, Figure 3."), " The acceptance ",
+                     "rule is the original one and is asymmetric by method: ",
+                     "MLE needs no separation, monotone slopes, and every ",
+                     sprintf("|target| <= %g", ORIGINAL_STABILITY_LIM[["MLE"]]),
+                     "; FMLE needs only monotone slopes. That asymmetry is ",
+                     "why Pr(MLE) sits far below Pr(FMLE). Set ",
+                     "ORIGINAL_PROB_ESTIMATE <- FALSE in dose_sim_v2.R for the ",
+                     "app's stricter, method-symmetric rule.")
+          } else {
+            helpText(strong("Paper Section 3.2, Figure 3,"), " with a caveat: ",
+                     "this is the proportion of replicates that converged AND ",
+                     "were monotone (theta2 > 0, theta4 > 0) AND had every ",
+                     "|target| within the stability limit. That is stricter ",
+                     "than a monotonicity-only test, so it reads slightly ",
+                     "lower than the paper's Pr(estimate exists). Set ",
+                     "ORIGINAL_PROB_ESTIMATE <- TRUE in dose_sim_v2.R to ",
+                     "reproduce the paper.")
+          },
           downloadButton("dl_existence_plot", "Download as PNG",
                          class = "btn-sm"),
           br(), br(),
