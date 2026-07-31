@@ -1408,6 +1408,19 @@ server <- function(input, output, session) {
     }
     est_methods <- intersect(c("MLE", "FMLE"), steps)   # ordered
 
+    # Every caveat this run raises, kept as text so the report can repeat it.
+    # On screen these are transient toasts that expire long before a big run
+    # finishes; a report that omitted them would present the numbers as
+    # unqualified when the user had in fact been warned about them.
+    #
+    # Only WARNINGS go through here. The type = "error" validators all return()
+    # before any simulation starts, so there is no run for them to annotate.
+    run_notes <- character(0)
+    note <- function(msg, duration = 10) {
+      run_notes <<- c(run_notes, msg)
+      showNotification(msg, type = "warning", duration = duration)
+    }
+
     # Small validators reused by the checks below. isTRUE() guards every one
     # against NA (an emptied numeric input) so a blank field halts cleanly
     # instead of propagating NA into downstream comparisons.
@@ -1466,12 +1479,11 @@ server <- function(input, output, session) {
     names(targets_by_model) <- run_models
     unsolved <- run_models[vapply(targets_by_model, anyNA, logical(1))]
     if (cmp && length(unsolved) > 0 && length(unsolved) < length(run_models)) {
-      showNotification(
+      note(
         sprintf(paste0("Could not solve for MinED/OBD/MTD for %s at the current ",
                        "theta/Gamma/Delta; %s excluded from the comparison."),
                 paste(unsolved, collapse = ", "),
-                if (length(unsolved) == 1) "it is" else "they are"),
-        type = "warning", duration = 10)
+                if (length(unsolved) == 1) "it is" else "they are"))
       run_models       <- setdiff(run_models, unsolved)
       targets_by_model <- targets_by_model[run_models]
     }
@@ -1497,15 +1509,14 @@ server <- function(input, output, session) {
     }, logical(1))]
     if (length(ill_ord) > 0) {
       tt <- targets_by_model[[ill_ord[1]]]
-      showNotification(
+      note(
         sprintf(paste0("MinED <= OBD <= MTD does not hold%s at the current ",
                        "theta/Gamma/Delta (e.g. %s: MinED=%.3f, OBD=%.3f, ",
                        "MTD=%.3f) — the therapeutic window is not well-ordered. ",
                        "Running anyway; interpret the target-dose summaries ",
                        "with care."),
                if (cmp) sprintf(" for %s", paste(ill_ord, collapse = ", ")) else "",
-               ill_ord[1], tt["MinED"], tt["OBD"], tt["MTD"]),
-        type = "warning", duration = 10)
+               ill_ord[1], tt["MinED"], tt["OBD"], tt["MTD"]))
     }
 
     # --- Validation: the design(s) on the 'CR Model doses' tab ---
@@ -1543,10 +1554,10 @@ server <- function(input, output, session) {
           type = "error", duration = 10); return()
       }
       if (length(bad_d) > 0) {
-        showNotification(
+        note(
           sprintf("Excluded from the comparison — %s. Fix on the CR Model doses tab.",
                   paste(sprintf("%s (%s)", bad_d, probs[bad_d]), collapse = "; ")),
-          type = "warning", duration = 12)
+          duration = 12)
         run_models       <- setdiff(run_models, bad_d)
         targets_by_model <- targets_by_model[run_models]
       }
@@ -1608,11 +1619,9 @@ server <- function(input, output, session) {
       Filter(Negate(is.null), list(over_msg(inp$x_k, "")))
     }
     if (length(overs) > 0) {
-      showNotification(
-        paste0(paste(unlist(overs), collapse = ". "),
-               ". This is not a restricted design (D-LORD). Running anyway; ",
-               "interpret the target-dose summaries with care."),
-        type = "warning", duration = 10)
+      note(paste0(paste(unlist(overs), collapse = ". "),
+                  ". This is not a restricted design (D-LORD). Running anyway; ",
+                  "interpret the target-dose summaries with care."))
     }
 
     n_cores_val <- if (input$n_cores == 0) NULL else input$n_cores
@@ -1631,8 +1640,7 @@ server <- function(input, output, session) {
         uniform_design(inp$theta_true, x_L = input$x_L, Gamma = input$Gamma,
                        k = input$uniform_k),
         error = function(e) {
-          showNotification(paste("Uniform design skipped:", conditionMessage(e)),
-                           type = "warning", duration = 10)
+          note(paste("Uniform design skipped:", conditionMessage(e)))
           NULL
         })
       want_uniform <- !is.null(uni_d)
@@ -1853,6 +1861,31 @@ server <- function(input, output, session) {
 
     results_rv$log <- paste(log_buffer, collapse = "")
     showNotification("Simulation complete.", type = "message")
+
+    # ---- Optional PDF report (Simulation tab checkbox) --------------------
+    # LAST, and only after the results are in results_rv: a report that fails
+    # must not cost a simulation that succeeded. report_generate() swallows
+    # everything and reports through notifications — see its own comment on why
+    # nothing here may throw.
+    if (isTRUE(input$make_report) && !is.null(results_rv$combined)) {
+      # Designs arrive as solve_dlord()-shaped lists (x, rho, mtd) in comparison
+      # mode and as two parsed vectors in single-model mode; the templates want
+      # one shape, so normalize here rather than branching in the Rmd.
+      as_design_df <- function(d) data.frame(dose = d$x, rho = d$rho)
+      report_generate(
+        run = list(
+          n_sizes = inp$n_sizes, workers = n_workers,
+          methods = est_methods, want_uniform = want_uniform,
+          uniform = uni_d,
+          designs = if (cmp) lapply(cmp_designs[run_models], as_design_df)
+                    else data.frame(dose = inp$x_k, rho = inp$rho_k),
+          targets = targets_by_model,
+          models  = run_models,
+          dropped = if (cmp) setdiff(MODEL_KEYS, run_models) else character(0),
+          notes   = run_notes
+        )
+      )
+    }
   })
   
   # ---- Display-method selector (only meaningful when BOTH were run) ----
@@ -2068,16 +2101,14 @@ server <- function(input, output, session) {
   })
 
   output$existence_table <- renderDT({
-    df <- existence_df() |>
-      mutate(Pr_Usable = round(Pr_Usable, 4))
-    # Column headers follow the active rule (see ORIGINAL_PROB_ESTIMATE in
-    # dose_sim_v2.R); the underlying names stay put so the CSV download and
-    # every plot keep reading the same fields.
-    hdr <- names(df)
-    if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
-      hdr[hdr == "N_Usable"]  <- "N_Exists"
-      hdr[hdr == "Pr_Usable"] <- "Pr_Exists"
-    }
+    # Both rules side by side; the gap between them IS the target-dose
+    # screening, which used to be invisible because one column stood for both.
+    # Which pair gets the N_Exists heading follows EXISTENCE_LOOSE, so the
+    # table can never head a column N_Exists that the plot above is not
+    # drawing — see existence_table_labels() in dose_sim_v2.R.
+    df  <- existence_df() |>
+      mutate(across(c(Pr_Exists, Pr_Usable), \(x) round(x, 4)))
+    hdr <- names(relabel_existence(df))
     datatable(df, colnames = hdr, options = list(pageLength = 10, dom = "t"),
               rownames = FALSE)
   })
@@ -2251,5 +2282,323 @@ server <- function(input, output, session) {
       }
     }
   )
+
+  # ===========================================================================
+  # Per-run PDF report ("Generate report for this run", Simulation tab)
+  # ===========================================================================
+  # Rmd -> HTML (CSS Paged Media) -> PDF, printed by headless Chrome or Edge.
+  # NOT through LaTeX: a TeX distribution is a ~200 MB install that most
+  # machines running this app will not have, whereas a Chromium-family browser
+  # is already there on every desktop platform. pandoc is still required (it is
+  # what turns the Rmd into HTML) and is NOT on PATH on a typical R install, so
+  # report_pandoc_ok() goes looking for the copy RStudio and Quarto ship.
+  #
+  # The templates live in Reports/_templates and read a single `report_data`
+  # list — no engine globals, no reactives. See the header of
+  # report_single.Rmd for why that contract is worth keeping.
+
+  REPORT_DIR <- "Reports"
+  report_dir <- function() {
+    if (!dir.exists(REPORT_DIR)) dir.create(REPORT_DIR, showWarnings = FALSE)
+    REPORT_DIR
+  }
+  report_tpl_dir <- function() file.path(REPORT_DIR, "_templates")
+
+  # Names the report after the scenario it came from, with the mode token
+  # rewritten to the mode that was actually RUN.
+  #
+  # Why rewrite rather than take the name verbatim: nothing stops a user
+  # loading "Scenario A - realistic - M1" and then switching to Model
+  # Comparison before pressing Run. Verbatim naming produced
+  # "Scenario A - realistic - M1_<ts>.pdf" for a document whose every figure
+  # sweeps M1-M4 — a filename contradicting its own contents. Substituting the
+  # run's mode keeps the shipped "<name> - <mode>" convention and makes the
+  # filename true. The same string is used as the report's subtitle, so the two
+  # cannot disagree.
+  report_scenario_name <- function() {
+    nm <- input$scenario_sel %||% SCEN_NONE
+    if (!nzchar(nm) || identical(nm, SCEN_NONE)) nm <- "Unsaved"
+    mode <- if (isTRUE(is_cmp(results_rv$model))) "M1-M4" else results_rv$model
+    base <- sub(sprintf(" - (%s|M1-M4)$", paste(MODEL_KEYS, collapse = "|")),
+                "", nm)
+    paste0(base, " - ", mode)
+  }
+
+  # Places pandoc hides when it is not on PATH. rmarkdown only looks at PATH and
+  # RSTUDIO_PANDOC, and RSTUDIO_PANDOC is set by the RStudio IDE — so an app
+  # launched with `Rscript` or `shiny::runApp()` from a plain R session finds
+  # nothing, even on a machine with RStudio installed. Each entry is tried in
+  # turn and the first that yields a working pandoc wins.
+  report_pandoc_dirs <- function() {
+    pf  <- Sys.getenv("ProgramFiles")
+    c(Sys.getenv("RSTUDIO_PANDOC"),
+      file.path(pf, "RStudio/resources/app/bin/quarto/bin/tools"),
+      file.path(pf, "RStudio/bin/quarto/bin/tools"),
+      file.path(pf, "RStudio/bin/pandoc"),
+      file.path(pf, "Quarto/bin/tools"),
+      file.path(Sys.getenv("LOCALAPPDATA"), "Pandoc"),
+      file.path(pf, "Pandoc"),
+      "/Applications/RStudio.app/Contents/Resources/app/quarto/bin/tools",
+      "/Applications/RStudio.app/Contents/Resources/app/bin/pandoc",
+      "/usr/lib/rstudio/resources/app/bin/quarto/bin/tools",
+      "/usr/lib/rstudio-server/resources/app/bin/quarto/bin/tools",
+      "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin")
+  }
+  report_pandoc_ok <- function() {
+    if (rmarkdown::pandoc_available()) return(TRUE)
+    for (d in report_pandoc_dirs()) {
+      if (!nzchar(d) || !dir.exists(d)) next
+      try(rmarkdown::find_pandoc(cache = FALSE, dir = d), silent = TRUE)
+      if (rmarkdown::pandoc_available()) return(TRUE)
+    }
+    FALSE
+  }
+
+  # NULL rather than an error when no browser exists, so the caller can fall
+  # back to leaving the HTML behind instead of losing the report entirely.
+  report_browser <- function() {
+    # PAGEDOWN_CHROME first and as the LAST word: it is the documented way to
+    # point at a specific browser, and pagedown::find_chrome() does not read it
+    # on Windows — it goes straight to the registry, so an override was being
+    # silently ignored. If it is set but does not exist, return NULL rather
+    # than quietly substituting some other browser: the user named one.
+    env <- Sys.getenv("PAGEDOWN_CHROME")
+    if (nzchar(env)) return(if (file.exists(env)) env else NULL)
+    b <- tryCatch(pagedown::find_chrome(), error = function(e) NULL)
+    if (!is.null(b) && nzchar(b)) return(b)
+    cand <- c(file.path(Sys.getenv("ProgramFiles(x86)"),
+                        "Microsoft/Edge/Application/msedge.exe"),
+              file.path(Sys.getenv("ProgramFiles"),
+                        "Microsoft/Edge/Application/msedge.exe"),
+              "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+              "/usr/bin/chromium", "/usr/bin/chromium-browser",
+              "/usr/bin/microsoft-edge")
+    hit <- cand[file.exists(cand)]
+    if (length(hit) > 0) hit[1] else NULL
+  }
+
+  # ---- Figures and tables for the report -----------------------------------
+  # Deliberately does NOT go through filter_methods(): that helper serves the
+  # "Show outputs for" radio, which is a property of the current VIEW. The
+  # report documents the RUN, so it always carries every method that was run.
+  # Everything else — the grid-vs-plain choice, .by_model() — is the same logic
+  # the renderPlot outputs above use, so the figures are the ones on screen.
+  #
+  # Each plot is built defensively: pi_theoretical_reactive() and
+  # sensitivity_reactive() end in validate(), which throws outside a render
+  # context, and a design the GET solver cannot handle raises dlord_illposed.
+  # A missing figure drops its section from the report; it does not sink it.
+  report_figures <- function() {
+    safe <- function(expr) tryCatch(force(expr), error = function(e) NULL)
+    grid <- isTRUE(is_cmp(results_rv$model))
+
+    exist_df <- .by_model(results_rv$combined, compute_existence)
+    rmse_df  <- .by_model(results_rv$combined,
+                          function(d) compute_rmse_theta(d, results_rv$theta_true))
+    oc_df    <- results_rv$oc
+    dc       <- results_rv$design_cmp
+
+    list(
+      plots = list(
+        pi           = safe(pi_theoretical_reactive()),
+        get          = safe(sensitivity_reactive()),
+        existence    = safe(if (grid) plot_existence_grid(exist_df)
+                            else plot_existence(exist_df, results_rv$model)),
+        rmse_theta   = safe(if (grid) plot_rmse_theta_grid(rmse_df)
+                            else plot_rmse_theta(rmse_df, results_rv$model)),
+        rmse_targets = safe(if (grid) plot_rmse_targets_grid(oc_df)
+                            else plot_rmse_targets(oc_df, results_rv$model)),
+        existence_designs    = safe(if (!is.null(dc))
+                                      plot_existence_designs(dc$exist_all)),
+        rmse_theta_designs   = safe(if (!is.null(dc))
+                                      plot_rmse_theta_designs(dc$rmse_all)),
+        rmse_targets_designs = safe(if (!is.null(dc))
+                                      plot_rmse_targets_designs(dc$oc_all))
+      ),
+      tables = list(
+        # Same relabelling the on-screen table applies, so the report and the
+        # tab name the two rules identically.
+        existence  = relabel_existence(exist_df),
+        rmse       = rmse_df,
+        oc         = oc_df,
+        design_cmp = dc
+      )
+    )
+  }
+
+  report_payload <- function(run, when) {
+    ft   <- report_figures()
+    cmpr <- isTRUE(is_cmp(results_rv$model))
+    list(
+      meta = list(
+        scenario  = report_scenario_name(),
+        when      = when,
+        model     = results_rv$model,
+        cmp       = cmpr,
+        model_lab = if (cmpr) NA_character_
+                    else .model_facet(results_rv$model),
+        models    = run$models,
+        dropped   = run$dropped,
+        tpl_dir   = normalizePath(report_tpl_dir(), winslash = "/",
+                                  mustWork = FALSE),
+        r_version = R.version.string,
+        original_prob   = ORIGINAL_PROB_ESTIMATE,
+        existence_loose = EXISTENCE_LOOSE
+      ),
+      inputs = list(
+        theta = results_rv$theta_true, Gamma = input$Gamma, Delta = input$Delta,
+        x_L = input$x_L, x_U = input$x_U, n_sizes = run$n_sizes,
+        N_sim = input$N_sim, seed = input$seed, methods = run$methods,
+        workers = run$workers, stability_lim = input$stability_lim,
+        run_uniform = run$want_uniform, uniform_k = input$uniform_k
+      ),
+      designs = run$designs,
+      uniform = run$uniform,
+      targets = run$targets,
+      tables  = ft$tables,
+      plots   = ft$plots,
+      notes   = run$notes
+    )
+  }
+
+  # ---- Orchestration -------------------------------------------------------
+  # NOTHING in here may throw. This runs inside observeEvent(input$run), and an
+  # unhandled observer error ENDS THE SHINY SESSION — the browser freezes on
+  # stale output with no visible cause. The results are already in results_rv
+  # by the time this is called, so every failure below costs the report and
+  # nothing else.
+  report_generate <- function(run) {
+    tryCatch({
+      missing <- c("rmarkdown", "pagedown", "knitr")[
+        !vapply(c("rmarkdown", "pagedown", "knitr"),
+                function(p) requireNamespace(p, quietly = TRUE), logical(1))]
+      if (length(missing) > 0) {
+        showNotification(
+          sprintf("Report skipped — missing package(s): %s. Install with install.packages(c(%s)).",
+                  paste(missing, collapse = ", "),
+                  paste(sprintf('"%s"', missing), collapse = ", ")),
+          type = "error", duration = 15)
+        return(invisible(NULL))
+      }
+      if (!report_pandoc_ok()) {
+        showNotification(
+          paste0("Report skipped — pandoc not found. It ships with RStudio and ",
+                 "with Quarto; install either, or set RSTUDIO_PANDOC to the ",
+                 "folder holding pandoc, then re-run."),
+          type = "error", duration = 15)
+        return(invisible(NULL))
+      }
+
+      cmpr <- isTRUE(is_cmp(results_rv$model))
+      tpl  <- file.path(report_tpl_dir(),
+                        if (cmpr) "report_compare.Rmd" else "report_single.Rmd")
+      if (!file.exists(tpl)) {
+        showNotification(sprintf("Report skipped — template not found: %s", tpl),
+                         type = "error", duration = 15)
+        return(invisible(NULL))
+      }
+
+      when <- Sys.time()
+      stem <- sprintf("%s_%s", scen_sanitize(report_scenario_name()),
+                      format(when, "%Y%m%d-%H%M%S"))
+      # Resolved to an absolute path HERE, not inline in the render() call.
+      # R forces arguments lazily, and rmarkdown::render() changes the working
+      # directory to the template's folder before it forces output_options — so
+      # a relative "Reports/_templates/report.css" was being resolved against
+      # Reports/_templates and pandoc was handed the doubled path
+      # Reports/_templates/Reports/_templates/report.css.
+      css_paths <- vapply(c("pagedown-page.css", "report.css"),
+                          function(f) normalizePath(file.path(report_tpl_dir(), f),
+                                                    winslash = "/", mustWork = TRUE),
+                          character(1), USE.NAMES = FALSE)
+      out  <- normalizePath(file.path(report_dir(), paste0(stem, ".pdf")),
+                            winslash = "/", mustWork = FALSE)
+
+      # Assigned inside withProgress, read after it. NOT a return() from in
+      # there: withProgress() forces its expression inside its own function, so
+      # a return() would unwind that rather than this one.
+      fallback_html <- NULL
+
+      withProgress(message = "Generating report", value = 0, {
+        incProgress(0.1, detail = "collecting figures")
+        # parent = globalenv(), not the server environment: the templates read
+        # `report_data` and nothing else, and an env that could reach the app's
+        # internals would let that contract rot silently.
+        env <- new.env(parent = globalenv())
+        env$report_data <- report_payload(run, when)
+
+        incProgress(0.3, detail = "rendering")
+        # The stylesheet is passed HERE rather than named in the templates'
+        # YAML. `css:` resolves relative to the working directory, which is the
+        # project root, while the file sits in Reports/_templates; and a <style>
+        # block emitted from a chunk arrives in the body, after paged.js has
+        # already sized the page. See the header of report.css.
+        # The three names are pagedown's own defaults, which listing `css` at
+        # all would otherwise replace.
+        #
+        # rmarkdown scans the RAW .Rmd with pandoc before knitting, to find
+        # resources worth copying to intermediates_dir. That scan meets the R
+        # chunk source, reads a `rd$inputs$N_sim`-style pair of dollar signs as
+        # inline math and logs "[WARNING] Could not convert TeX math". It is
+        # noise from a pre-pass, not a problem with the document: the knitted
+        # markdown contains no such text and the equations render correctly.
+        html <- rmarkdown::render(
+          input             = normalizePath(tpl, winslash = "/"),
+          output_file       = "report.html",
+          output_dir        = tempdir(),
+          intermediates_dir = tempdir(),
+          knit_root_dir     = normalizePath(getwd(), winslash = "/"),
+          # "default-page" is deliberately ABSENT: pagedown-page.css is a
+          # vendored copy of it with the recto page breaks removed, and loading
+          # both would put the original's rules back in play.
+          output_options    = list(css = c("default-fonts", css_paths[1],
+                                           "default", css_paths[2])),
+          envir             = env,
+          quiet             = TRUE
+        )
+
+        incProgress(0.4, detail = "printing to PDF")
+        br <- report_browser()
+        if (is.null(br)) {
+          # No Chromium-family browser: keep what we have rather than discard
+          # the whole render. The HTML is self-contained and opens anywhere.
+          fallback_html <- file.path(report_dir(), paste0(stem, ".html"))
+          file.copy(html, fallback_html, overwrite = TRUE)
+        } else {
+          pagedown::chrome_print(input = html, output = out, browser = br,
+                                 timeout = 120, verbose = 0)
+        }
+        incProgress(0.2, detail = "done")
+      })
+
+      if (is.null(fallback_html)) {
+        showNotification(sprintf("Report saved: %s", out),
+                         type = "message", duration = 12)
+      } else {
+        showNotification(
+          sprintf(paste0("No Chrome or Edge found, so the PDF could not be ",
+                         "printed. Saved the HTML instead: %s"), fallback_html),
+          type = "warning", duration = 15)
+      }
+    },
+    error = function(e) {
+      # Best effort to salvage the HTML — if the render itself is what failed
+      # there is nothing to keep, and file.exists() says so.
+      tmp <- file.path(tempdir(), "report.html")
+      kept <- ""
+      if (file.exists(tmp)) {
+        alt <- file.path(report_dir(),
+                         sprintf("%s_%s.html",
+                                 scen_sanitize(report_scenario_name()),
+                                 format(Sys.time(), "%Y%m%d-%H%M%S")))
+        if (isTRUE(file.copy(tmp, alt, overwrite = TRUE)))
+          kept <- sprintf(" The HTML was saved instead: %s", alt)
+      }
+      showNotification(
+        sprintf("Report failed: %s%s", conditionMessage(e), kept),
+        type = "error", duration = 20)
+    })
+    invisible(NULL)
+  }
 
 }

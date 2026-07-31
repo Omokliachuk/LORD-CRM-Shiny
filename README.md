@@ -32,9 +32,11 @@ launch and installs whatever is missing (`shiny`, `DT`, `rhandsontable`,
 machine the first launch downloads a lot and takes several minutes; afterwards
 it costs nothing, as the file returns early when every package is present.
 
-`cowplot` is installed too, but is optional — it only improves the multi-panel
-PNG downloads on the diagnostic tabs, which are hidden by default, and a failed
-install is reported rather than fatal.
+Four more are installed but are **optional**, in that a failed install costs
+that one feature and is reported rather than fatal: `cowplot` (improves the
+multi-panel PNG downloads on the diagnostic tabs, which are hidden by default)
+and `rmarkdown`, `knitr`, `pagedown` (the per-run PDF report — see
+[Reports](#reports)).
 
 To install by hand instead, or to check what will be pulled in, the list is at
 the top of `shiny_deps.R`.
@@ -62,6 +64,8 @@ root rather than from a copy of `app.R`.
 | `shiny_ui.R` | the `ui` object |
 | `shiny_server.R` | the `server` function |
 | `Scenarios/` | saved scenarios (CSV), read and written by the app |
+| `Reports/_templates/` | R Markdown templates and CSS for the per-run PDF report |
+| `Reports/` | where generated reports land |
 | `D-LORDs.Rproj` | RStudio project file |
 
 Load order matters and is not alphabetical, which is why `app.R` uses explicit
@@ -119,6 +123,51 @@ exploration cases (shallow toxicity, and the canonical Rabie–Flournoy
 parameterisation). Files ending `- M1` load a single model; those ending
 `- M1-M4` open in Model Comparison mode.
 
+### Reports
+
+Tick **Generate report for this run** on the Simulation tab (off by default) and
+a completed run writes a PDF to `Reports/`, named after the selected scenario
+and the time the run finished, e.g.
+`Scenario A - realistic - M1_20260730-174233.pdf`. With no scenario selected the
+name falls back to `Unsaved - M1` or `Unsaved - M1-M4`.
+
+The report states the theory first — the contingent response model, the target
+doses, the D-LORD and the General Equivalence Theorem, MLE versus Firth, and the
+summary measures — then the run's own inputs, designs, figures and tables. Only
+the figures the run actually produced are included, so Figures 6–8 appear only
+when the Uniform arm was run. Both estimation methods are always shown,
+regardless of the *Show outputs for* filter: the report documents the run, not
+the current view. Any warnings the run raised are repeated in a closing
+**Notes** section, where they outlive the on-screen notifications.
+
+Two demonstration reports are committed, one per mode:
+`Scenario A - realistic - M1.pdf` and `Scenario A - realistic - M1-M4.pdf`.
+Everything else written to `Reports/` is deliberately untracked — reports are
+dated, large and reproducible from the scenario that made them.
+
+**Requires Chrome, Chromium or Edge, and pandoc.** The PDF is printed from a
+headless browser through CSS Paged Media (`pagedown`), not through LaTeX, so no
+TeX distribution is needed; Windows always has Edge. pandoc is not on `PATH` on
+a typical R install, so the app also looks inside the copies that ship with
+RStudio and Quarto. If either is missing the run is unaffected and the failure
+is reported in a notification; where the browser is the only thing missing, the
+rendered HTML is written to `Reports/` instead.
+
+The operating-characteristics table is laid out as a clinical study report:
+rows nest METHOD → SAMPLE SIZE → STATISTIC (with MODEL above them in a sweep)
+and the seven estimands are the columns. That orientation fixes the table's
+width — MED, OBD, MTD and the four `theta` components are always the same seven
+— so adding sample sizes or models grows it downwards rather than off the page.
+
+Templates live in `Reports/_templates/`: `report_single.Rmd` for a single-model
+run, `report_compare.Rmd` for an M1–M4 sweep, `_methods.Rmd` and `_designs.Rmd`
+shared by both, `report_helpers.R` for the table builders, `report.css`, and
+`pagedown-page.css` — a vendored copy of pagedown's own page stylesheet with
+its recto page breaks removed, which is the only reliable way to stop paged.js
+inserting a blank leaf before every section. The templates read one
+`report_data` list and nothing else, which is what lets them be rendered
+headlessly from a saved payload without starting Shiny.
+
 ## Configuration
 
 Two switches change behaviour and are set in source, not in the UI:
@@ -126,10 +175,81 @@ Two switches change behaviour and are set in source, not in the UI:
 | Flag | Where | Default | Effect |
 |---|---|---|---|
 | `ORIGINAL_PROB_ESTIMATE` | `dose_sim_v2.R` | `TRUE` | `TRUE` applies the paper's own acceptance rule for a "converged" replicate, which is asymmetric across methods and is what makes Pr(MLE) as low as 2% while Pr(FMLE) stays near 1. `FALSE` applies a stricter, method-symmetric rule driven by the UI's stability limit; useful for exploration, but it reads lower than the published Figure 3. |
+| `EXISTENCE_LOOSE` | `dose_sim_v2.R` | `FALSE` | Which of the two per-replicate flags Figure 3 plots — see *Existence and ascertainment* below. `FALSE` is the published rule: the figure and the estimation subset are the same set of replicates. `TRUE` plots the looser "an estimate came back at all" count instead, which reads up to 1.8 points higher for MLE and leaves every other figure unchanged. |
 | `EXTRA_OUTPUTS` | `app.R` | `FALSE` | `TRUE` adds four diagnostic tabs (parameter and target-dose histograms, empirical π curves, run log) that have no counterpart in Sections 1–3. |
 
-Both flags move Figures 3, 4 and 5 together, because every downstream summary
-is computed on the accepted replicates only — as in the paper.
+`ORIGINAL_PROB_ESTIMATE` moves Figures 3, 4 and 5 together, because every
+downstream summary is computed on the accepted replicates only — as in the
+paper. `EXISTENCE_LOOSE` moves Figure 3 alone.
+
+### Existence and ascertainment
+
+The paper applies **one** acceptance rule. The author's scripts write a single
+`exists` flag, plot `mean(exists)` as Figure 3, and then `filter(exists == 1)`
+before every summary statistic; Section 3.2 ties the two together in as many
+words. The rule is asymmetric across methods, and that asymmetry is why Pr(MLE)
+is so much lower than Pr(FMLE):
+
+| | MLE | FMLE |
+|---|---|---|
+| no separation | ✔ | n/a — the penalty always returns a finite maximiser |
+| `theta2 > 0`, `theta4 > 0` | ✔ | ✔ |
+| no missing target, all \|target\| ≤ 30 | ✔ | ✘ — commented out in the original |
+
+This app reproduces that, and adds one count the paper leaves implicit:
+
+* **N_Exists** — the accepted replicates, per (method, sample size). What
+  Figure 3 plots and what Figures 4–5 are computed over.
+* **N_Ascertained** — of those, how many reached a given *estimand's*
+  arithmetic, dropping any whose plug-in value is missing. The denominator
+  behind that column's Mean, SD, Rel_Bias and RMSE.
+
+The second is in the original too — it counts `sum(!is.na(estimate))` inside
+`filter(exists == 1)` — it was simply never displayed. It falls below N_Exists
+only on the MED and OBD rows, which come from root-finding, and only for FMLE:
+the MLE rule has already rejected any replicate with a missing target, so an
+MLE row where the two disagree would indicate a defect.
+
+`EXISTENCE_LOOSE = TRUE` moves Figure 3 alone to the looser "an estimate came
+back at all" count, dropping the target screen from the MLE rule. That is a
+defensible reading of the paper's *prose*, which attributes non-convergence to
+separability alone, but a departure from the code behind the figure. It is
+close: measured at the paper's `theta` on the paper's own 5,000 replicates per
+cell, scoring both rules on identical replicates, the MLE difference
+(loose − published) in Pr is
+
+| | n = 30 | n = 45 | n = 60 | n = 90 |
+|---|---|---|---|---|
+| M1 | +0.001 | +0.008 | +0.004 | +0.001 |
+| M2 | +0.012 | +0.010 | +0.007 | +0.001 |
+| M3 | **+0.018** | +0.010 | +0.005 | +0.001 |
+| M4 | 0.000 | 0.000 | 0.000 | 0.000 |
+
+FMLE is 0.000 throughout, for all four models — its rule already *was* the loose
+one. The largest single-cell disagreement is 1.8 percentage points, and every
+checkpoint the paper states in prose (max Pr(MLE) 63% at M1/n=90; M4 MLE 2% →
+15%; Pr(FMLE) 85–100%) is reproduced under either setting. Most of the low
+published Pr(MLE) comes from the separation test, which is part of both rules.
+No estimate, bias, SD or RMSE moves either way — the flag touches Figure 3 and
+nothing else.
+
+A third rule appears in the author's earliest script (`Prev/`): separation only,
+without the `theta2 > 0, theta4 > 0` sign test. That one is ruled out by the
+paper itself — it puts Pr(FMLE) at exactly 1.000 in all sixteen cells, against
+the paper's stated range of 85–100%: the penalty always returns a finite
+maximiser, so without the sign test nothing is ever rejected.
+
+Two things matter more than the choice of rule. The **design** matters five
+times more: running M1 on the hard-coded `x = (-1.20, 2.02, 4.38)`,
+`rho = (0.28, 0.36, 0.36)` of the author's V1.1 scripts instead of the solved
+D-LORD drops Pr(MLE) at n = 90 from 0.630 to 0.529 — so the published Figure 3
+was produced with the solved design, as this engine does. The **optimiser** does
+not matter at all: Nelder-Mead from the true parameter vector, Nelder-Mead from
+a naive start, particle swarm, and particle swarm with a Nelder-Mead polish
+agree on Pr(FMLE) to within 0.011 across all sixteen cells, even though the
+global search finds a strictly better penalised optimum in 6.4% of replicates.
+The paper allows either method (Section 2.4.2) and the choice is immaterial:
+FMLE existence is decided by the data, not by the search.
 
 ## Reproducing the published figures
 

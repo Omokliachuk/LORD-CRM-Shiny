@@ -1,0 +1,33 @@
+<!-- ===========================================================================
+     _designs.Rmd - paper Section 3.3, Figures 6-8: D-LORD vs Uniform
+     ===========================================================================
+     Pulled in by BOTH templates through a `child =` option that evaluates to
+     NULL when the run had no Uniform arm, so the whole section disappears
+     rather than printing three "not available" placeholders.
+
+     The parent template sets FIG_W and FIG_H_D in its setup chunk; the sweep
+     needs a taller frame than a single model because the grids gain a facet
+     column per model.
+     =========================================================================== -->
+
+## Figure 6: Probability that an estimate exists, by design {#sec-fig6}
+
+```{r fig-exist-designs, fig.width = FIG_W, fig.height = FIG_H_D, eval = has("existence_designs")}
+rd$plots$existence_designs
+```
+
+The optimal design against the Uniform comparator on the same quantity as
+Figure 3. The paper runs this comparison with FMLE only; whatever methods were
+ticked for this run appear here.
+
+## Figure 7: RMSE of θ̂, by design {#sec-fig7}
+
+```{r fig-rmse-theta-designs, fig.width = FIG_W, fig.height = FIG_H_D, eval = has("rmse_theta_designs")}
+rd$plots$rmse_theta_designs
+```
+
+## Figure 8: RMSE of the target doses, by design {#sec-fig8}
+
+```{r fig-rmse-targets-designs, fig.width = FIG_W, fig.height = FIG_H_D, eval = has("rmse_targets_designs")}
+rd$plots$rmse_targets_designs
+```

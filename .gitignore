@@ -10,8 +10,21 @@
 # 3. Un-ignore all files inside those allowed directories
 !Scenarios/**
 !Outputs/**
-!Reports/**
 !Datasets/**
+
+# Reports/ is the exception: it holds GENERATED output. The templates are
+# source and are tracked; so are two demonstration reports, one per mode, named
+# after the Scenario A CSVs that produced them. Every other report a run writes
+# stays local — they are dated, large, and reproducible from their scenario.
+# Nothing extra is needed to exclude them: rule 1 already ignores everything,
+# so this simply stops un-ignoring the whole folder.
+# The directory itself must be un-ignored before the ** rule can match: git
+# does not descend into an ignored directory, so `!Reports/_templates/**`
+# alone leaves every template invisible to `git add`.
+!Reports/_templates/
+!Reports/_templates/**
+!Reports/Scenario A - realistic - M1.pdf
+!Reports/Scenario A - realistic - M1-M4.pdf
 
 # Shiny_v1/ is deliberately NOT un-ignored: it is a local working copy of the
 # previous version, kept on disk for reference but out of the repository. It

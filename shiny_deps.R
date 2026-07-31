@@ -24,9 +24,21 @@ local({
     "doParallel", "foreach",                       # parallel backend
     "detectseparation"                             # MLE existence oracle
   )
-  # Only improves the multi-panel PNG downloads, and every call site guards it
-  # with requireNamespace(), so failing to install it is not fatal.
-  OPTIONAL_PKGS <- c("cowplot")
+  # Not required to simulate, only to produce extras: cowplot improves the
+  # multi-panel PNG downloads, and rmarkdown/knitr/pagedown render the per-run
+  # PDF report. Every call site guards them with requireNamespace(), so failing
+  # to install any of them costs that one feature and nothing else - which is
+  # why they are here rather than above, where a failure aborts the launch.
+  #
+  # pagedown drives headless Chrome (or Edge) over CSS Paged Media instead of
+  # going through LaTeX, and pulls chromote + websocket in itself. That is the
+  # whole reason the report needs no TeX distribution; see report_render() in
+  # shiny_server.R.
+  # ragg is what Shiny already uses to draw plots when it is installed, and it
+  # is the only device here whose font fallback covers the subscript digits in
+  # the plot subtitles - so listing it keeps the report's figures identical to
+  # the ones on screen rather than peppered with empty boxes.
+  OPTIONAL_PKGS <- c("cowplot", "rmarkdown", "knitr", "pagedown", "ragg")
 
   have <- function(p) requireNamespace(p, quietly = TRUE)
   need <- REQUIRED_PKGS[!vapply(REQUIRED_PKGS, have, logical(1))]

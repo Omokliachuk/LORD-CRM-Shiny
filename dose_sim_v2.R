@@ -65,6 +65,70 @@ ORIGINAL_PROB_ESTIMATE <- TRUE
 # "no cap", matching the commented-out block in the original FMLE script.
 ORIGINAL_STABILITY_LIM <- c(MLE = 30, FMLE = Inf)
 
+# =============================================================================
+# CONFIG — What Figure 3 counts
+# =============================================================================
+# Every replicate now carries TWO flags, because "an estimate exists" and "this
+# replicate contributed to that number" are different questions and were
+# previously answered by one column:
+#
+#   exists_any  LOOSE. The estimator returned a finite parameter vector and it
+#               is biologically admissible (theta2 > 0, theta4 > 0). Says
+#               nothing about the plug-in target doses.
+#   exists      STRICT. exists_any AND whatever passes_filter() adds on top —
+#               under ORIGINAL_PROB_ESTIMATE that is, for MLE, non-missing
+#               targets with every |target| <= 30. This is the subset every
+#               Mean / SD / Rel_Bias / RMSE is computed over, and it is what
+#               N_Ascertained counts.
+#
+# EXISTENCE_LOOSE chooses which one Figure 3 plots.
+#
+#   FALSE  Pr(exists) — the published Figure 3, and the DEFAULT. The paper has
+#          ONE acceptance rule: the author's scripts write a single `exists`
+#          flag, plot mean(exists) as Figure 3, and then filter(exists == 1)
+#          before every summary statistic. Section 3.2 ties the two together
+#          explicitly ("Based on the subset of 'converged' simulations ...").
+#          So the figure and the estimation subset must be the same set, which
+#          is what this setting gives.
+#   TRUE   Pr(exists_any) — Figure 3 answers "did an estimate exist" and the
+#          target-dose screening shows up separately as N_Ascertained falling
+#          below N_Exists. A defensible reading of the paper's PROSE, which
+#          attributes non-convergence to separability alone, but a departure
+#          from the code that produced the figure.
+#
+# Note what does NOT change with this flag: N_Ascertained is per estimand and
+# always drops replicates whose plug-in value is NA, so it can fall below
+# N_Exists under either setting. That two-level structure is in the original
+# too (FMLE-v1.1.R:136 counts sum(!is.na(estimate)) inside filter(exists == 1)),
+# and it is where the published FMLE MED/OBD rows lose replicates whose
+# root-finding failed. Under FALSE the MLE rows cannot lose any, because the
+# acceptance rule already rejected NA and out-of-range targets.
+#
+# How much this moves Figure 3, measured at the paper's theta on the paper's own
+# 5,000 replicates per cell (loose - strict, as a proportion; _existence_rules.R
+# scores both rules on identical replicates):
+#
+#          n = 30   n = 45   n = 60   n = 90
+#   M1     +0.001   +0.008   +0.004   +0.001    FMLE: 0.000 in all sixteen
+#   M2     +0.012   +0.010   +0.007   +0.001    cells, all four models — its
+#   M3     +0.018   +0.010   +0.005   +0.001    rule already WAS the loose one.
+#   M4      0.000    0.000    0.000    0.000
+#
+# So: FMLE is untouched and MLE moves by at most 1.8 percentage points, largest
+# for M3 at n = 30. The bulk of the low published Pr(MLE) is the separation
+# test, which lives inside est$valid and is part of BOTH rules — the |target|
+# <= 30 cap only bites where the middle dose sits far from the OBD and n is
+# small. Every checkpoint the paper states in prose (max Pr(MLE) 63% at
+# M1/n = 90; M4 MLE 2% -> 15%; Pr(FMLE) 85-100%) reproduces under either value.
+#
+# A THIRD rule exists in the author's earliest script (Prev/LORDs-paper3-
+# MLE_FMLE.R:66): separation only, without the sign test. It is ruled out by the
+# paper, which reports Pr(FMLE) in 85-100%; drop the sign test and Pr(FMLE) is
+# exactly 1.000 in all sixteen cells, because the penalty always returns a
+# finite maximiser.
+#
+EXISTENCE_LOOSE <- FALSE
+
 
 # =============================================================================
 # SECTION 0 — Link Functions & Contingent-Response Model Registry
@@ -605,25 +669,39 @@ run_simulation <- function(
           estimate_fmle(d, x_k, n_k, theta_init = theta_true, model = model)
         }
 
-        if (!est$valid) return(c(exists = 0L, rep(NA_real_, 7)))
+        if (!est$valid)
+          return(c(exists_any = 0L, exists = 0L, rep(NA_real_, 7)))
 
         # --- Shared post-estimation steps ---
         targets <- get_target_doses(est$theta_est, Gamma = Gamma, Delta = Delta,
                                     model = model)
 
-        if (!passes_filter(est$theta_est, targets, stability_lim,
-                           method = method)) {
-          return(c(exists = 0L, rep(NA_real_, 7)))
-        }
+        # LOOSE: an estimate exists and is biologically admissible. The slope
+        # test is the same one passes_filter() applies first, repeated here
+        # rather than factored out because this is the whole of the loose rule
+        # and reading it in one line is worth two duplicated comparisons.
+        any_ok <- as.integer(est$theta_est[2] > 0 && est$theta_est[4] > 0)
 
-        c(exists = 1L, est$theta_est, targets)
+        # STRICT: additionally survives the target-dose screening. The
+        # estimates are still returned when only the strict test fails — the
+        # loose count needs the row, and every downstream summary filters on
+        # `exists`, so nothing that used to be excluded creeps back in.
+        strict <- as.integer(any_ok == 1L &&
+                             passes_filter(est$theta_est, targets,
+                                           stability_lim, method = method))
+
+        if (any_ok == 0L)
+          return(c(exists_any = 0L, exists = 0L, rep(NA_real_, 7)))
+
+        c(exists_any = any_ok, exists = strict, est$theta_est, targets)
       }
       if (!is.null(progress_callback)) progress_callback(hi - lo + 1)
     }
     sim_mat <- do.call(rbind, chunk_results)
     rownames(sim_mat) <- NULL   # match the un-chunked single-rbind convention
 
-    colnames(sim_mat) <- c("exists", paste0("theta", 1:4), "MinED", "OBD", "MTD")
+    colnames(sim_mat) <- c("exists_any", "exists", paste0("theta", 1:4),
+                           "MinED", "OBD", "MTD")
     results_list[[idx]] <- as.data.frame(sim_mat) |>
       mutate(n = n_val, method = method, model = m_code)
   }
@@ -940,12 +1018,17 @@ sensitivity_function <- function(d_grid, design, theta, model = "M1") {
 #'                         denominator behind this row's Mean/Rel_Bias/SD/RMSE
 #'                         (all of which are computed with na.rm = TRUE).
 #'
-#' They coincide for theta1..theta4 always. They can differ for the target
-#' doses when ORIGINAL_PROB_ESTIMATE is TRUE, because the original FMLE rule
-#' accepts a replicate whose plug-in MED or OBD failed to solve; MTD is closed
-#' form and finite whenever theta4 > 0, so it never diverges. Carrying both
-#' makes that visible in the table instead of leaving a silently smaller
-#' denominator on some rows.
+#' The N_Exists column carries whichever rule Figure 3 is plotting (see
+#' .fig3_col() and the EXISTENCE_LOOSE block at the top of this file), so the
+#' table always agrees with the figure printed beside it. N_Ascertained counts
+#' the subset that reached this row's arithmetic.
+#'
+#' Under the published setting (EXISTENCE_LOOSE = FALSE) the two differ only
+#' through NA handling, which is exactly the original's structure: for MLE they
+#' are equal by construction, since the acceptance rule already rejected NA and
+#' out-of-range targets; for FMLE, which applied no target test at all,
+#' N_Ascertained falls below N_Exists on the MED and OBD rows whenever the
+#' plug-in root-finding failed. MTD is closed-form and never drops.
 compute_oc <- function(results, theta_true, Gamma = 0.2, Delta = 0.2,
                        model = "M1") {
   true_targets  <- get_target_doses(theta_true, Gamma, Delta, model = model)
@@ -957,8 +1040,17 @@ compute_oc <- function(results, theta_true, Gamma = 0.2, Delta = 0.2,
   # Counted over ALL replicates, before the exists == 1 filter below — the same
   # source compute_existence() and the Figure 3 plot read, so the table and the
   # plot cannot disagree.
+  #
+  # WHICH pair is taken has to follow .fig3_col(), not be hard-coded: the
+  # N_EXISTS / PR_EXIST row of this table is read as the number the figure
+  # beside it plots. Naming the loose pair unconditionally was correct only
+  # while EXISTENCE_LOOSE was TRUE; with FALSE the table would have shown the
+  # loose count under a figure drawing the strict one.
+  ecols <- if (identical(.fig3_col(), "Pr_Exists")) c("N_Exists", "Pr_Exists")
+           else                                     c("N_Usable", "Pr_Usable")
   existence <- compute_existence(results) |>
-    dplyr::select(method, n, N_Exists = N_Usable, Pr_Exists = Pr_Usable)
+    dplyr::select(method, n, dplyr::all_of(ecols)) |>
+    dplyr::rename(N_Exists = !!ecols[1], Pr_Exists = !!ecols[2])
 
   results |>
     filter(exists == 1) |>
@@ -1030,15 +1122,79 @@ compute_rmse_theta <- function(results, theta_true) {
 #' @param results data.frame from run_simulation()
 #' @return data.frame(method, n, N_Total, N_Usable, Pr_Usable)
 compute_existence <- function(results) {
+  # Both flags, always. Which one Figure 3 draws is EXISTENCE_LOOSE's business
+  # (see .fig3_col()); carrying the pair means the existence table can show the
+  # gap between them, which is the whole point of separating the two.
+  # exists_any is absent from a frame produced by an older build, so fall back
+  # to the strict flag rather than erroring — the two coincided back then.
+  if (!"exists_any" %in% names(results)) results$exists_any <- results$exists
   results |>
     group_by(method, n) |>
     summarise(
       N_Total   = dplyr::n(),
+      N_Exists  = sum(exists_any == 1, na.rm = TRUE),
+      Pr_Exists = mean(exists_any == 1, na.rm = TRUE),
       N_Usable  = sum(exists == 1, na.rm = TRUE),
       Pr_Usable = mean(exists == 1, na.rm = TRUE),
       .groups   = "drop"
     ) |>
     as.data.frame()
+}
+
+#' Column name Figure 3 (and Figure 6) plot, per EXISTENCE_LOOSE.
+#'
+#' One place decides, so plot_existence(), plot_existence_grid() and
+#' plot_existence_designs() cannot drift apart or from the table beside them.
+.fig3_col <- function() if (isTRUE(EXISTENCE_LOOSE)) "Pr_Exists" else "Pr_Usable"
+
+#' Display headers for the existence table's two count pairs
+#'
+#' compute_existence() always returns both pairs under fixed internal names
+#' (N_Exists/Pr_Exists loose, N_Usable/Pr_Usable strict). What they should be
+#' CALLED depends on which one Figure 3 is drawing, and getting that wrong is
+#' not cosmetic: the pair the figure plots must be the pair headed N_Exists, or
+#' the table silently contradicts the plot printed above it.
+#'
+#' The other pair is named for what it adds or removes rather than for a rule,
+#' so neither header is ever a synonym of the OC table's N_Ascertained — that
+#' one is per ESTIMAND, and reusing the word here for a per-(method, n) count
+#' made the two tables appear to disagree when they were measuring different
+#' things.
+#'
+#' One helper because three call sites relabel this frame: the MLE vs FMLE tab,
+#' report_payload() in shiny_server.R, and _report_check.R.
+#'
+#' @return Named character vector: names are the frame's columns, values the
+#'   headers to show.
+existence_table_labels <- function() {
+  if (isTRUE(EXISTENCE_LOOSE))
+    c(N_Exists = "N_Exists",   Pr_Exists = "Pr_Exists",
+      N_Usable = "N_Screened", Pr_Usable = "Pr_Screened")
+  else
+    c(N_Usable = "N_Exists",     Pr_Usable = "Pr_Exists",
+      N_Exists = "N_Unscreened", Pr_Exists = "Pr_Unscreened")
+}
+
+#' Apply existence_table_labels() to a frame from compute_existence()
+#'
+#' Renames in place and leaves every other column (method, n, N_Total, model,
+#' design) untouched.
+relabel_existence <- function(df) {
+  lab <- existence_table_labels()
+  hit <- names(df) %in% names(lab)
+  names(df)[hit] <- lab[names(df)[hit]]
+  df
+}
+
+#' Copy that column to a fixed name so the three existence plots can share one
+#' aes() instead of each re-deciding. `.pr` rather than overwriting either
+#' source column: the frame is also printed as a table, where both belong.
+.fig3_prep <- function(df) {
+  col <- .fig3_col()
+  # A frame from an older run has only the strict column; use it rather than
+  # failing, and the plot's own subtitle still says which rule is in force.
+  df$.pr <- if (col %in% names(df)) df[[col]] else df[["Pr_Usable"]]
+  df
 }
 
 
@@ -1144,6 +1300,17 @@ plot_targets <- function(results, oc, true_targets, xlim_range = c(-5, 12)) {
 #'
 #' @return list(title, subtitle)
 .existence_labels <- function() {
+  # EXISTENCE_LOOSE decides the rule; ORIGINAL_PROB_ESTIMATE only matters for
+  # the strict one, since the loose rule is the same either way.
+  if (isTRUE(EXISTENCE_LOOSE)) {
+    # Kept short: the subtitle is drawn at a fixed size and a long one is
+    # clipped in the report, where the figure is scaled to the text column.
+    return(list(
+      title    = "Pr(estimate exists)",
+      subtitle = paste("No separation & monotone (theta2 > 0, theta4 > 0);",
+                       "target-dose screening counted separately")
+    ))
+  }
   if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
     list(
       title    = "Pr(estimate exists)",
@@ -1174,9 +1341,10 @@ plot_targets <- function(results, oc, true_targets, xlim_range = c(-5, 12)) {
 #' @return ggplot object
 plot_existence <- function(exist_df, model = NULL) {
   lab <- .existence_labels()
-  ggplot(exist_df, aes(x = n, y = Pr_Usable, colour = method, group = method)) +
+  exist_df <- .fig3_prep(exist_df)
+  ggplot(exist_df, aes(x = n, y = .pr, colour = method, group = method)) +
     .n_curve_layers(exist_df$n) +
-    geom_text(aes(label = sprintf("%.3f", Pr_Usable)), vjust = -1.1,
+    geom_text(aes(label = sprintf("%.3f", .pr)), vjust = -1.1,
               size = 3, show.legend = FALSE) +
     scale_y_continuous(limits = c(0, 1.08), breaks = seq(0, 1, 0.1)) +
     labs(
@@ -1692,13 +1860,13 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
 #'                  with a `model` column added
 plot_existence_grid <- function(exist_all) {
   lab <- .existence_labels()
-  df <- exist_all |>
-    filter(is.finite(Pr_Usable)) |>
+  df <- .fig3_prep(exist_all) |>
+    filter(is.finite(.pr)) |>
     mutate(model_lab = vapply(model, .model_facet, character(1)),
            n_lab     = factor(paste0("n=", n), levels = paste0("n=", sort(unique(n)))))
-  ggplot(df, aes(x = n_lab, y = Pr_Usable, fill = method)) +
+  ggplot(df, aes(x = n_lab, y = .pr, fill = method)) +
     geom_col(position = position_dodge(width = 0.8), width = 0.7) +
-    geom_text(aes(label = sub("^0\\.", ".", sprintf("%.2f", Pr_Usable))),
+    geom_text(aes(label = sub("^0\\.", ".", sprintf("%.2f", .pr))),
               position = position_dodge(width = 0.8), vjust = -0.4, size = 2.5) +
     facet_wrap(~ model_lab, nrow = 1) +
     scale_y_continuous(limits = c(0, 1.1), breaks = seq(0, 1, 0.1)) +
@@ -1801,15 +1969,15 @@ DESIGN_LEVELS <- c("Optimal", "Uniform")
 #'                  row-bound with `model` and `design` columns added
 plot_existence_designs <- function(exist_all) {
   lab <- .existence_labels()
-  df <- exist_all |>
-    filter(is.finite(Pr_Usable)) |>
+  df <- .fig3_prep(exist_all) |>
+    filter(is.finite(.pr)) |>
     mutate(model_lab = vapply(model, .model_facet, character(1)),
            design    = .design_factor(design),
            n_lab     = factor(paste0("n=", n),
                               levels = paste0("n=", sort(unique(n)))))
-  ggplot(df, aes(x = n_lab, y = Pr_Usable, fill = design)) +
+  ggplot(df, aes(x = n_lab, y = .pr, fill = design)) +
     geom_col(position = position_dodge(width = 0.8), width = 0.7) +
-    geom_text(aes(label = sub("^0\\.", ".", sprintf("%.2f", Pr_Usable))),
+    geom_text(aes(label = sub("^0\\.", ".", sprintf("%.2f", .pr))),
               position = position_dodge(width = 0.8), vjust = -0.4, size = 2.5) +
     facet_grid(method ~ model_lab) +
     scale_y_continuous(limits = c(0, 1.1), breaks = seq(0, 1, 0.1)) +

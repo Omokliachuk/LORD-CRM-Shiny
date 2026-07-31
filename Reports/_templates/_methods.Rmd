@@ -1,0 +1,213 @@
+<!-- ===========================================================================
+     _methods.Rmd - the statistical background section
+     ===========================================================================
+     Pulled into BOTH report_single.Rmd and report_compare.Rmd through a
+     `child =` chunk, so this prose is written once. It is the half of the
+     report that does not depend on the run: everything here is a property of
+     the method, not of the numbers.
+
+     Reads `report_data` only (never the engine's globals), like every other
+     template file - see the header of report_single.Rmd for why.
+     =========================================================================== -->
+
+# Statistical background {#sec-background}
+
+## The contingent response model {#sec-cr-model}
+
+Each patient treated at log-dose $x$ yields exactly one of three outcomes: no
+response, efficacy without toxicity, or dose-limiting toxicity. Writing $F$ for
+the toxicity link and $G$ for the *conditional* efficacy link, the three cell
+probabilities are
+
+$$
+\pi_1(x) = \{1 - G(\eta_E)\}\{1 - F(\eta_T)\},\qquad
+\pi_2(x) = G(\eta_E)\{1 - F(\eta_T)\},\qquad
+\pi_3(x) = F(\eta_T),
+$$
+
+with linear predictors $\eta_E = \theta_1 + \theta_2 x$ and
+$\eta_T = \theta_3 + \theta_4 x$. Toxicity is **always** logistic,
+$F(z) = e^{z}/(1+e^{z})$; the efficacy link is what distinguishes the four
+contingent response models:
+
+```{r methods-models, echo = FALSE}
+knitr::kable(
+  data.frame(
+    Model = c("M1", "M2", "M3", "M4"),
+    Name  = c("Logistic", "Probit", "Exponential", "Negative extreme value"),
+    `G(z)` = c("e^z / (1 + e^z)",
+               "Φ(z)",
+               "1 − e^(−z),  z > 0  (0 otherwise)",
+               "1 − exp(−e^z)"),
+    check.names = FALSE
+  ),
+  caption = "The four conditional efficacy links. The toxicity link is logistic throughout."
+)
+```
+
+The model is a location-scale family in both sub-models, so it requires
+$\theta_2 > 0$ and $\theta_4 > 0$ — efficacy and toxicity must both increase
+with dose. Replicates whose estimates violate this are treated as failures, not
+as evidence against the model.
+
+## Target doses {#sec-target-doses}
+
+Three doses are of interest, all defined on the *true* parameter vector and all
+estimated by plugging $\hat\theta$ into the same equations:
+
+| Dose | Definition | Solved by |
+|---|---|---|
+| MTD | largest $x$ with $\pi_3(x) \le \Gamma$ | closed form, $\{\mathrm{logit}(\Gamma) - \theta_3\}/\theta_4$ |
+| OBD | $\arg\max_x \pi_2(x)$ | root of $g(\eta_E)\theta_2 - G(\eta_E)F(\eta_T)\theta_4 = 0$ |
+| MED | smallest $x$ with $\pi_1(x) \le \Delta$ | root of $\pi_1(x) = \Delta$ |
+
+MED and OBD depend on the efficacy link and so differ across M1–M4; the MTD is a
+property of the toxicity sub-model alone and is therefore **shared** by all four
+models at a given $\theta$.
+
+## The D-LORD {#sec-dlord}
+
+The design question is where to place doses, and in what proportions, to
+estimate $\theta$ as precisely as possible. A design $\xi$ is a set of dose
+levels with the proportion of patients allocated to each,
+
+$$
+\xi = \left\{ (x_1, \rho_1), \dots, (x_K, \rho_K) \right\},
+\qquad \rho_k > 0, \quad \textstyle\sum_k \rho_k = 1,
+$$
+
+and its **normalised Fisher information matrix** is the allocation-weighted sum
+of the per-dose contributions,
+
+$$
+M(\xi, \theta) \;=\; \sum_{k=1}^{K} \rho_k \, I(x_k, \theta),
+$$
+
+where $I(x,\theta)$ is the information a single patient treated at dose $x$
+carries about $\theta$. Because the efficacy and toxicity sub-models share no
+parameters, $M$ is block diagonal — one $2 \times 2$ block for
+$(\theta_1, \theta_2)$ and one for $(\theta_3, \theta_4)$ — and its determinant
+factorises into the product of the two block determinants.
+
+The **D-optimal locally restricted design** (D-LORD) maximises
+$\log|M(\xi,\theta)|$ subject to every support point lying in
+$[x_L, \mathrm{MTD}]$ — "locally" because $M$ depends on the unknown $\theta$,
+so the design is optimal only at the value assumed, and "restricted" because no
+patient may be assigned above the MTD. Maximising $|M|$ minimises the volume of
+the asymptotic confidence ellipsoid for $\hat\theta$.
+
+<!-- Keep every inline $...$ on ONE line. Broken across a newline, pandoc fails
+     to parse it ("Could not convert TeX math"), silently leaves the raw TeX in
+     the output, and the equation reaches the PDF as literal dollar signs. -->
+
+
+Optimality is confirmed by the **General Equivalence Theorem**: a design is
+D-optimal on the restricted region if and only if its sensitivity function is
+$\le 0$ throughout, with equality exactly at the support points. That is what
+the sensitivity plot in this report checks — a curve rising above zero is a
+design that is *not* D-optimal, which is the honest answer whenever the dose
+table has been edited by hand.
+
+## Estimation: MLE and Firth-penalised MLE {#sec-estimation}
+
+Both estimators see identical data — the Monte Carlo datasets are generated
+once, under the stated seed, and handed to each method — so the comparison is
+paired and every difference is attributable to the estimation step alone.
+
+The **MLE** maximises the trinomial likelihood directly. In small samples this
+frequently fails: with few doses and low event counts, the efficacy or toxicity
+sub-model is often *separated*, and the maximum lies at infinity. No estimate
+exists, and the target doses cannot be computed.
+
+The **FMLE** applies Firth's penalty, adding
+$\tfrac{1}{2}\log|I(\theta)|$ to the log-likelihood. The penalty removes the
+first-order small-sample bias and, importantly here, guarantees a finite
+maximum even under separation. That is why the two methods differ far more in
+*whether* they produce an estimate than in how good that estimate is.
+
+## Summary measures {#sec-summaries}
+
+```{r methods-existence, echo = FALSE, results = "asis"}
+if (isTRUE(report_data$meta$existence_loose)) {
+  cat(
+    "**Pr(estimate exists)** here asks only whether an estimate came back at",
+    "all: an MLE replicate counts if it is free of separation and has monotone",
+    "slopes ($\\hat\\theta_2 > 0$, $\\hat\\theta_4 > 0$); an FMLE replicate",
+    "needs the monotone slopes alone. The plug-in target doses are not",
+    "consulted, so this reads *higher* than the published Figure 3 for MLE —",
+    "by at most 1.8 percentage points at the paper's parameter values.\n"
+  )
+} else if (isTRUE(report_data$meta$original_prob)) {
+  cat(
+    "**Pr(estimate exists)** follows the paper's original acceptance rule,",
+    "which is deliberately *asymmetric* across the two methods: an MLE",
+    "replicate counts only if it is free of separation, has monotone slopes",
+    "($\\hat\\theta_2 > 0$, $\\hat\\theta_4 > 0$) and every plug-in target",
+    "satisfies $|\\text{target}| \\le 30$; an FMLE replicate needs monotone",
+    "slopes and nothing else. This asymmetry is the reason the published",
+    "figures show MLE probabilities as low as a few per cent while FMLE stays",
+    "near one, and it is reproduced here verbatim.\n"
+  )
+} else {
+  cat(
+    "**Pr(estimate exists)** follows the app's own stricter, method-symmetric",
+    "rule: a replicate counts only if it converged, has monotone slopes",
+    sprintf("($\\hat\\theta_2 > 0$, $\\hat\\theta_4 > 0$), yields no missing target dose, and keeps every $|\\text{target}|$ at or below %s.",
+            format(report_data$inputs$stability_lim)),
+    "This reads *lower* than the paper's rule for FMLE, which applies no such",
+    "cap — the two are not interchangeable.\n"
+  )
+}
+```
+
+**N_Exists and N_Ascertained are different counts**, and the tables below carry
+both. N_Exists applies the rule just described, per (method, sample size), and
+is the quantity Figure 3 plots. N_Ascertained is per *parameter*: how many of
+those replicates actually reached that row's arithmetic, after dropping any
+whose plug-in estimate of that particular quantity is missing. N_Ascertained is
+therefore the denominator behind every Mean, SD, Rel_Bias and RMSE.
+
+The two are not interchangeable, but neither are they usually far apart. They
+part company on MED and OBD, which are obtained by root-finding and occasionally
+have no root; the MTD is closed form and is finite whenever
+$\hat\theta_4 > 0$, and the four components of $\hat\theta$ are never missing
+once the replicate has been accepted. Under the paper's rule the MLE rows cannot
+lose anything at all — that rule has already rejected any replicate with a
+missing or out-of-range target — so an MLE row with N_Ascertained below N_Exists
+would indicate a defect, whereas an FMLE MED or OBD row below it is expected.
+
+All remaining summaries are computed over the ascertained replicates only.
+Writing $\widehat{M}$ for the empirical mean-squared-error matrix of
+$\hat\theta$ over those replicates,
+
+$$
+\widehat{M} \;=\; \frac{1}{R}\sum_{r=1}^{R}
+  (\hat\theta_r - \theta)(\hat\theta_r - \theta)^{\!\top},
+\qquad
+\mathrm{RMSE}_1 = \sqrt{\operatorname{tr} \widehat{M}},
+\qquad
+\mathrm{RMSE}_2 = \bigl(\det \widehat{M}\bigr)^{1/8},
+$$
+
+the first a total-variance measure and the second a generalised-variance one on
+the scale of a standard deviation. Note that $\widehat{M}$ is an *empirical*
+error matrix over the $R$ ascertained replicates and is a different object from
+the information matrix $M(\xi,\theta)$ of the previous section; the figure axes
+label it simply $M$. Target-dose accuracy is reported as the ordinary root mean
+squared error of each plug-in estimate against its true value.
+
+```{r methods-uniform, echo = FALSE, results = "asis"}
+if (isTRUE(report_data$inputs$run_uniform)) {
+  cat(
+    "## The Uniform comparator {#sec-uniform}\n\n",
+    "Section 3.3 of the paper asks what the optimal design buys over a design",
+    "a trialist might reach for by default. The comparator is a **Uniform**",
+    sprintf("design: %d equally spaced doses from $x_L$ to the MTD, with equal allocation.",
+            report_data$inputs$uniform_k),
+    "It is fixed by $x_L$ and the MTD, and the toxicity sub-model is shared",
+    "across M1-M4, so a single Uniform design serves every model. Both arms",
+    "are simulated under the same seed, but necessarily on different data -",
+    "they place patients at different doses.\n"
+  )
+}
+```
