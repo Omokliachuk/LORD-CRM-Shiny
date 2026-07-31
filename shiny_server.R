@@ -2399,6 +2399,46 @@ server <- function(input, output, session) {
     if (length(hit) > 0) hit[1] else NULL
   }
 
+  #' Is the browser looking at this app running on the same machine as R?
+  #'
+  #' The app is normally started with runApp() on 127.0.0.1 and the two are the
+  #' same machine, which is what makes "open the report" mean anything. Served
+  #' from a host, they are not: R would open a PDF viewer on the SERVER, where
+  #' nobody is sitting, and on a headless box the call can block. So the open
+  #' is gated on the client being local rather than assumed.
+  client_is_local <- function() {
+    h <- session$clientData$url_hostname
+    !is.null(h) && h %in% c("127.0.0.1", "localhost", "::1", "[::1]")
+  }
+
+  #' Hand a file to the OS to open with whatever application owns that type
+  #'
+  #' shell.exec() on Windows rather than browseURL(): browseURL routes through
+  #' the default BROWSER, which opens a PDF in a browser tab. shell.exec()
+  #' follows the file association, so the PDF lands in whatever the user set as
+  #' their PDF reader — which is what was asked for.
+  #'
+  #' Never allowed to throw. This runs at the tail of the run observer, and an
+  #' error escaping an observer ends the Shiny session; a report that was
+  #' written and saved must not be reported as a failure because a viewer is
+  #' missing. Returns TRUE only if the handoff itself succeeded.
+  open_in_default_app <- function(path) {
+    if (!file.exists(path)) return(FALSE)
+    ok <- try({
+      p <- normalizePath(path, mustWork = TRUE)
+      if (.Platform$OS.type == "windows") {
+        shell.exec(p)
+      } else if (identical(Sys.info()[["sysname"]], "Darwin")) {
+        system2("open", shQuote(p), wait = FALSE)
+      } else {
+        system2("xdg-open", shQuote(p), wait = FALSE,
+                stdout = FALSE, stderr = FALSE)
+      }
+      TRUE
+    }, silent = TRUE)
+    isTRUE(ok)
+  }
+
   # ---- Figures and tables for the report -----------------------------------
   # Deliberately does NOT go through filter_methods(): that helper serves the
   # "Show outputs for" radio, which is a property of the current VIEW. The
@@ -2605,13 +2645,22 @@ server <- function(input, output, session) {
         incProgress(0.2, detail = "done")
       })
 
+      # Whichever file we ended up with is the one to open — the HTML fallback
+      # is as much "the report" as the PDF is.
+      saved <- if (is.null(fallback_html)) out else fallback_html
+      opened <- isTRUE(input$open_report) && client_is_local() &&
+                open_in_default_app(saved)
+
       if (is.null(fallback_html)) {
-        showNotification(sprintf("Report saved: %s", out),
-                         type = "message", duration = 12)
+        showNotification(
+          sprintf("Report saved: %s%s", out,
+                  if (opened) " — opening it now." else ""),
+          type = "message", duration = 12)
       } else {
         showNotification(
           sprintf(paste0("No Chrome or Edge found, so the PDF could not be ",
-                         "printed. Saved the HTML instead: %s"), fallback_html),
+                         "printed. Saved the HTML instead: %s%s"),
+                  fallback_html, if (opened) " — opening it now." else ""),
           type = "warning", duration = 15)
       }
     },

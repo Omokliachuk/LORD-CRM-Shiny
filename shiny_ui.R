@@ -268,6 +268,19 @@ ui <- fluidPage(
                    "run time. Covers the theory, this run's inputs, and every ",
                    "figure it produced. Needs Chrome or Edge installed — the ",
                    "PDF is printed from a browser, not from LaTeX."),
+          # Nested under the report checkbox because it means nothing without
+          # one. conditionalPanel rather than a disabled input: the option is
+          # simply absent until it applies.
+          conditionalPanel(
+            "input.make_report == true",
+            checkboxInput("open_report",
+                          "Open it when it is ready",
+                          value = TRUE),
+            helpText("Hands the finished file to your default PDF ",
+                     "application. Ignored unless the browser and R are on ",
+                     "the same machine — served from a host it would open a ",
+                     "viewer on the server, not here.")
+          ),
 
           hr(),
           # Seeded from ORIGINAL_STABILITY_LIM so the box opens on the paper's
