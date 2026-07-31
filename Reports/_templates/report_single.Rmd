@@ -181,7 +181,7 @@ kt(data.frame(
             if (isTRUE(rd$meta$original_prob)) "fixed by the paper's rule (MLE 30, FMLE none)"
             else format(rd$inputs$stability_lim),
             if (isTRUE(rd$meta$existence_loose))
-              "Figure 3 counts an estimate existing; screening shows in N_SCREENED"
+              "Figure 3 counts an estimate existing, without the target-dose screening"
             else if (isTRUE(rd$meta$original_prob))
               "Figure 3 counts the paper's rule, asymmetric by method"
             else "Figure 3 counts the app's stricter, method-symmetric rule",

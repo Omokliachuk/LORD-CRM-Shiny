@@ -231,8 +231,8 @@ ui <- fluidPage(
 
           hr(),
           checkboxInput("run_uniform",
-                        "Also run the Uniform design (paper Section 3.3)",
-                        value = FALSE),
+                        "Also run the Uniform design",
+                        value = TRUE),
           numericInput("uniform_k", "Uniform design dose levels",
                        value = UNIFORM_N_DOSES, min = 2, step = 1),
           helpText("Second arm on equally spaced doses from dmin to the MTD, ",
@@ -324,7 +324,7 @@ ui <- fluidPage(
             br(),
             helpText(strong("Paper Section 3.1, Figure 1."), " Theoretical ",
                      "response curves for the selected contingent response ",
-                     "model — analytic, no run required."),
+                     "model. Analytic, no run required."),
             downloadButton("dl_pi_theoretical_plot", "Download as PNG",
                            class = "btn-sm"),
             br(), br(),
@@ -347,12 +347,24 @@ ui <- fluidPage(
           tabPanel(
             "Pr(estimate exists)",
             br(),
-            if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
+            if (isTRUE(EXISTENCE_LOOSE)) {
+              helpText(strong("Paper Section 3.2, Figure 3."), " Counting ",
+                       "whether an estimate came back at all: no separation ",
+                       "and monotone slopes, with the target doses not ",
+                       "consulted. Reads slightly higher than the published ",
+                       "figure for MLE. ", strong("N_Exists"), " is per ",
+                       "(method, n) and is not the ",
+                       strong("N_Ascertained"), " of the MLE vs FMLE tab, ",
+                       "which is per estimand.")
+            } else if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
               helpText(strong("Paper Section 3.2, Figure 3."), " Original ",
                        "acceptance rule, asymmetric by method: MLE needs no ",
                        "separation, monotone slopes and every ",
                        sprintf("|target| <= %g;", ORIGINAL_STABILITY_LIM[["MLE"]]),
-                       " FMLE needs monotone slopes only.")
+                       " FMLE needs monotone slopes only. ",
+                       strong("N_Exists"), " is per (method, n) and is not the ",
+                       strong("N_Ascertained"), " of the MLE vs FMLE tab, ",
+                       "which is per estimand.")
             } else {
               helpText(strong("Paper Section 3.2, Figure 3."), " Proportion of ",
                        "replicates that converged, were monotone and stayed ",
@@ -396,7 +408,7 @@ ui <- fluidPage(
             br(),
             helpText(strong("Paper Section 3.3, Figure 6."), " Probability of ",
                      "finite estimates, D-LORD vs Uniform design. Needs ",
-                     strong("Also run the Uniform design"), " on the Simulation ",
+                     strong("Run the Uniform design"), " on the Simulation ",
                      "tab; the paper uses FMLE only."),
             downloadButton("dl_existence_designs_plot", "Download as PNG",
                            class = "btn-sm"),

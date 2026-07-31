@@ -1147,42 +1147,37 @@ compute_existence <- function(results) {
 #' plot_existence_designs() cannot drift apart or from the table beside them.
 .fig3_col <- function() if (isTRUE(EXISTENCE_LOOSE)) "Pr_Exists" else "Pr_Usable"
 
-#' Display headers for the existence table's two count pairs
+#' Reduce a compute_existence() frame to the pair that is on display
 #'
-#' compute_existence() always returns both pairs under fixed internal names
-#' (N_Exists/Pr_Exists loose, N_Usable/Pr_Usable strict). What they should be
-#' CALLED depends on which one Figure 3 is drawing, and getting that wrong is
-#' not cosmetic: the pair the figure plots must be the pair headed N_Exists, or
-#' the table silently contradicts the plot printed above it.
+#' compute_existence() carries BOTH rules internally under fixed names
+#' (N_Exists/Pr_Exists loose, N_Usable/Pr_Usable strict) because .fig3_prep()
+#' must be able to pick either. Only the pair Figure 3 actually plots is shown:
+#' this table sits directly under that figure and is read as its numbers, so a
+#' second count beside it just invites the reader to wonder which line the plot
+#' is drawing.
 #'
-#' The other pair is named for what it adds or removes rather than for a rule,
-#' so neither header is ever a synonym of the OC table's N_Ascertained — that
-#' one is per ESTIMAND, and reusing the word here for a per-(method, n) count
-#' made the two tables appear to disagree when they were measuring different
-#' things.
+#' The surviving pair is always called N_Exists / Pr_Exists, whichever rule
+#' EXISTENCE_LOOSE selected. Deliberately NOT N_Ascertained: that name belongs
+#' to the operating-characteristics table, where it is a per-ESTIMAND count (of
+#' the accepted replicates, how many have a finite value for THIS column). The
+#' two are different numbers — an FMLE MED row can read 269 where this reads
+#' 270 — and sharing one name between them is what made the two tables look
+#' inconsistent.
 #'
-#' One helper because three call sites relabel this frame: the MLE vs FMLE tab,
-#' report_payload() in shiny_server.R, and _report_check.R.
+#' One helper because three call sites format this frame: the Pr(estimate
+#' exists) tab, report_payload() in shiny_server.R, and _report_check.R.
 #'
-#' @return Named character vector: names are the frame's columns, values the
-#'   headers to show.
-existence_table_labels <- function() {
-  if (isTRUE(EXISTENCE_LOOSE))
-    c(N_Exists = "N_Exists",   Pr_Exists = "Pr_Exists",
-      N_Usable = "N_Screened", Pr_Usable = "Pr_Screened")
-  else
-    c(N_Usable = "N_Exists",     Pr_Usable = "Pr_Exists",
-      N_Exists = "N_Unscreened", Pr_Exists = "Pr_Unscreened")
-}
-
-#' Apply existence_table_labels() to a frame from compute_existence()
-#'
-#' Renames in place and leaves every other column (method, n, N_Total, model,
-#' design) untouched.
-relabel_existence <- function(df) {
-  lab <- existence_table_labels()
-  hit <- names(df) %in% names(lab)
-  names(df)[hit] <- lab[names(df)[hit]]
+#' @param df  Frame from compute_existence(), possibly with model/design added
+#' @return The same frame carrying ONE count pair, named N_Exists / Pr_Exists.
+#'   Every other column (method, n, N_Total, model, design) is untouched and
+#'   keeps its position.
+existence_display <- function(df) {
+  keep <- if (isTRUE(EXISTENCE_LOOSE)) c("N_Exists", "Pr_Exists")
+          else                         c("N_Usable", "Pr_Usable")
+  drop <- setdiff(c("N_Exists", "Pr_Exists", "N_Usable", "Pr_Usable"), keep)
+  df   <- df[, setdiff(names(df), drop), drop = FALSE]
+  names(df)[names(df) == keep[1]] <- "N_Exists"
+  names(df)[names(df) == keep[2]] <- "Pr_Exists"
   df
 }
 
@@ -1315,7 +1310,7 @@ plot_targets <- function(results, oc, true_targets, xlim_range = c(-5, 12)) {
     list(
       title    = "Pr(estimate exists)",
       subtitle = paste0(
-        "Paper Figure 3 rule: MLE = no separation & monotone & all |targets| <= ",
+        "MLE = no separation & monotone & all |targets| <= ",
         ORIGINAL_STABILITY_LIM[["MLE"]],
         "; FMLE = monotone only")
     )

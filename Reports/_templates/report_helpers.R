@@ -12,10 +12,12 @@
 
 #' Caption for the existence table under Figure 3
 #'
-#' The table carries two count pairs and which one is headed N_Exists follows
-#' EXISTENCE_LOOSE (see existence_table_labels() in dose_sim_v2.R), so the
-#' caption has to say which is which or the extra pair reads as noise. It used
-#' to say "usable estimate", a word that belonged to a third rule the app no
+#' Says which acceptance rule the column is counting, since EXISTENCE_LOOSE can
+#' change it, and warns the reader off reading N_Exists as the same thing as the
+#' operating-characteristics table's N_Ascertained — that one is per estimand
+#' and is a different number.
+#'
+#' It used to say "usable estimate", a word belonging to a third rule the app no
 #' longer offers by default.
 #'
 #' @param loose report_data$meta$existence_loose. Passed in rather than read
@@ -24,20 +26,16 @@
 #' @param by Extra grouping to name before "method", e.g. "model, " in the
 #'   comparison template. Empty in the single-model one.
 exist_caption <- function(loose, by = "") {
-  loose <- isTRUE(loose)
   paste0(
-    "Replicates yielding an estimate, by ", by, "method and total sample size. ",
-    "N_EXISTS is the count Figure 3 plots",
-    if (loose)
-      paste(" — an estimate came back and is biologically admissible.",
-            "N_SCREENED is the subset that also passed the target-dose",
-            "screening, and is what every Mean, SD and RMSE is computed over.")
+    "The numbers behind Figure 3: replicates yielding an estimate, by ", by,
+    "method and total sample size. N_EXISTS counts ",
+    if (isTRUE(loose))
+      "replicates where an estimate came back and is biologically admissible."
     else
-      paste(" — the paper's rule, including the target-dose screening for MLE.",
-            "N_UNSCREENED is the same count before that screening, so the gap",
-            "between the two columns is what the screening removed."),
-    " Neither is N_ASCERTAINED in the operating-characteristics table, which is",
-    " per estimand."
+      paste("the paper's rule — no separation, monotone slopes, and for MLE",
+            "every plug-in target present and within the cap."),
+    " It is not the same quantity as N_ASCERTAINED in the",
+    " operating-characteristics table, which is counted per estimand."
   )
 }
 

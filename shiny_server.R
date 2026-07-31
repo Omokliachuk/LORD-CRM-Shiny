@@ -2101,15 +2101,12 @@ server <- function(input, output, session) {
   })
 
   output$existence_table <- renderDT({
-    # Both rules side by side; the gap between them IS the target-dose
-    # screening, which used to be invisible because one column stood for both.
-    # Which pair gets the N_Exists heading follows EXISTENCE_LOOSE, so the
-    # table can never head a column N_Exists that the plot above is not
-    # drawing — see existence_table_labels() in dose_sim_v2.R.
-    df  <- existence_df() |>
-      mutate(across(c(Pr_Exists, Pr_Usable), \(x) round(x, 4)))
-    hdr <- names(relabel_existence(df))
-    datatable(df, colnames = hdr, options = list(pageLength = 10, dom = "t"),
+    # The numbers behind the plot above and nothing else: existence_display()
+    # keeps whichever rule EXISTENCE_LOOSE selected and drops the other, so
+    # N_Exists here is always the line Figure 3 is drawing.
+    df <- existence_display(existence_df()) |>
+      mutate(Pr_Exists = round(Pr_Exists, 4))
+    datatable(df, options = list(pageLength = 10, dom = "t"),
               rownames = FALSE)
   })
 
@@ -2416,9 +2413,9 @@ server <- function(input, output, session) {
                                       plot_rmse_targets_designs(dc$oc_all))
       ),
       tables = list(
-        # Same relabelling the on-screen table applies, so the report and the
-        # tab name the two rules identically.
-        existence  = relabel_existence(exist_df),
+        # Same projection the on-screen table applies, so the report and the
+        # tab show the same columns under the same names.
+        existence  = existence_display(exist_df),
         rmse       = rmse_df,
         oc         = oc_df,
         design_cmp = dc

@@ -210,6 +210,13 @@ only on the MED and OBD rows, which come from root-finding, and only for FMLE:
 the MLE rule has already rejected any replicate with a missing target, so an
 MLE row where the two disagree would indicate a defect.
 
+The two are easy to confuse because they sound alike, so they are kept apart on
+screen. **N_Exists** is the whole of the table under the *Pr(estimate exists)*
+tab — the numbers the figure above it plots, and nothing else.
+**N_Ascertained** appears only in the operating-characteristics table on the
+*MLE vs FMLE* tab, alongside N_Exists, where the per-estimand rows make the
+distinction visible.
+
 `EXISTENCE_LOOSE = TRUE` moves Figure 3 alone to the looser "an estimate came
 back at all" count, dropping the target screen from the MLE rule. That is a
 defensible reading of the paper's *prose*, which attributes non-convergence to
