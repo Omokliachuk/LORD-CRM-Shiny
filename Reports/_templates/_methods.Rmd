@@ -142,11 +142,12 @@ if (isTRUE(report_data$meta$existence_loose)) {
     "**Pr(estimate exists)** follows the paper's original acceptance rule,",
     "which is deliberately *asymmetric* across the two methods: an MLE",
     "replicate counts only if it is free of separation, has monotone slopes",
-    "($\\hat\\theta_2 > 0$, $\\hat\\theta_4 > 0$) and every plug-in target",
-    "satisfies $|\\text{target}| \\le 30$; an FMLE replicate needs monotone",
-    "slopes and nothing else. This asymmetry is the reason the published",
-    "figures show MLE probabilities as low as a few per cent while FMLE stays",
-    "near one, and it is reproduced here verbatim.\n"
+    sprintf("($\\hat\\theta_2 > 0$, $\\hat\\theta_4 > 0$) and every plug-in target satisfies $|\\text{target}| \\le %s$;",
+            format(report_data$inputs$stability_lim)),
+    "an FMLE replicate needs monotone slopes and nothing else. This asymmetry",
+    "is the reason the published figures show MLE probabilities as low as a",
+    "few per cent while FMLE stays near one, and it is reproduced here",
+    "verbatim. The paper's cap is 30; the run above used the value quoted.\n"
   )
 } else {
   cat(

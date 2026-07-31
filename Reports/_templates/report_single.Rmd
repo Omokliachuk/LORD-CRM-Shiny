@@ -178,7 +178,9 @@ kt(data.frame(
             paste(rd$inputs$methods, collapse = ", "),
             as.character(rd$inputs$seed),
             as.character(rd$inputs$workers),
-            if (isTRUE(rd$meta$original_prob)) "fixed by the paper's rule (MLE 30, FMLE none)"
+            if (isTRUE(rd$meta$original_prob))
+              sprintf("%s, MLE only (FMLE unscreened, per the paper's rule)",
+                      format(rd$inputs$stability_lim))
             else format(rd$inputs$stability_lim),
             if (isTRUE(rd$meta$existence_loose))
               "Figure 3 counts an estimate existing, without the target-dose screening"
@@ -260,13 +262,24 @@ cat(oc_table_html(
 # Notes {#sec-notes}
 
 ```{r notes, results = "asis"}
-notes <- rd$notes
-if (rd$inputs$N_sim < 5000)
+# [[ ]] rather than $ here, deliberately. Before knitting, rmarkdown scans the
+# RAW .Rmd with pandoc to find resources worth copying to intermediates_dir.
+# Pandoc cannot parse `results = "asis"` as a code-block attribute list, so it
+# does not recognise this fence as code and reads the body as markdown — where
+# `rd$inputs$N_sim < 5000` is a pair of dollar signs wrapped around text that
+# is not valid TeX, and pandoc logs "[WARNING] Could not convert TeX math".
+# The knitted document never contains any of this and the PDF is unaffected,
+# but the warning lands in the console on every single report. No dollar signs
+# in this chunk, no warning. Chunks whose header pandoc CAN parse (`{r name}`)
+# are read as code and may use $ freely.
+notes <- rd[["notes"]]
+n_sim <- rd[["inputs"]][["N_sim"]]
+if (n_sim < 5000)
   notes <- c(notes, sprintf(
     paste("This run used %s Monte Carlo replicates. Section 3 of the paper uses",
           "5,000; below that the curves are indicative rather than reproducible",
           "to the published precision."),
-    format(rd$inputs$N_sim, big.mark = ",")))
+    format(n_sim, big.mark = ",")))
 
 if (length(notes) == 0) {
   cat('<div class="run-note-none">The run raised no warnings.</div>\n')

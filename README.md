@@ -174,7 +174,7 @@ Two switches change behaviour and are set in source, not in the UI:
 
 | Flag | Where | Default | Effect |
 |---|---|---|---|
-| `ORIGINAL_PROB_ESTIMATE` | `dose_sim_v2.R` | `TRUE` | `TRUE` applies the paper's own acceptance rule for a "converged" replicate, which is asymmetric across methods and is what makes Pr(MLE) as low as 2% while Pr(FMLE) stays near 1. `FALSE` applies a stricter, method-symmetric rule driven by the UI's stability limit; useful for exploration, but it reads lower than the published Figure 3. |
+| `ORIGINAL_PROB_ESTIMATE` | `dose_sim_v2.R` | `TRUE` | `TRUE` applies the paper's own acceptance rule for a "converged" replicate, which is asymmetric across methods and is what makes Pr(MLE) as low as 2% while Pr(FMLE) stays near 1. `FALSE` applies a stricter, method-symmetric rule. Either way the UI's **Stability limit** supplies the `|target|` cap; the flag decides who it applies to — MLE only under `TRUE`, both methods under `FALSE`. |
 | `EXISTENCE_LOOSE` | `dose_sim_v2.R` | `FALSE` | Which of the two per-replicate flags Figure 3 plots — see *Existence and ascertainment* below. `FALSE` is the published rule: the figure and the estimation subset are the same set of replicates. `TRUE` plots the looser "an estimate came back at all" count instead, which reads up to 1.8 points higher for MLE and leaves every other figure unchanged. |
 | `EXTRA_OUTPUTS` | `app.R` | `FALSE` | `TRUE` adds four diagnostic tabs (parameter and target-dose histograms, empirical π curves, run log) that have no counterpart in Sections 1–3. |
 

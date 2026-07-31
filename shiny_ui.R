@@ -72,6 +72,24 @@ ui <- fluidPage(
     #scenario_bar .selectize-dropdown .option { white-space: nowrap; }
   "))),
 
+  # The output tabset is two levels deep, and Bootstrap 3 styles a nested
+  # .nav-tabs exactly like its parent — two identical strips 20px apart read as
+  # one wrapped row, and there is then no way to tell which level a click
+  # lands on. This makes the inner strip visibly subordinate: indented, one
+  # step down in size, lighter until active. `.subtabs` is an explicit wrapper
+  # (see the "CRM Simulation" / "CRM vs Uniform" panels) rather than a
+  # descendant selector off #output_tabs, so it does not depend on the DOM
+  # shape tabsetPanel() happens to emit.
+  tags$head(tags$style(HTML("
+    .subtabs { margin-left: 14px; }
+    .subtabs > .tabbable > ul.nav-tabs > li > a {
+      font-size: 13px;
+      padding: 5px 11px;
+      color: #777;
+    }
+    .subtabs > .tabbable > ul.nav-tabs > li.active > a { color: #333; }
+  "))),
+
   # 6/6 rather than 7/5: the widened scenario select plus its two icon buttons
   # need ~450px, which overflowed a 5-column cell at a 1024px window and pushed
   # the buttons off the right edge. The title wraps to two lines either way.
@@ -252,17 +270,23 @@ ui <- fluidPage(
                    "PDF is printed from a browser, not from LaTeX."),
 
           hr(),
+          # Seeded from ORIGINAL_STABILITY_LIM so the box opens on the paper's
+          # cap rather than a second copy of the number that could drift from
+          # it. min = 1 only; there is no upper bound, and a very large value
+          # is how the cap is switched off.
           numericInput("stability_lim", "Stability limit (|target| cap)",
-                       value = 30, min = 1),
+                       value = unname(ORIGINAL_STABILITY_LIM[["MLE"]]), min = 1),
           if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
-            helpText(strong("Ignored:"), " ORIGINAL_PROB_ESTIMATE is TRUE in ",
-                     "dose_sim_v2.R, which fixes the cap at ",
-                     sprintf("%g for MLE and none for FMLE",
-                             ORIGINAL_STABILITY_LIM[["MLE"]]),
-                     " to reproduce the paper's Figure 3.")
+            helpText(strong("MLE only."), " ORIGINAL_PROB_ESTIMATE is TRUE in ",
+                     "dose_sim_v2.R, so this cap screens MLE replicates and ",
+                     "FMLE is left unscreened — that asymmetry is the paper's ",
+                     "rule and is not adjustable here. ",
+                     sprintf("Leave it at %g to reproduce Figure 3.",
+                             ORIGINAL_STABILITY_LIM[["MLE"]]))
           } else {
-            helpText("Discard replicates with any |target| above this. ",
-                     "Set to a very large number (e.g. 1e6) to disable.")
+            helpText("Discard replicates with any |target| above this, for ",
+                     "both methods. Set to a very large number (e.g. 1e6) to ",
+                     "disable.")
           },
           
           fluidRow(
@@ -301,19 +325,25 @@ ui <- fluidPage(
     mainPanel(
       width = 8,
       
-      # Outputs are a single flat tabset — no grouping level above the
-      # individual tabs. Each tab that used to rely on its group's shared
-      # helpText for paper-section context now carries that context itself.
       uiOutput("display_method_ui"),
 
-      # Output tabs are one flat tabset, assembled from two lists so the
-      # non-paper ones can be dropped wholesale. Built with do.call() rather
-      # than written literally because `tabsetPanel` takes its panels as ...,
-      # and c() flattens the two lists into that argument list.
+      # Output tabs, assembled from two lists so the non-paper ones can be
+      # dropped wholesale. Built with do.call() rather than written literally
+      # because `tabsetPanel` takes its panels as ..., and c() flattens the two
+      # lists into that argument list.
       #
-      # Order follows the paper: Figures 1-8 in sequence, then the OC table
-      # (Supplementary Materials in the paper, so it has no figure number),
-      # then everything EXTRA_OUTPUTS governs.
+      # Two levels deep. The two analytic figures need no run and stay at the
+      # top; the eight run outputs are grouped by WHAT IS BEING COMPARED —
+      # "CRM Simulation" is MLE against FMLE on the D-LORD (paper Section 3.2),
+      # "CRM vs Uniform" is one design against the other (Section 3.3, and
+      # every tab in it is empty unless the Uniform arm was run). Each tab
+      # still carries its own paper-section helpText rather than leaning on the
+      # group it now sits in, so nothing depends on the grouping to be read.
+      #
+      # Order follows the paper: Figures 1-8 in sequence, with the OC table
+      # (Supplementary Materials in the paper, so it has no figure number) at
+      # the end of the group whose figures it summarises, then everything
+      # EXTRA_OUTPUTS governs.
       do.call(tabsetPanel, c(
         list(id = "output_tabs"),
 
@@ -345,123 +375,143 @@ ui <- fluidPage(
           ),
 
           tabPanel(
-            "Pr(estimate exists)",
+            "CRM Simulation",
             br(),
-            if (isTRUE(EXISTENCE_LOOSE)) {
-              helpText(strong("Paper Section 3.2, Figure 3."), " Counting ",
-                       "whether an estimate came back at all: no separation ",
-                       "and monotone slopes, with the target doses not ",
-                       "consulted. Reads slightly higher than the published ",
-                       "figure for MLE. ", strong("N_Exists"), " is per ",
-                       "(method, n) and is not the ",
-                       strong("N_Ascertained"), " of the MLE vs FMLE tab, ",
-                       "which is per estimand.")
-            } else if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
-              helpText(strong("Paper Section 3.2, Figure 3."), " Original ",
-                       "acceptance rule, asymmetric by method: MLE needs no ",
-                       "separation, monotone slopes and every ",
-                       sprintf("|target| <= %g;", ORIGINAL_STABILITY_LIM[["MLE"]]),
-                       " FMLE needs monotone slopes only. ",
-                       strong("N_Exists"), " is per (method, n) and is not the ",
-                       strong("N_Ascertained"), " of the MLE vs FMLE tab, ",
-                       "which is per estimand.")
-            } else {
-              helpText(strong("Paper Section 3.2, Figure 3."), " Proportion of ",
-                       "replicates that converged, were monotone and stayed ",
-                       "within the stability limit — stricter than the paper's ",
-                       "rule, so it reads slightly lower.")
-            },
-            downloadButton("dl_existence_plot", "Download as PNG",
-                           class = "btn-sm"),
-            br(), br(),
-            plotOutput("existence_plot", height = "480px"),
-            br(),
-            DTOutput("existence_table")
+            div(class = "subtabs", tabsetPanel(
+              id = "sim_tabs",
+
+              tabPanel(
+                "Pr(estimate exists)",
+                br(),
+                if (isTRUE(EXISTENCE_LOOSE)) {
+                  helpText(strong("Paper Section 3.2, Figure 3."), " Counting ",
+                           "whether an estimate came back at all: no separation ",
+                           "and monotone slopes, with the target doses not ",
+                           "consulted. Reads slightly higher than the published ",
+                           "figure for MLE. ", strong("N_Exists"), " is per ",
+                           "(method, n) and is not the ",
+                           strong("N_Ascertained"), " of the MLE vs FMLE tab, ",
+                           "which is per estimand.")
+                } else if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
+                  # No number here: the cap is the Simulation tab's stability
+                  # limit and this text is built once at load, so it would go
+                  # stale the moment the user changed it. The plot's own
+                  # subtitle carries the value the run actually used.
+                  helpText(strong("Paper Section 3.2, Figure 3."), " MLE needs no ",
+                           "separation, monotone slopes and every |target| ",
+                           "within the ", strong("Stability limit"), " set on ",
+                           "the Simulation tab; FMLE needs monotone slopes ",
+                           "only. The subtitle below names the cap in force.")
+                } else {
+                  helpText(strong("Paper Section 3.2, Figure 3."), " Proportion of ",
+                           "replicates that converged, were monotone and stayed ",
+                           "within the stability limit — stricter than the paper's ",
+                           "rule, so it reads slightly lower.")
+                },
+                downloadButton("dl_existence_plot", "Download as PNG",
+                               class = "btn-sm"),
+                br(), br(),
+                plotOutput("existence_plot", height = "480px"),
+                br(),
+                DTOutput("existence_table")
+              ),
+
+              tabPanel(
+                "RMSE - theta",
+                br(),
+                helpText(strong("Paper Section 3.2, Figure 4."), " RMSE1 = sqrt(tr M) ",
+                         "and RMSE2 = (det M)^(1/8), M the empirical MSE matrix of ",
+                         "theta-hat over ", .kept_word(), " replicates."),
+                downloadButton("dl_rmse_theta_plot", "Download as PNG",
+                               class = "btn-sm"),
+                br(), br(),
+                plotOutput("rmse_theta_plot", height = "480px")
+              ),
+
+              tabPanel(
+                "RMSE - target doses",
+                br(),
+                helpText(strong("Paper Section 3.2, Figure 5."), " RMSE of the ",
+                         "plug-in MED / OBD / MTD estimates against total sample ",
+                         "size."),
+                downloadButton("dl_rmse_targets_plot", "Download as PNG",
+                               class = "btn-sm"),
+                br(), br(),
+                plotOutput("rmse_targets_plot", height = "480px")
+              ),
+
+              # The summaries behind the three figures above, so they close the
+              # group rather than trailing after the design comparison as they
+              # did when every output tab was a sibling.
+              tabPanel(
+                "MLE vs FMLE",
+                br(),
+                helpText(strong("Paper Section 3.2."), " Summaries behind Figures ",
+                         "3-5 (the paper puts these in its Supplementary Materials)."),
+                h4("Operating characteristics"),
+                helpText(strong("N_Exists / Pr_Exists"), " are per (method, n) — the ",
+                         "Figure 3 quantity. ", strong("N_Ascertained"), " is per ",
+                         "parameter: the denominator behind that row's Mean, ",
+                         "Rel_Bias, SD and RMSE. They differ only for MED and OBD, ",
+                         "whose plug-in estimates occasionally fail to solve, and ",
+                         "under the paper's rule only for FMLE — the MLE rule ",
+                         "already rejects a replicate with a missing target."),
+                downloadButton("dl_oc_csv", "Download OC table (CSV)",
+                               class = "btn-sm"),
+                br(), br(),
+                DTOutput("oc_table")
+              )
+            ))
           ),
 
           tabPanel(
-            "RMSE - theta",
+            "CRM vs Uniform",
             br(),
-            helpText(strong("Paper Section 3.2, Figure 4."), " RMSE1 = sqrt(tr M) ",
-                     "and RMSE2 = (det M)^(1/8), M the empirical MSE matrix of ",
-                     "theta-hat over ", .kept_word(), " replicates."),
-            downloadButton("dl_rmse_theta_plot", "Download as PNG",
-                           class = "btn-sm"),
-            br(), br(),
-            plotOutput("rmse_theta_plot", height = "480px")
-          ),
+            div(class = "subtabs", tabsetPanel(
+              id = "designs_tabs",
 
-          tabPanel(
-            "RMSE - target doses",
-            br(),
-            helpText(strong("Paper Section 3.2, Figure 5."), " RMSE of the ",
-                     "plug-in MED / OBD / MTD estimates against total sample ",
-                     "size."),
-            downloadButton("dl_rmse_targets_plot", "Download as PNG",
-                           class = "btn-sm"),
-            br(), br(),
-            plotOutput("rmse_targets_plot", height = "480px")
-          ),
+              tabPanel(
+                "Pr(exists) - designs",
+                br(),
+                helpText(strong("Paper Section 3.3, Figure 6."), " Probability of ",
+                         "finite estimates, D-LORD vs Uniform design. Needs ",
+                         strong("Run the Uniform design"), " on the Simulation ",
+                         "tab; the paper uses FMLE only."),
+                downloadButton("dl_existence_designs_plot", "Download as PNG",
+                               class = "btn-sm"),
+                br(), br(),
+                uiOutput("existence_designs_plot_note"),
+                plotOutput("existence_designs_plot", height = "520px")
+              ),
 
-          tabPanel(
-            "Pr(exists) - designs",
-            br(),
-            helpText(strong("Paper Section 3.3, Figure 6."), " Probability of ",
-                     "finite estimates, D-LORD vs Uniform design. Needs ",
-                     strong("Run the Uniform design"), " on the Simulation ",
-                     "tab; the paper uses FMLE only."),
-            downloadButton("dl_existence_designs_plot", "Download as PNG",
-                           class = "btn-sm"),
-            br(), br(),
-            uiOutput("existence_designs_plot_note"),
-            plotOutput("existence_designs_plot", height = "520px")
-          ),
+              tabPanel(
+                "RMSE theta - designs",
+                br(),
+                helpText(strong("Paper Section 3.3, Figure 7."), " RMSE1 and RMSE2 ",
+                         "of theta-hat, D-LORD vs Uniform design. Needs ",
+                         strong("Also run the Uniform design"), " on the Simulation ",
+                         "tab; the paper uses FMLE only."),
+                downloadButton("dl_rmse_theta_designs_plot", "Download as PNG",
+                               class = "btn-sm"),
+                br(), br(),
+                uiOutput("rmse_theta_designs_plot_note"),
+                plotOutput("rmse_theta_designs_plot", height = "520px")
+              ),
 
-          tabPanel(
-            "RMSE theta - designs",
-            br(),
-            helpText(strong("Paper Section 3.3, Figure 7."), " RMSE1 and RMSE2 ",
-                     "of theta-hat, D-LORD vs Uniform design. Needs ",
-                     strong("Also run the Uniform design"), " on the Simulation ",
-                     "tab; the paper uses FMLE only."),
-            downloadButton("dl_rmse_theta_designs_plot", "Download as PNG",
-                           class = "btn-sm"),
-            br(), br(),
-            uiOutput("rmse_theta_designs_plot_note"),
-            plotOutput("rmse_theta_designs_plot", height = "520px")
-          ),
-
-          tabPanel(
-            "RMSE targets - designs",
-            br(),
-            helpText(strong("Paper Section 3.3, Figure 8."), " RMSE of the ",
-                     "plug-in MED / OBD / MTD estimates, D-LORD vs Uniform ",
-                     "design. Needs ", strong("Also run the Uniform design"),
-                     " on the Simulation tab; the paper uses FMLE only."),
-            downloadButton("dl_rmse_targets_designs_plot", "Download as PNG",
-                           class = "btn-sm"),
-            br(), br(),
-            uiOutput("rmse_targets_designs_plot_note"),
-            plotOutput("rmse_targets_designs_plot", height = "520px")
-          ),
-
-          tabPanel(
-            "MLE vs FMLE",
-            br(),
-            helpText(strong("Paper Section 3.2."), " Summaries behind Figures ",
-                     "3-5 (the paper puts these in its Supplementary Materials)."),
-            h4("Operating characteristics"),
-            helpText(strong("N_Exists / Pr_Exists"), " are per (method, n) — the ",
-                     "Figure 3 quantity. ", strong("N_Ascertained"), " is per ",
-                     "parameter: the denominator behind that row's Mean, ",
-                     "Rel_Bias, SD and RMSE. They differ only for MED and OBD, ",
-                     "whose plug-in estimates occasionally fail to solve, and ",
-                     "under the paper's rule only for FMLE — the MLE rule ",
-                     "already rejects a replicate with a missing target."),
-            downloadButton("dl_oc_csv", "Download OC table (CSV)",
-                           class = "btn-sm"),
-            br(), br(),
-            DTOutput("oc_table")
+              tabPanel(
+                "RMSE targets - designs",
+                br(),
+                helpText(strong("Paper Section 3.3, Figure 8."), " RMSE of the ",
+                         "plug-in MED / OBD / MTD estimates, D-LORD vs Uniform ",
+                         "design. Needs ", strong("Also run the Uniform design"),
+                         " on the Simulation tab; the paper uses FMLE only."),
+                downloadButton("dl_rmse_targets_designs_plot", "Download as PNG",
+                               class = "btn-sm"),
+                br(), br(),
+                uiOutput("rmse_targets_designs_plot_note"),
+                plotOutput("rmse_targets_designs_plot", height = "520px")
+              )
+            ))
           )
         ),
 

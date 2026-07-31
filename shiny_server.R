@@ -428,9 +428,15 @@ server <- function(input, output, session) {
     c(band_range = "π curves - empirical")   # must match the tabPanel title
   )
 
-  # Where to navigate for a field, as a (tabset id -> tab title) pair. Both the
-  # input tabs and the output tabs are flat tabsets, so every tracked field —
-  # `band_range` included — resolves to a single updateTabsetPanel() call.
+  # Where to navigate for a field, as an ordered (tabset id -> tab title) path,
+  # outermost first: updateTabsetPanel() reaches ONE tabset per call, so a tab
+  # nested inside a group needs the group selected too.
+  #
+  # Every tracked field currently resolves to a single pair. The output tabset
+  # gained two groups ("CRM Simulation", "CRM vs Uniform"), but the only output
+  # tab any field maps to is `band_range` -> "π curves - empirical", which is
+  # governed by EXTRA_OUTPUTS and still sits at the top level. A field mapping
+  # to a grouped tab would need its group prepended here.
   HIST_TAB_PATH <- function(field) {
     tab <- unname(HIST_TAB[field])   # [ not [[ : unmapped -> NA, no error
     if (is.na(tab)) return(character(0))
@@ -1342,8 +1348,10 @@ server <- function(input, output, session) {
         # that model's table (paper Figure 2). Defaults are the D-LORDs, so out
         # of the box this is the paper's optimality confirmation; edit a table
         # and the curve rising above 0 is the honest answer that the design you
-        # entered is not D-optimal. A model whose table is unusable loses its
-        # panel and is named in the caption, rather than sinking the whole grid.
+        # entered is not D-optimal. A model that cannot be drawn at all — an
+        # unusable table, or a theta whose efficacy information has a pole
+        # inside the domain — keeps its panel and prints the reason there,
+        # rather than vanishing or sinking the whole grid.
         plot_sensitivity_grid(
           theta_true = theta, x_L = x_L, x_U = x_U,
           Gamma = Gamma, Delta = input$Delta %||% 0.2,
@@ -1386,6 +1394,11 @@ server <- function(input, output, session) {
     theta_true   = NULL,
     true_targets = NULL,
     model        = default_model,
+    # The |target| cap this run was given. Held here rather than read from
+    # input$stability_lim at draw time because the input is live: editing the
+    # box after a run must not relabel a figure that was produced under the old
+    # value. Under ORIGINAL_PROB_ESTIMATE it is the MLE-only cap.
+    stability_lim = NULL,
     # Populated only by a Model Comparison run: per-model results plus the
     # model-tagged frames the grid plots consume. NULL in single-model mode,
     # which is how the renderers below tell the two apart.
@@ -1797,6 +1810,7 @@ server <- function(input, output, session) {
             results_rv$theta_true   <- inp$theta_true
             results_rv$model        <- CMP_KEY
             results_rv$true_targets <- targets_by_model[[usable[1]]]
+            results_rv$stability_lim <- input$stability_lim
             # Any exclusion was already reported at the point it was decided
             # (unsolvable target doses, or an unusable design table), with the
             # specific reason — no second, vaguer notification here.
@@ -1835,6 +1849,7 @@ server <- function(input, output, session) {
               inp$theta_true, Gamma = input$Gamma, Delta = input$Delta,
               model = input$cr_model
             )
+            results_rv$stability_lim <- input$stability_lim
           }
 
           # ---- Section 3.3 (Figures 6-8): Optimal vs Uniform ----------------
@@ -1918,6 +1933,11 @@ server <- function(input, output, session) {
   
   oc_display       <- reactive(filter_methods(results_rv$oc))
   results_display  <- reactive(filter_methods(results_rv$combined))
+
+  # The |target| cap to LABEL a figure with: the one the plotted run used, not
+  # whatever is in the box right now. Falls back to the live input before the
+  # first run, when there is no figure to mislabel anyway.
+  run_stability_lim <- reactive(results_rv$stability_lim %||% input$stability_lim)
   
   # ---- OC table ----
   output$oc_table <- renderDT({
@@ -2096,8 +2116,9 @@ server <- function(input, output, session) {
 
   output$existence_plot <- renderPlot({
     d <- existence_df()
-    if (cmp_results() && "model" %in% names(d)) plot_existence_grid(d)
-    else plot_existence(d, results_rv$model)
+    if (cmp_results() && "model" %in% names(d))
+      plot_existence_grid(d, run_stability_lim())
+    else plot_existence(d, results_rv$model, run_stability_lim())
   })
 
   output$existence_table <- renderDT({
@@ -2136,7 +2157,7 @@ server <- function(input, output, session) {
 
   output$existence_designs_plot <- renderPlot({
     req(design_cmp_df("exist_all"))
-    plot_existence_designs(design_cmp_df("exist_all"))
+    plot_existence_designs(design_cmp_df("exist_all"), run_stability_lim())
   })
 
   output$rmse_theta_designs_plot <- renderPlot({
@@ -2153,7 +2174,9 @@ server <- function(input, output, session) {
     filename = function() paste0("fig6_existence_designs_", Sys.Date(), ".png"),
     content  = function(file) {
       req(design_cmp_df("exist_all"))
-      ggsave(file, plot_existence_designs(design_cmp_df("exist_all")),
+      ggsave(file,
+             plot_existence_designs(design_cmp_df("exist_all"),
+                                    run_stability_lim()),
              width = 12, height = 5, dpi = 150)
     }
   )
@@ -2196,7 +2219,9 @@ server <- function(input, output, session) {
   output$dl_existence_plot <- downloadHandler(
     filename = function() paste0("pr_estimate_exists_", Sys.Date(), ".png"),
     content  = function(file) {
-      ggsave(file, plot_existence(existence_df(), results_rv$model),
+      ggsave(file,
+             plot_existence(existence_df(), results_rv$model,
+                            run_stability_lim()),
              width = 9, height = 5.5, dpi = 150)
     }
   )
@@ -2394,19 +2419,24 @@ server <- function(input, output, session) {
                           function(d) compute_rmse_theta(d, results_rv$theta_true))
     oc_df    <- results_rv$oc
     dc       <- results_rv$design_cmp
+    # The cap the run used, for the figure subtitles. report_payload() reads
+    # run_stability_lim() again for the settings row — `lim` is local to this
+    # function and is not in scope there.
+    lim      <- run_stability_lim()
 
     list(
       plots = list(
         pi           = safe(pi_theoretical_reactive()),
         get          = safe(sensitivity_reactive()),
-        existence    = safe(if (grid) plot_existence_grid(exist_df)
-                            else plot_existence(exist_df, results_rv$model)),
+        existence    = safe(if (grid) plot_existence_grid(exist_df, lim)
+                            else plot_existence(exist_df, results_rv$model,
+                                                lim)),
         rmse_theta   = safe(if (grid) plot_rmse_theta_grid(rmse_df)
                             else plot_rmse_theta(rmse_df, results_rv$model)),
         rmse_targets = safe(if (grid) plot_rmse_targets_grid(oc_df)
                             else plot_rmse_targets(oc_df, results_rv$model)),
         existence_designs    = safe(if (!is.null(dc))
-                                      plot_existence_designs(dc$exist_all)),
+                                      plot_existence_designs(dc$exist_all, lim)),
         rmse_theta_designs   = safe(if (!is.null(dc))
                                       plot_rmse_theta_designs(dc$rmse_all)),
         rmse_targets_designs = safe(if (!is.null(dc))
@@ -2446,7 +2476,10 @@ server <- function(input, output, session) {
         theta = results_rv$theta_true, Gamma = input$Gamma, Delta = input$Delta,
         x_L = input$x_L, x_U = input$x_U, n_sizes = run$n_sizes,
         N_sim = input$N_sim, seed = input$seed, methods = run$methods,
-        workers = run$workers, stability_lim = input$stability_lim,
+        # run_stability_lim(), not input$stability_lim: the settings row must
+        # report the cap the run used, which is also what report_figures()
+        # labelled the figures with.
+        workers = run$workers, stability_lim = run_stability_lim(),
         run_uniform = run$want_uniform, uniform_k = input$uniform_k
       ),
       designs = run$designs,
@@ -2533,12 +2566,16 @@ server <- function(input, output, session) {
         # The three names are pagedown's own defaults, which listing `css` at
         # all would otherwise replace.
         #
-        # rmarkdown scans the RAW .Rmd with pandoc before knitting, to find
-        # resources worth copying to intermediates_dir. That scan meets the R
-        # chunk source, reads a `rd$inputs$N_sim`-style pair of dollar signs as
-        # inline math and logs "[WARNING] Could not convert TeX math". It is
-        # noise from a pre-pass, not a problem with the document: the knitted
-        # markdown contains no such text and the equations render correctly.
+        # Because intermediates_dir is set, rmarkdown scans the RAW .Rmd with
+        # pandoc before knitting, to find resources worth copying there. Pandoc
+        # cannot parse a knitr chunk header like `{r notes, results = "asis"}`
+        # as a code-block attribute list, so it does not treat that fence as
+        # code and reads the body as markdown — where `rd$inputs$N_sim < 5000`
+        # is a pair of dollar signs around text that is not valid TeX, and it
+        # logs "[WARNING] Could not convert TeX math ...". Pure pre-pass noise:
+        # the knitted markdown never contains that text and the PDF is correct.
+        # The two `notes` chunks now use [[ ]] so nothing is emitted at all;
+        # keep them dollar-free, or the warnings come back.
         html <- rmarkdown::render(
           input             = normalizePath(tpl, winslash = "/"),
           output_file       = "report.html",

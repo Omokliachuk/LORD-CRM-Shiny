@@ -46,10 +46,12 @@ suppressPackageStartupMessages({
 #               dose still counts as converged (its NA is dropped later by the
 #               na.rm/complete.cases guards in the OC and RMSE code).
 #
-#           The `stability_lim` argument to run_simulation() is IGNORED in this
-#           mode; ORIGINAL_STABILITY_LIM below supplies the fixed per-method
-#           caps instead, so the app's stability-limit input cannot silently
-#           perturb a figure meant to match the paper.
+#           What is FIXED in this mode is the ASYMMETRY, not the threshold.
+#           ORIGINAL_STABILITY_LIM below declares which methods are capped at
+#           all — MLE yes, FMLE no — and seeds the app's input with the paper's
+#           30; the number itself still arrives as run_simulation()'s
+#           `stability_lim`, so the cap can be explored without giving FMLE a
+#           screening the original never applied to it.
 #
 #   FALSE — the app's own stricter, method-symmetric rule: converged AND
 #           monotone AND no NA target AND every |target| <= stability_lim, with
@@ -61,8 +63,15 @@ suppressPackageStartupMessages({
 # same replicates.
 ORIGINAL_PROB_ESTIMATE <- TRUE
 
-# Per-method |target| caps used when ORIGINAL_PROB_ESTIMATE is TRUE. Inf means
-# "no cap", matching the commented-out block in the original FMLE script.
+# Which methods are screened on their target doses when ORIGINAL_PROB_ESTIMATE
+# is TRUE, and the default cap for the one that is. Inf means "no NA-target test
+# and no cap", matching the commented-out block in the original FMLE script.
+#
+# Only the FINITENESS of each entry is structural — that is the paper's
+# asymmetry and passes_filter() reads it as a yes/no. The MLE number is a
+# default: it seeds the app's "Stability limit" input, and the value actually
+# applied is whatever run_simulation() is passed. Leave it at the paper's 30 to
+# reproduce Figure 3.
 ORIGINAL_STABILITY_LIM <- c(MLE = 30, FMLE = Inf)
 
 # =============================================================================
@@ -275,8 +284,9 @@ generate_data <- function(theta_true, x_k, n_k, model = "M1") {
 #'
 #' @param theta_est  Estimated parameter vector
 #' @param targets    Named numeric(3) from get_target_doses()
-#' @param stability_limit  Absolute cap on target dose values. Ignored when
-#'   ORIGINAL_PROB_ESTIMATE is TRUE (ORIGINAL_STABILITY_LIM is used instead).
+#' @param stability_limit  Absolute cap on target dose values. Applies to both
+#'   methods normally; under ORIGINAL_PROB_ESTIMATE it applies to MLE only,
+#'   because FMLE is unscreened there (see ORIGINAL_STABILITY_LIM).
 #' @param method     "MLE" or "FMLE". Required in original mode, where the
 #'   acceptance rule differs between the two.
 #' @return TRUE if estimates are acceptable
@@ -286,15 +296,18 @@ passes_filter <- function(theta_est, targets, stability_limit = Inf,
 
   if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
     # FMLE in the original applied no target-dose test at all: NA targets and
-    # arbitrarily large ones both counted as converged.
+    # arbitrarily large ones both counted as converged. MLE applied both, at a
+    # cap of 30. ORIGINAL_STABILITY_LIM decides only WHICH of those two happens
+    # here — the threshold is the caller's, so a user who moves the app's
+    # stability limit moves the MLE curve and leaves FMLE alone, exactly as the
+    # asymmetry requires.
     if (is.null(method) || !method %in% names(ORIGINAL_STABILITY_LIM)) {
       stop("passes_filter(): `method` must be \"MLE\" or \"FMLE\" when ",
            "ORIGINAL_PROB_ESTIMATE is TRUE.")
     }
-    cap <- ORIGINAL_STABILITY_LIM[[method]]
-    if (!is.finite(cap))                                 return(TRUE)
+    if (!is.finite(ORIGINAL_STABILITY_LIM[[method]]))     return(TRUE)
     if (any(is.na(targets)))                             return(FALSE)
-    return(!any(abs(targets) > cap))
+    return(!any(abs(targets) > stability_limit))
   }
 
   if (any(is.na(targets)))                               return(FALSE)
@@ -810,6 +823,29 @@ dlord_logdet <- function(x, rho, theta, model = "M1") {
 #' @param max_iter   Iteration cap for the multiplicative updates
 #' @param w_tol      Weights below this are pruned from the support
 #' @param merge_tol  Support points closer than this (in x) are merged
+#' Dose at which a bounded-support efficacy link starts carrying information
+#'
+#' M3's G(z) = 1 - e^{-z} is defined only for z > 0, and the per-observation
+#' efficacy information g^2 / (G(1-G)) diverges like 1/(z - z_lower) as z falls
+#' to that boundary. This returns the dose where z hits it — the location of
+#' that pole — or NA when the link's support is unbounded (M1, M2, M4) or
+#' theta2 <= 0 makes the dose-to-z map non-increasing.
+#'
+#' Shared by solve_dlord(), which refuses to return a design when the pole lies
+#' inside the restricted domain, and by plot_sensitivity_grid(), which reaches
+#' the same theta with designs supplied by the caller and so never runs the
+#' solver's check. Keep them on this one definition: a panel drawn through the
+#' pole is not a wrong-looking design, it is an undefined quantity.
+#'
+#' @param theta Parameter vector length-4
+#' @param model CR efficacy model: "M1".."M4"
+#' @return the dose, or NA_real_ when no such boundary exists
+.link_support_dose <- function(theta, model = "M1") {
+  m <- resolve_model(model)
+  if (!is.finite(m$z_lower) || !isTRUE(theta[2] > 0)) return(NA_real_)
+  (m$z_lower - theta[1]) / theta[2]
+}
+
 #' @return list(x, rho, logdet, mtd, max_phi) — max_phi is the GET residual,
 #'         which is ~0 for a verified-optimal design and > 0 if the solver
 #'         failed to converge (callers should surface that rather than trust it)
@@ -834,8 +870,8 @@ solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
   # own nominal theta is unaffected: its boundary sits at d = -1.51, below
   # x_L = -1.20, leaving G >= 0.16 across the whole design space.)
   m_reg <- resolve_model(model)
-  if (is.finite(m_reg$z_lower) && isTRUE(theta_true[2] > 0)) {
-    d_c <- (m_reg$z_lower - theta_true[1]) / theta_true[2]
+  d_c   <- .link_support_dose(theta_true, model)
+  if (!is.na(d_c)) {
     if (d_c >= mtd)
       stop(structure(class = c("dlord_illposed", "error", "condition"), list(
         message = sprintf(paste0(
@@ -1293,8 +1329,12 @@ plot_targets <- function(results, oc, true_targets, xlim_range = c(-5, 12)) {
 #' Single source of truth so plot_existence(), plot_existence_grid() and the UI
 #' can never drift from what passes_filter() is actually doing.
 #'
+#' @param stability_lim The |target| cap the run actually used, for the
+#'   subtitle. Defaults to the paper's 30 so the analysis scripts and any other
+#'   caller that does not track it still print something true of a default run;
+#'   the app passes the value its run was given.
 #' @return list(title, subtitle)
-.existence_labels <- function() {
+.existence_labels <- function(stability_lim = ORIGINAL_STABILITY_LIM[["MLE"]]) {
   # EXISTENCE_LOOSE decides the rule; ORIGINAL_PROB_ESTIMATE only matters for
   # the strict one, since the loose rule is the same either way.
   if (isTRUE(EXISTENCE_LOOSE)) {
@@ -1311,7 +1351,7 @@ plot_targets <- function(results, oc, true_targets, xlim_range = c(-5, 12)) {
       title    = "Pr(estimate exists)",
       subtitle = paste0(
         "MLE = no separation & monotone & all |targets| <= ",
-        ORIGINAL_STABILITY_LIM[["MLE"]],
+        format(stability_lim, trim = TRUE),
         "; FMLE = monotone only")
     )
   } else {
@@ -1333,9 +1373,11 @@ plot_targets <- function(results, oc, true_targets, xlim_range = c(-5, 12)) {
 #'
 #' @param exist_df data.frame from compute_existence()
 #' @param model    CR efficacy model key, for the title (optional)
+#' @param stability_lim The |target| cap the run used, named in the subtitle
 #' @return ggplot object
-plot_existence <- function(exist_df, model = NULL) {
-  lab <- .existence_labels()
+plot_existence <- function(exist_df, model = NULL,
+                           stability_lim = ORIGINAL_STABILITY_LIM[["MLE"]]) {
+  lab <- .existence_labels(stability_lim)
   exist_df <- .fig3_prep(exist_df)
   ggplot(exist_df, aes(x = n, y = .pr, colour = method, group = method)) +
     .n_curve_layers(exist_df$n) +
@@ -1793,35 +1835,90 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
   if (is.null(designs))
     designs <- solve_dlord_all(theta_true, x_L, Gamma, models)
 
-  ok <- models[vapply(models, function(mk) is.null(designs[[mk]]$error), logical(1))]
-  if (length(ok) == 0)
-    stop(structure(class = c("dlord_illposed", "error", "condition"), list(
-      message = paste("No D-optimal design exists for any of the four efficacy",
-                      "models at this theta, so no sensitivity grid can be drawn."),
-      call = NULL)))
+  # Two separate reasons a model loses its panel.
+  #
+  # `$error` is a design-table problem the caller already diagnosed. The second
+  # is a property of theta alone: if the efficacy link's support boundary falls
+  # inside [x_L, MTD], phi has a POLE there, and the curve is not a design that
+  # merely fails the theorem — it is an undefined quantity. Drawn anyway it
+  # peaks at whatever the plotting grid happens to sample near the pole (88,831
+  # at 4,001 points, 22,500 at 400) and, on the shared y-axis, squashes the
+  # other three panels flat. solve_dlord() refuses such a theta outright, but
+  # this function is also called with designs supplied by the caller — the app
+  # passes the editable tables — so the test has to be repeated here.
+  illposed <- vapply(models, function(mk) {
+    d_c <- .link_support_dose(theta_true, mk)
+    !is.na(d_c) && d_c > x_L
+  }, logical(1), USE.NAMES = FALSE)
+  usable <- vapply(models, function(mk) is.null(designs[[mk]]$error),
+                   logical(1), USE.NAMES = FALSE)
+  ok <- models[usable & !illposed]
 
-  curves <- do.call(rbind, lapply(ok, function(mk) {
+  # Why each undrawable model is undrawable, in its own words. The panel is
+  # KEPT and carries this text: a missing panel reads as a plotting failure and
+  # leaves the reader counting facets to work out which model went, whereas an
+  # empty panel that says why is the answer to the question they were asking.
+  reason <- setNames(rep(NA_character_, length(models)), models)
+  for (i in seq_along(models)) {
+    mk <- models[i]
+    if (illposed[i]) {
+      reason[mk] <- sprintf(paste(
+        "No D-optimal design exists at this theta. The %s link carries no",
+        "efficacy information below d = %.3f and its information diverges",
+        "there; that dose is inside [%.2f, MTD], so |M| is unbounded above",
+        "and phi has a pole rather than a maximum. Lower theta1/theta2 to",
+        "push it to or below d_min, or choose another efficacy model."),
+        resolve_model(mk)$label, .link_support_dose(theta_true, mk), x_L)
+    } else if (!usable[i]) {
+      reason[mk] <- sprintf(paste(
+        "This model's design table cannot be used: %s. Fix it on the",
+        "CR Model doses tab and the panel will draw."), designs[[mk]]$error)
+    }
+  }
+
+  empty_curve <- data.frame(model_lab = character(0), d = numeric(0),
+                            phi = numeric(0))
+  bind <- function(parts) if (length(parts)) do.call(rbind, parts) else empty_curve
+
+  curves <- bind(lapply(ok, function(mk) {
     d  <- designs[[mk]]
     gr <- seq(x_L, d$mtd, length.out = 400)
     data.frame(model_lab = .model_facet(mk), d = gr,
                phi = sensitivity_function(gr, d, theta_true, mk))
   }))
-  pts <- do.call(rbind, lapply(ok, function(mk) {
+  pts <- bind(lapply(ok, function(mk) {
     d <- designs[[mk]]
     data.frame(model_lab = .model_facet(mk), d = d$x,
                phi = sensitivity_function(d$x, d, theta_true, mk))
   }))
-  mtds <- do.call(rbind, lapply(ok, function(mk)
+  mtds <- if (length(ok)) do.call(rbind, lapply(ok, function(mk)
     data.frame(model_lab = .model_facet(mk), mtd = designs[[mk]]$mtd)))
+  else data.frame(model_lab = character(0), mtd = numeric(0))
 
   # Shared y-range across facets, tracking the true maximum so a design that
   # fails the theorem is visible rather than clipped (same rule as the
-  # single-model plot).
-  phi_hi <- max(curves$phi, na.rm = TRUE)
-  y_lo   <- min(-1.2, 1.15 * min(curves$phi, na.rm = TRUE))
-  y_hi   <- max(0.3, 0.15 * abs(y_lo), 1.1 * phi_hi)
+  # single-model plot). With nothing drawable the range is arbitrary — it only
+  # has to give the explanatory text somewhere to sit.
+  if (nrow(curves) == 0) {
+    phi_hi <- 0; y_lo <- -1.2; y_hi <- 0.3
+  } else {
+    phi_hi <- max(curves$phi, na.rm = TRUE)
+    y_lo   <- min(-1.2, 1.15 * min(curves$phi, na.rm = TRUE))
+    y_hi   <- max(0.3, 0.15 * abs(y_lo), 1.1 * phi_hi)
+  }
 
-  bad <- models[!models %in% ok]
+  bad <- models[!is.na(reason)]
+  # Wrapped here rather than left to the device: geom_text draws a string
+  # literally, so an unwrapped sentence runs off both sides of the panel.
+  notes <- if (length(bad))
+    data.frame(model_lab = vapply(bad, .model_facet, character(1)),
+               d     = (x_L + x_U) / 2,
+               phi   = (y_lo + y_hi) / 2,
+               label = vapply(reason[bad], function(s)
+                 paste(strwrap(s, width = 44), collapse = "\n"), character(1)),
+               stringsAsFactors = FALSE)
+  else NULL
+
   ggplot(curves, aes(x = d, y = phi)) +
     geom_hline(yintercept = 0, linetype = "dashed", colour = "grey30") +
     geom_vline(xintercept = c(x_L, x_U), linewidth = 0.5) +
@@ -1831,16 +1928,26 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
     geom_point(data = pts, shape = 17, size = 3) +
     geom_text(data = pts, aes(label = sprintf("%.2f", d)),
               vjust = -1.0, size = 2.6) +
-    facet_wrap(~ model_lab, ncol = 2) +
+    # geom_label, not geom_text: the note sits mid-panel, where the dashed
+    # zero line and the gridlines run straight through it. The white box is
+    # borderless (label.size = 0) so it reads as text, not as a callout.
+    {if (!is.null(notes))
+      geom_label(data = notes, aes(label = label), size = 2.7,
+                 lineheight = 1.15, colour = "#b9770e", fontface = "italic",
+                 fill = "white", label.size = 0, label.padding = unit(0.4, "lines"))} +
+    facet_wrap(~ model_lab, ncol = 2, drop = FALSE) +
     coord_cartesian(ylim = c(y_lo, y_hi)) +
     labs(
       title = "GET Sensitivity Functions — D-LORD per contingent response model",
       subtitle = paste("Each panel uses that model's OWN D-LORD.",
                        "φ(d) ≤ 0 on [d_min, MTD], = 0 at ▲ support points."),
+      # The per-model reason is printed INSIDE its own panel, so the caption
+      # only names which models are affected — enough to see at a glance that
+      # something is missing without repeating the explanation twice.
       caption = paste(c(
-        if (length(bad)) sprintf("No D-optimal design exists for %s at this theta; %s omitted.",
+        if (length(bad)) sprintf("%s: no curve — see %s panel.",
                                  paste(bad, collapse = ", "),
-                                 if (length(bad) == 1) "that panel is" else "those panels are"),
+                                 if (length(bad) == 1) "that" else "each"),
         if (phi_hi > 1e-4) sprintf("WARNING: max phi = %.3g > 0 — a design shown here is NOT D-optimal.", phi_hi)
       ), collapse = "\n"),
       x = "Log-Dose", y = expression(phi(d))
@@ -1853,8 +1960,10 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
 #'
 #' @param exist_all data.frame from compute_existence() per model, row-bound
 #'                  with a `model` column added
-plot_existence_grid <- function(exist_all) {
-  lab <- .existence_labels()
+#' @param stability_lim The |target| cap the run used, named in the subtitle
+plot_existence_grid <- function(exist_all,
+                                stability_lim = ORIGINAL_STABILITY_LIM[["MLE"]]) {
+  lab <- .existence_labels(stability_lim)
   df <- .fig3_prep(exist_all) |>
     filter(is.finite(.pr)) |>
     mutate(model_lab = vapply(model, .model_facet, character(1)),
@@ -1962,8 +2071,10 @@ DESIGN_LEVELS <- c("Optimal", "Uniform")
 #'
 #' @param exist_all data.frame from compute_existence() per (model, design),
 #'                  row-bound with `model` and `design` columns added
-plot_existence_designs <- function(exist_all) {
-  lab <- .existence_labels()
+#' @param stability_lim The |target| cap the run used, named in the subtitle
+plot_existence_designs <- function(exist_all,
+                                   stability_lim = ORIGINAL_STABILITY_LIM[["MLE"]]) {
+  lab <- .existence_labels(stability_lim)
   df <- .fig3_prep(exist_all) |>
     filter(is.finite(.pr)) |>
     mutate(model_lab = vapply(model, .model_facet, character(1)),
