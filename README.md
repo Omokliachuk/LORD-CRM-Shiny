@@ -162,10 +162,9 @@ headlessly from a saved payload without starting Shiny.
 
 ## Reproducing the published figures
 
-Load the scenario **Scenario A – M1-M4** and
-run. That reproduces Figures 1–5. For Figures 6–8 also tick **Also run the
-Uniform design**; the paper uses FMLE only for those three.
-The paper uses 5,000 replicates; the app defaults to 200 for interactive use.
+Load the scenario **Scenario A – M1-M4** and run. That reproduces Figures 1 through 8. 
+For Figures 6-8, the paper uses FMLE only; **Scenario A – M1-M4** runs both MLE and FMLE. 
+
 
 ### Reproducibility
 
