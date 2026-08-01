@@ -162,8 +162,7 @@ headlessly from a saved payload without starting Shiny.
 
 ## Reproducing the published figures
 
-Load the scenario **A – realistic – M1-M4**, set the Monte Carlo replicates to
-5,000 on the Simulation tab, keep the sample sizes at `30, 45, 60, 90`, and
+Load the scenario **Scenario A – M1-M4** and
 run. That reproduces Figures 1–5. For Figures 6–8 also tick **Also run the
 Uniform design**; the paper uses FMLE only for those three.
 The paper uses 5,000 replicates; the app defaults to 200 for interactive use.

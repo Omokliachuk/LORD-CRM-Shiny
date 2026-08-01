@@ -19,8 +19,7 @@ rho_M4,"0.291313, 0.459285, 0.249402"
 n_vals,"30, 45, 60, 90"
 N_sim,5000
 method,"MLE, FMLE"
-run_uniform,FALSE
+run_uniform,TRUE
 uniform_k,5
 stability_lim,30
 seed,42
-band_range,"0.05, 0.95"

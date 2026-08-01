@@ -23,8 +23,8 @@
 # alone leaves every template invisible to `git add`.
 !Reports/_templates/
 !Reports/_templates/**
-!Reports/Scenario A - realistic - M1.pdf
-!Reports/Scenario A - realistic - M1-M4.pdf
+!Reports/Scenario A - M1.pdf
+!Reports/Scenario A - M1-M4.pdf
 
 # Shiny_v1/ is deliberately NOT un-ignored: it is a local working copy of the
 # previous version, kept on disk for reference but out of the repository. It
