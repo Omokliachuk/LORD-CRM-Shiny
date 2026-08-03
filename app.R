@@ -31,7 +31,7 @@ source("shiny_deps.R", local = TRUE, echo = FALSE)
 #
 # Defined HERE rather than in shiny_const.R because it must exist before
 # shiny_ui.R is sourced, and shiny_const.R is itself one of the sourced files.
-# (ORIGINAL_PROB_ESTIMATE lives in dose_sim_v2.R instead: it changes what the
+# (The acceptance rule lives in dose_sim_v2.R instead: it changes what the
 # engine computes, not what the app displays.)
 EXTRA_OUTPUTS <- FALSE
 

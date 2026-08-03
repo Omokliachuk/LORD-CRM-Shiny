@@ -155,15 +155,8 @@ kt(data.frame(
             paste(rd$inputs$methods, collapse = ", "),
             as.character(rd$inputs$seed),
             as.character(rd$inputs$workers),
-            if (isTRUE(rd$meta$original_prob))
-              sprintf("%s, MLE only (FMLE unscreened, per the paper's rule)",
-                      format(rd$inputs$stability_lim))
-            else format(rd$inputs$stability_lim),
-            if (isTRUE(rd$meta$existence_loose))
-              "Figure 3 counts an estimate existing, without the target-dose screening"
-            else if (isTRUE(rd$meta$original_prob))
-              "Figure 3 counts the paper's rule, asymmetric by method"
-            else "Figure 3 counts the app's stricter, method-symmetric rule",
+            sprintf("%s, both methods", format(rd$inputs$stability_lim)),
+            "Finite estimate & monotone & all targets present and capped",
             rd$meta$r_version)
 ), "Simulation settings for this run.")
 ```
@@ -204,7 +197,7 @@ rd$plots$existence
 
 ::: {.fit}
 ```{r tab-exist}
-kt(rd$tables$existence, exist_caption(rd$meta$existence_loose, "model, "))
+kt(rd$tables$existence, exist_caption("model, "))
 ```
 :::
 
@@ -232,9 +225,9 @@ rd$plots$rmse_targets
 ```{r tab-oc, results = "asis"}
 cat(oc_table_html(
   rd$tables$oc,
-  paste("Full summary behind Figures 3-5. N_EXISTS / PR_EXIST are per (method,",
-        "sample size); N_ASCERTAINED is per estimand and is the denominator",
-        "behind that column's MEAN, SD, REL_BIAS and RMSE.")))
+  paste("Full summary behind Figures 3-5. N_ASCERTAINED / PR_ASCERTAINED are",
+        "per (method, sample size) and are the denominator behind every",
+        "MEAN, SD, REL_BIAS and RMSE on the row.")))
 ```
 
 # Notes {#sec-notes}

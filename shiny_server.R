@@ -1397,7 +1397,7 @@ server <- function(input, output, session) {
     # The |target| cap this run was given. Held here rather than read from
     # input$stability_lim at draw time because the input is live: editing the
     # box after a run must not relabel a figure that was produced under the old
-    # value. Under ORIGINAL_PROB_ESTIMATE it is the MLE-only cap.
+    # value. It applies to both methods alike.
     stability_lim = NULL,
     # Populated only by a Model Comparison run: per-model results plus the
     # model-tagged frames the grid plots consume. NULL in single-model mode,
@@ -2122,11 +2122,11 @@ server <- function(input, output, session) {
   })
 
   output$existence_table <- renderDT({
-    # The numbers behind the plot above and nothing else: existence_display()
-    # keeps whichever rule EXISTENCE_LOOSE selected and drops the other, so
-    # N_Exists here is always the line Figure 3 is drawing.
-    df <- existence_display(existence_df()) |>
-      mutate(Pr_Exists = round(Pr_Exists, 4))
+    # The numbers behind the plot above and nothing else. One count, so there
+    # is no projection to do — compute_existence() already returns exactly what
+    # Figure 3 draws.
+    df <- existence_df() |>
+      mutate(Pr_Ascertained = round(Pr_Ascertained, 4))
     datatable(df, options = list(pageLength = 10, dom = "t"),
               rownames = FALSE)
   })
@@ -2483,9 +2483,7 @@ server <- function(input, output, session) {
                                       plot_rmse_targets_designs(dc$oc_all))
       ),
       tables = list(
-        # Same projection the on-screen table applies, so the report and the
-        # tab show the same columns under the same names.
-        existence  = existence_display(exist_df),
+        existence  = exist_df,
         rmse       = rmse_df,
         oc         = oc_df,
         design_cmp = dc
@@ -2508,9 +2506,7 @@ server <- function(input, output, session) {
         dropped   = run$dropped,
         tpl_dir   = normalizePath(report_tpl_dir(), winslash = "/",
                                   mustWork = FALSE),
-        r_version = R.version.string,
-        original_prob   = ORIGINAL_PROB_ESTIMATE,
-        existence_loose = EXISTENCE_LOOSE
+        r_version = R.version.string
       ),
       inputs = list(
         theta = results_rv$theta_true, Gamma = input$Gamma, Delta = input$Delta,

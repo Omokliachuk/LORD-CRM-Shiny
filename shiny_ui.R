@@ -283,24 +283,21 @@ ui <- fluidPage(
           ),
 
           hr(),
-          # Seeded from ORIGINAL_STABILITY_LIM so the box opens on the paper's
-          # cap rather than a second copy of the number that could drift from
-          # it. min = 1 only; there is no upper bound, and a very large value
-          # is how the cap is switched off.
+          # Seeded from DEFAULT_STABILITY_LIM so the box opens on the engine's
+          # own default rather than a second copy of the number that could
+          # drift from it. min = 1 only; there is no upper bound, and a very
+          # large value is how the cap is switched off.
           numericInput("stability_lim", "Stability limit (|target| cap)",
-                       value = unname(ORIGINAL_STABILITY_LIM[["MLE"]]), min = 1),
-          if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
-            helpText(strong("MLE only."), " ORIGINAL_PROB_ESTIMATE is TRUE in ",
-                     "dose_sim_v2.R, so this cap screens MLE replicates and ",
-                     "FMLE is left unscreened — that asymmetry is the paper's ",
-                     "rule and is not adjustable here. ",
-                     sprintf("Leave it at %g to reproduce Figure 3.",
-                             ORIGINAL_STABILITY_LIM[["MLE"]]))
-          } else {
-            helpText("Discard replicates with any |target| above this, for ",
-                     "both methods. Set to a very large number (e.g. 1e6) to ",
-                     "disable.")
-          },
+                       value = DEFAULT_STABILITY_LIM, min = 1),
+          # One rule, both methods: separation, monotonicity and this cap. The
+          # survivors are the only count the app reports — N_Ascertained is
+          # nothing left to conflate.
+          helpText("Applies to ", strong("both methods."), " Discards any ",
+                   "replicate with a missing target dose or one above this. ",
+                   "With the separation and monotonicity tests it forms the ",
+                   "whole acceptance rule, so the survivors are ",
+                   strong("N_Ascertained"), " — the same number Figure 3 plots ",
+                   "as Pr(exists). Set very large (e.g. 1e6) to disable."),
           
           fluidRow(
             column(6, numericInput("seed", "Random seed",
@@ -396,31 +393,17 @@ ui <- fluidPage(
               tabPanel(
                 "Pr(estimate exists)",
                 br(),
-                if (isTRUE(EXISTENCE_LOOSE)) {
-                  helpText(strong("Paper Section 3.2, Figure 3."), " Counting ",
-                           "whether an estimate came back at all: no separation ",
-                           "and monotone slopes, with the target doses not ",
-                           "consulted. Reads slightly higher than the published ",
-                           "figure for MLE. ", strong("N_Exists"), " is per ",
-                           "(method, n) and is not the ",
-                           strong("N_Ascertained"), " of the MLE vs FMLE tab, ",
-                           "which is per estimand.")
-                } else if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
-                  # No number here: the cap is the Simulation tab's stability
-                  # limit and this text is built once at load, so it would go
-                  # stale the moment the user changed it. The plot's own
-                  # subtitle carries the value the run actually used.
-                  helpText(strong("Paper Section 3.2, Figure 3."), " MLE needs no ",
-                           "separation, monotone slopes and every |target| ",
-                           "within the ", strong("Stability limit"), " set on ",
-                           "the Simulation tab; FMLE needs monotone slopes ",
-                           "only. The subtitle below names the cap in force.")
-                } else {
-                  helpText(strong("Paper Section 3.2, Figure 3."), " Proportion of ",
-                           "replicates that converged, were monotone and stayed ",
-                           "within the stability limit — stricter than the paper's ",
-                           "rule, so it reads slightly lower.")
-                },
+                # No cap value named here: it is the Simulation tab's stability
+                # limit and this text is built once at load, so it would go
+                # stale the moment the user changed it. The plot's own subtitle
+                # carries the value the run actually used.
+                helpText(strong("Paper Section 3.2, Figure 3."), " Proportion of ",
+                         "replicates that returned a finite estimate, were ",
+                         "monotone, and had every |target| within the ",
+                         strong("Stability limit"), " set on the Simulation ",
+                         "tab. The same rule for both methods, and the same ",
+                         "count — ", strong("N_Ascertained"), " — that every ",
+                         "other tab and the report use."),
                 downloadButton("dl_existence_plot", "Download as PNG",
                                class = "btn-sm"),
                 br(), br(),
@@ -462,13 +445,13 @@ ui <- fluidPage(
                 helpText(strong("Paper Section 3.2."), " Summaries behind Figures ",
                          "3-5 (the paper puts these in its Supplementary Materials)."),
                 h4("Operating characteristics"),
-                helpText(strong("N_Exists / Pr_Exists"), " are per (method, n) — the ",
-                         "Figure 3 quantity. ", strong("N_Ascertained"), " is per ",
-                         "parameter: the denominator behind that row's Mean, ",
-                         "Rel_Bias, SD and RMSE. They differ only for MED and OBD, ",
-                         "whose plug-in estimates occasionally fail to solve, and ",
-                         "under the paper's rule only for FMLE — the MLE rule ",
-                         "already rejects a replicate with a missing target."),
+                helpText(strong("N_Ascertained / Pr_Ascertained"), " are per ",
+                         "(method, n): the replicates that passed the ",
+                         "acceptance rule. That is the Figure 3 quantity and ",
+                         "also the denominator behind every Mean, Rel_Bias, SD ",
+                         "and RMSE on the row — the rule rejects any replicate ",
+                         "with a missing target, so all seven estimands share ",
+                         "one count."),
                 downloadButton("dl_oc_csv", "Download OC table (CSV)",
                                class = "btn-sm"),
                 br(), br(),

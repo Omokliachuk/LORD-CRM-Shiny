@@ -128,54 +128,31 @@ maximum even under separation. That is why the two methods differ far more in
 ## Summary measures {#sec-summaries}
 
 ```{r methods-existence, echo = FALSE, results = "asis"}
-if (isTRUE(report_data$meta$existence_loose)) {
-  cat(
-    "**Pr(estimate exists)** here asks only whether an estimate came back at",
-    "all: an MLE replicate counts if it is free of separation and has monotone",
-    "slopes ($\\hat\\theta_2 > 0$, $\\hat\\theta_4 > 0$); an FMLE replicate",
-    "needs the monotone slopes alone. The plug-in target doses are not",
-    "consulted, so this reads *higher* than the published Figure 3 for MLE —",
-    "by at most 1.8 percentage points at the paper's parameter values.\n"
-  )
-} else if (isTRUE(report_data$meta$original_prob)) {
-  cat(
-    "**Pr(estimate exists)** follows the paper's original acceptance rule,",
-    "which is deliberately *asymmetric* across the two methods: an MLE",
-    "replicate counts only if it is free of separation, has monotone slopes",
-    sprintf("($\\hat\\theta_2 > 0$, $\\hat\\theta_4 > 0$) and every plug-in target satisfies $|\\text{target}| \\le %s$;",
-            format(report_data$inputs$stability_lim)),
-    "an FMLE replicate needs monotone slopes and nothing else. This asymmetry",
-    "is the reason the published figures show MLE probabilities as low as a",
-    "few per cent while FMLE stays near one, and it is reproduced here",
-    "verbatim. The paper's cap is 30; the run above used the value quoted.\n"
-  )
-} else {
-  cat(
-    "**Pr(estimate exists)** follows the app's own stricter, method-symmetric",
-    "rule: a replicate counts only if it converged, has monotone slopes",
-    sprintf("($\\hat\\theta_2 > 0$, $\\hat\\theta_4 > 0$), yields no missing target dose, and keeps every $|\\text{target}|$ at or below %s.",
-            format(report_data$inputs$stability_lim)),
-    "This reads *lower* than the paper's rule for FMLE, which applies no such",
-    "cap — the two are not interchangeable.\n"
-  )
-}
+cat(
+  "**Pr(estimate exists)** follows one acceptance rule, applied identically to",
+  "both methods. A replicate is *ascertained* when the estimator returned a",
+  "finite $\\hat\\theta$, the slopes are monotone ($\\hat\\theta_2 > 0$,",
+  sprintf("$\\hat\\theta_4 > 0$), and all three plug-in target doses exist with every $|\\text{target}| \\le %s$.",
+          format(report_data$inputs$stability_lim)),
+  "\n\nThe author's original scripts applied the target-dose test to MLE only;",
+  "the equivalent block in the FMLE script is commented out and carries a",
+  "different threshold. That asymmetry has been removed. It mattered: the same",
+  "flag conditions the RMSE figures below, so screening one method's tail and",
+  "not the other's flattered that method's accuracy.\n"
+)
 ```
 
-**N_Exists and N_Ascertained are different counts**, and the tables below carry
-both. N_Exists applies the rule just described, per (method, sample size), and
-is the quantity Figure 3 plots. N_Ascertained is per *parameter*: how many of
-those replicates actually reached that row's arithmetic, after dropping any
-whose plug-in estimate of that particular quantity is missing. N_Ascertained is
-therefore the denominator behind every Mean, SD, Rel_Bias and RMSE.
+**N_Ascertained is a single count** — per (method, sample size), not per
+parameter. It is the quantity Figure 3 plots and the denominator behind every
+Mean, SD, Rel_Bias and RMSE in the tables below.
 
-The two are not interchangeable, but neither are they usually far apart. They
-part company on MED and OBD, which are obtained by root-finding and occasionally
-have no root; the MTD is closed form and is finite whenever
+There is no second, smaller count to reconcile it against. MED and OBD are
+obtained by root-finding and occasionally have no root, but the acceptance rule
+rejects such a replicate outright rather than admitting it and dropping it later
+from that one column. The MTD is closed form and finite whenever
 $\hat\theta_4 > 0$, and the four components of $\hat\theta$ are never missing
-once the replicate has been accepted. Under the paper's rule the MLE rows cannot
-lose anything at all — that rule has already rejected any replicate with a
-missing or out-of-range target — so an MLE row with N_Ascertained below N_Exists
-would indicate a defect, whereas an FMLE MED or OBD row below it is expected.
+once a replicate has been accepted. So every ascertained replicate contributes
+to all seven estimands, and one number describes the whole cell.
 
 All remaining summaries are computed over the ascertained replicates only.
 Writing $\widehat{M}$ for the empirical mean-squared-error matrix of

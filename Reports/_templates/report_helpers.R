@@ -12,30 +12,21 @@
 
 #' Caption for the existence table under Figure 3
 #'
-#' Says which acceptance rule the column is counting, since EXISTENCE_LOOSE can
-#' change it, and warns the reader off reading N_Exists as the same thing as the
-#' operating-characteristics table's N_Ascertained — that one is per estimand
-#' and is a different number.
+#' One acceptance rule, one count. N_ASCERTAINED here is the same number as
+#' N_ASCERTAINED in the operating-characteristics table — that identity is the
+#' point of the rule, and the caption says so rather than warning the reader
+#' about a distinction that no longer exists.
 #'
-#' It used to say "usable estimate", a word belonging to a third rule the app no
-#' longer offers by default.
-#'
-#' @param loose report_data$meta$existence_loose. Passed in rather than read
-#'   from the payload, so this file keeps its "reads nothing but its arguments"
-#'   contract.
 #' @param by Extra grouping to name before "method", e.g. "model, " in the
 #'   comparison template. Empty in the single-model one.
-exist_caption <- function(loose, by = "") {
+exist_caption <- function(by = "") {
   paste0(
     "The numbers behind Figure 3: replicates yielding an estimate, by ", by,
-    "method and total sample size. N_EXISTS counts ",
-    if (isTRUE(loose))
-      "replicates where an estimate came back and is biologically admissible."
-    else
-      paste("the paper's rule — no separation, monotone slopes, and for MLE",
-            "every plug-in target present and within the cap."),
-    " It is not the same quantity as N_ASCERTAINED in the",
-    " operating-characteristics table, which is counted per estimand."
+    "method and total sample size. N_ASCERTAINED counts replicates that",
+    " returned a finite estimate, were monotone, and had every plug-in target",
+    " present and within the stability limit — the same rule for both methods.",
+    " It is the same count as N_ASCERTAINED in the operating-characteristics",
+    " table, and the denominator behind every statistic there."
   )
 }
 
@@ -43,9 +34,8 @@ exist_caption <- function(loose, by = "") {
 # order they are printed. Names are the display labels; values are the columns
 # of the frame compute_oc() returns.
 OC_STATS <- c(
-  N_EXISTS       = "N_Exists",
-  PR_EXIST       = "Pr_Exists",
   N_ASCERTAINED  = "N_Ascertained",
+  PR_ASCERTAINED = "Pr_Ascertained",
   MEAN           = "Mean",
   SD             = "SD",
   REL_BIAS       = "Rel_Bias",
@@ -62,12 +52,12 @@ OC_PARAMS <- c(MinED = "MED", MTD = "MTD", OBD = "OBD",
 
 #' Format one cell: counts as integers, everything else to `dp` decimals.
 #'
-#' N_EXISTS and N_ASCERTAINED are replicate counts and reading "177.0000" for
-#' them is noise; the rest are estimates and need the precision.
+#' N_ASCERTAINED is a replicate count and reading "177.0000" for it is noise;
+#' the rest are estimates and need the precision.
 .oc_cell <- function(value, stat, dp = 4) {
   if (length(value) == 0 || !is.finite(value)) return("&ndash;")
-  if (stat %in% c("N_EXISTS", "N_ASCERTAINED")) return(format(round(value)))
-  if (stat == "PR_EXIST") return(sprintf("%.3f", value))
+  if (stat == "N_ASCERTAINED")  return(format(round(value)))
+  if (stat == "PR_ASCERTAINED") return(sprintf("%.3f", value))
   formatC(value, format = "f", digits = dp)
 }
 

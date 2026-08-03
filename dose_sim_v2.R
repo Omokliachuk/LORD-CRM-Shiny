@@ -22,122 +22,45 @@ suppressPackageStartupMessages({
 
 
 # =============================================================================
-# CONFIG — Definition of a "converged" replicate (paper Figure 3)
+# CONFIG — What counts as an estimate (paper Figure 3)
 # =============================================================================
-# ORIGINAL_PROB_ESTIMATE toggles which rule sets the `exists` flag that
-# run_simulation() writes, and hence what Pr(...) in Figure 3 actually measures.
-# Every downstream summary (compute_oc, compute_rmse_theta, the histograms)
-# filters on `exists == 1`, so this switch moves Figures 3, 4 and 5 together —
-# which is what the paper does too ("Based on the subset of 'converged'
-# simulations ...", Section 3.2).
+# ONE acceptance rule, applied identically to MLE and FMLE. A replicate is
+# ASCERTAINED when all three of these hold:
 #
-#   TRUE  — reproduce the original per-paper constraints, verbatim from the
-#           author scripts in Prev/ that produced the published figures.
-#           The rule is ASYMMETRIC across methods, which is precisely why the
-#           paper reports Pr(MLE) as low as 2% while Pr(FMLE) stays 85-100%:
+#   1. the estimator returned a finite theta-hat
+#      MLE : detect_separation finds no infinite coefficient
+#      FMLE: optim() converged to a finite maximiser
+#   2. the estimate is biologically admissible: theta2 > 0 and theta4 > 0
+#      (the sign constraints implied by the location-scale CR model)
+#   3. all three plug-in target doses exist and every |target| <= the
+#      stability limit
 #
-#             MLE  (Prev/MLE-v1.1.R:76,82)
-#               separation check, then theta2 > 0 & theta4 > 0,
-#               then reject if any target is NA or |target| > 30.
-#             FMLE (Prev/FMLE-v1.1.R:90,98-100)
-#               theta2 > 0 & theta4 > 0 and nothing else. The stability check
-#               is commented out in the original, and no NA-target test was
-#               ever applied — an FMLE replicate with a non-invertible target
-#               dose still counts as converged (its NA is dropped later by the
-#               na.rm/complete.cases guards in the OC and RMSE code).
+# The count of such replicates is N_Ascertained. It is the numerator of
+# Figure 3's Pr(estimate exists), the denominator of every Mean / SD /
+# Rel_Bias / RMSE, and the only such count the app reports — there is
+# deliberately no second, looser definition to confuse it with.
 #
-#           What is FIXED in this mode is the ASYMMETRY, not the threshold.
-#           ORIGINAL_STABILITY_LIM below declares which methods are capped at
-#           all — MLE yes, FMLE no — and seeds the app's input with the paper's
-#           30; the number itself still arrives as run_simulation()'s
-#           `stability_lim`, so the cap can be explored without giving FMLE a
-#           screening the original never applied to it.
+# WHY ONE RULE. The author's scripts in Prev/ applied test 3 to MLE only: the
+# equivalent block in Prev/FMLE-v1.1.R:98-100 is commented out, and carries a
+# different threshold (40) from the active MLE one (30, Prev/MLE-v1.1.R:82).
+# The earliest script has no such test at all. Both are introduced by the
+# authors' own comment as a "stability check for outliers", never as an
+# existence criterion — it became one only because it sits inside the function
+# that writes the flag. An asymmetric screen also biases the headline
+# comparison: the same flag conditions Figures 4 and 5, so screening one arm's
+# tail and not the other's flatters that arm's RMSE. See outliers.md.
 #
-#   FALSE — the app's own stricter, method-symmetric rule: converged AND
-#           monotone AND no NA target AND every |target| <= stability_lim, with
-#           the limit set from the UI. Useful for exploration, but it reads
-#           lower than the paper for FMLE.
+# WHAT TEST 3 ACTUALLY DOES. get_target_doses() solves MinED and OBD by
+# uniroot() on fixed intervals, so both are structurally confined to [-15, 20]
+# (or NA); MTD is the closed form (logit(Gamma) - theta3)/theta4 and is
+# unbounded. Measured over 98,962 accepted replicates, MinED and OBD never once
+# exceeded 30 and MTD reached 25,951 — so the cap fires on MTD alone, and 86%
+# of what it removes has theta4 < 0.05. It is an indirect bound keeping the
+# toxicity slope away from zero, where the plug-in MTD stops meaning anything.
 #
-# Only the acceptance rule changes; data generation, the estimators, and the
-# RNG stream are untouched, so the two modes are directly comparable on the
-# same replicates.
-ORIGINAL_PROB_ESTIMATE <- TRUE
-
-# Which methods are screened on their target doses when ORIGINAL_PROB_ESTIMATE
-# is TRUE, and the default cap for the one that is. Inf means "no NA-target test
-# and no cap", matching the commented-out block in the original FMLE script.
-#
-# Only the FINITENESS of each entry is structural — that is the paper's
-# asymmetry and passes_filter() reads it as a yes/no. The MLE number is a
-# default: it seeds the app's "Stability limit" input, and the value actually
-# applied is whatever run_simulation() is passed. Leave it at the paper's 30 to
-# reproduce Figure 3.
-ORIGINAL_STABILITY_LIM <- c(MLE = 30, FMLE = Inf)
-
-# =============================================================================
-# CONFIG — What Figure 3 counts
-# =============================================================================
-# Every replicate now carries TWO flags, because "an estimate exists" and "this
-# replicate contributed to that number" are different questions and were
-# previously answered by one column:
-#
-#   exists_any  LOOSE. The estimator returned a finite parameter vector and it
-#               is biologically admissible (theta2 > 0, theta4 > 0). Says
-#               nothing about the plug-in target doses.
-#   exists      STRICT. exists_any AND whatever passes_filter() adds on top —
-#               under ORIGINAL_PROB_ESTIMATE that is, for MLE, non-missing
-#               targets with every |target| <= 30. This is the subset every
-#               Mean / SD / Rel_Bias / RMSE is computed over, and it is what
-#               N_Ascertained counts.
-#
-# EXISTENCE_LOOSE chooses which one Figure 3 plots.
-#
-#   FALSE  Pr(exists) — the published Figure 3, and the DEFAULT. The paper has
-#          ONE acceptance rule: the author's scripts write a single `exists`
-#          flag, plot mean(exists) as Figure 3, and then filter(exists == 1)
-#          before every summary statistic. Section 3.2 ties the two together
-#          explicitly ("Based on the subset of 'converged' simulations ...").
-#          So the figure and the estimation subset must be the same set, which
-#          is what this setting gives.
-#   TRUE   Pr(exists_any) — Figure 3 answers "did an estimate exist" and the
-#          target-dose screening shows up separately as N_Ascertained falling
-#          below N_Exists. A defensible reading of the paper's PROSE, which
-#          attributes non-convergence to separability alone, but a departure
-#          from the code that produced the figure.
-#
-# Note what does NOT change with this flag: N_Ascertained is per estimand and
-# always drops replicates whose plug-in value is NA, so it can fall below
-# N_Exists under either setting. That two-level structure is in the original
-# too (FMLE-v1.1.R:136 counts sum(!is.na(estimate)) inside filter(exists == 1)),
-# and it is where the published FMLE MED/OBD rows lose replicates whose
-# root-finding failed. Under FALSE the MLE rows cannot lose any, because the
-# acceptance rule already rejected NA and out-of-range targets.
-#
-# How much this moves Figure 3, measured at the paper's theta on the paper's own
-# 5,000 replicates per cell (loose - strict, as a proportion; _existence_rules.R
-# scores both rules on identical replicates):
-#
-#          n = 30   n = 45   n = 60   n = 90
-#   M1     +0.001   +0.008   +0.004   +0.001    FMLE: 0.000 in all sixteen
-#   M2     +0.012   +0.010   +0.007   +0.001    cells, all four models — its
-#   M3     +0.018   +0.010   +0.005   +0.001    rule already WAS the loose one.
-#   M4      0.000    0.000    0.000    0.000
-#
-# So: FMLE is untouched and MLE moves by at most 1.8 percentage points, largest
-# for M3 at n = 30. The bulk of the low published Pr(MLE) is the separation
-# test, which lives inside est$valid and is part of BOTH rules — the |target|
-# <= 30 cap only bites where the middle dose sits far from the OBD and n is
-# small. Every checkpoint the paper states in prose (max Pr(MLE) 63% at
-# M1/n = 90; M4 MLE 2% -> 15%; Pr(FMLE) 85-100%) reproduces under either value.
-#
-# A THIRD rule exists in the author's earliest script (Prev/LORDs-paper3-
-# MLE_FMLE.R:66): separation only, without the sign test. It is ruled out by the
-# paper, which reports Pr(FMLE) in 85-100%; drop the sign test and Pr(FMLE) is
-# exactly 1.000 in all sixteen cells, because the penalty always returns a
-# finite maximiser.
-#
-EXISTENCE_LOOSE <- FALSE
-
+# Default cap for the app's "Stability limit" input. The value actually applied
+# is whatever run_simulation() is passed; this only seeds the box.
+DEFAULT_STABILITY_LIM <- 30
 
 # =============================================================================
 # SECTION 0 — Link Functions & Contingent-Response Model Registry
@@ -276,40 +199,22 @@ generate_data <- function(theta_true, x_k, n_k, model = "M1") {
   data.frame(x = x_k, n1 = counts[1,], n2 = counts[2,], n3 = counts[3,])
 }
 
-#' Biological + stability filter applied after estimation
+#' The acceptance rule, applied after estimation
 #'
-#' The monotonicity test (theta2 > 0, theta4 > 0) is common to both modes and
-#' both methods; what varies is how target doses are treated. See the
-#' ORIGINAL_PROB_ESTIMATE block at the top of this file for the rationale.
+#' Tests 2 and 3 of the rule; the caller has already established test 1
+#' (finiteness, via est$valid). Identical for MLE and FMLE — see the CONFIG
+#' block at the top of this file for why the asymmetry was removed.
 #'
 #' @param theta_est  Estimated parameter vector
 #' @param targets    Named numeric(3) from get_target_doses()
-#' @param stability_limit  Absolute cap on target dose values. Applies to both
-#'   methods normally; under ORIGINAL_PROB_ESTIMATE it applies to MLE only,
-#'   because FMLE is unscreened there (see ORIGINAL_STABILITY_LIM).
-#' @param method     "MLE" or "FMLE". Required in original mode, where the
-#'   acceptance rule differs between the two.
-#' @return TRUE if estimates are acceptable
-passes_filter <- function(theta_est, targets, stability_limit = Inf,
-                          method = NULL) {
+#' @param stability_limit  Absolute cap on target dose values. Inf disables the
+#'   cap but NOT the missing-target test: a replicate whose MED or OBD could not
+#'   be solved for has no plug-in estimate to contribute and is rejected either
+#'   way, which is what keeps N_Ascertained a single number across all seven
+#'   estimands.
+#' @return TRUE if the replicate is ascertained
+passes_filter <- function(theta_est, targets, stability_limit = Inf) {
   if (theta_est[2] <= 0 || theta_est[4] <= 0)            return(FALSE)
-
-  if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
-    # FMLE in the original applied no target-dose test at all: NA targets and
-    # arbitrarily large ones both counted as converged. MLE applied both, at a
-    # cap of 30. ORIGINAL_STABILITY_LIM decides only WHICH of those two happens
-    # here — the threshold is the caller's, so a user who moves the app's
-    # stability limit moves the MLE curve and leaves FMLE alone, exactly as the
-    # asymmetry requires.
-    if (is.null(method) || !method %in% names(ORIGINAL_STABILITY_LIM)) {
-      stop("passes_filter(): `method` must be \"MLE\" or \"FMLE\" when ",
-           "ORIGINAL_PROB_ESTIMATE is TRUE.")
-    }
-    if (!is.finite(ORIGINAL_STABILITY_LIM[[method]]))     return(TRUE)
-    if (any(is.na(targets)))                             return(FALSE)
-    return(!any(abs(targets) > stability_limit))
-  }
-
   if (any(is.na(targets)))                               return(FALSE)
   if (is.finite(stability_limit) &&
       any(abs(targets) > stability_limit))               return(FALSE)
@@ -426,6 +331,15 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
 #'
 #' Jointly optimises the Firth-penalised log-likelihood over all four
 #' parameters using Nelder-Mead, under the efficacy link implied by `model`.
+#'
+#' Returns list(theta_est, valid). `valid` is a real test, not a constant:
+#' Firth's penalty is usually described as guaranteeing a finite maximiser, but
+#' that is a theorem about logistic regression (Heinze & Schemper, 2002), while
+#' this is a joint four-parameter penalised likelihood and Nelder-Mead is a
+#' local search with a finite iteration cap. Since test 1 of the acceptance
+#' rule is finiteness and must mean the same thing for both arms, this checks it
+#' rather than asserting it. Measured cost: Pr(finite) is 1.0000 in all sixteen
+#' (model, n) cells at 5,000 replicates, so nothing is lost by being honest.
 estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1") {
   fit <- optim(
     par    = theta_init,
@@ -434,7 +348,8 @@ estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1") {
     method = "Nelder-Mead",
     control = list(maxit = 2000, reltol = 1e-8)
   )
-  list(theta_est = fit$par, valid = TRUE)   # FMLE always returns an estimate
+  list(theta_est = fit$par,
+       valid     = all(is.finite(fit$par)) && fit$convergence == 0)
 }
 
 
@@ -639,12 +554,7 @@ run_simulation <- function(
     "estimate_mle", "estimate_fmle", "fit_eff_optim",
     "calc_firth_penalty", "neg_penalized_ll",
     "resolve_model", "CR_MODELS", "F_tox", "f_tox",
-    # Not referenced in the %dopar% body, so foreach cannot discover them —
-    # but passes_filter() reads them, and its closure is the packed
-    # environment, whose parent is globalenv(). Sourced under Shiny these
-    # constants live in the app's private environment, not globalenv(), so
-    # without packing them the workers would fail to find them.
-    "ORIGINAL_PROB_ESTIMATE", "ORIGINAL_STABILITY_LIM"
+    "resolve_model", "CR_MODELS", "F_tox", "f_tox"
   )
   list2env(mget(exports, envir = .pack_for_workers(exports, environment())),
            envir = environment())
@@ -682,38 +592,27 @@ run_simulation <- function(
           estimate_fmle(d, x_k, n_k, theta_init = theta_true, model = model)
         }
 
+        # Test 1 of the acceptance rule: a finite theta-hat came back.
         if (!est$valid)
-          return(c(exists_any = 0L, exists = 0L, rep(NA_real_, 7)))
+          return(c(exists = 0L, rep(NA_real_, 7)))
 
         # --- Shared post-estimation steps ---
         targets <- get_target_doses(est$theta_est, Gamma = Gamma, Delta = Delta,
                                     model = model)
 
-        # LOOSE: an estimate exists and is biologically admissible. The slope
-        # test is the same one passes_filter() applies first, repeated here
-        # rather than factored out because this is the whole of the loose rule
-        # and reading it in one line is worth two duplicated comparisons.
-        any_ok <- as.integer(est$theta_est[2] > 0 && est$theta_est[4] > 0)
+        # Tests 2 and 3: monotone slopes, and every target present and within
+        # the stability limit. One rule, both methods, one flag.
+        if (!passes_filter(est$theta_est, targets, stability_lim))
+          return(c(exists = 0L, rep(NA_real_, 7)))
 
-        # STRICT: additionally survives the target-dose screening. The
-        # estimates are still returned when only the strict test fails — the
-        # loose count needs the row, and every downstream summary filters on
-        # `exists`, so nothing that used to be excluded creeps back in.
-        strict <- as.integer(any_ok == 1L &&
-                             passes_filter(est$theta_est, targets,
-                                           stability_lim, method = method))
-
-        if (any_ok == 0L)
-          return(c(exists_any = 0L, exists = 0L, rep(NA_real_, 7)))
-
-        c(exists_any = any_ok, exists = strict, est$theta_est, targets)
+        c(exists = 1L, est$theta_est, targets)
       }
       if (!is.null(progress_callback)) progress_callback(hi - lo + 1)
     }
     sim_mat <- do.call(rbind, chunk_results)
     rownames(sim_mat) <- NULL   # match the un-chunked single-rbind convention
 
-    colnames(sim_mat) <- c("exists_any", "exists", paste0("theta", 1:4),
+    colnames(sim_mat) <- c("exists", paste0("theta", 1:4),
                            "MinED", "OBD", "MTD")
     results_list[[idx]] <- as.data.frame(sim_mat) |>
       mutate(n = n_val, method = method, model = m_code)
@@ -1040,31 +939,21 @@ sensitivity_function <- function(d_grid, design, theta, model = "M1") {
 #' @param Gamma       Toxicity threshold (default 0.2)
 #' @param Delta       Efficacy/neutrality threshold (default 0.2)
 #' @param model       CR efficacy model: "M1".."M4" (default "M1" logistic)
-#' @return Tidy data.frame with N_Exists, Pr_Exists, N_Ascertained, Rel_Bias,
+#' @return Tidy data.frame with N_Ascertained, Pr_Ascertained, Mean, Rel_Bias,
 #'   SD, RMSE
 #'
-#' Two counts appear side by side and they answer different questions:
+#' ONE count, per (method, n), repeated on each of that cell's seven parameter
+#' rows: N_Ascertained. It is Figure 3's numerator and the denominator of every
+#' Mean / Rel_Bias / SD / RMSE below.
 #'
-#'   N_Exists / Pr_Exists  per (method, n) — the Figure 3 quantity, repeated
-#'                         on each of that cell's seven parameter rows. This is
-#'                         the denominator of the whole simulation: how many
-#'                         replicates yielded an estimate at all.
-#'   N_Ascertained         per (method, n, parameter) — how many of those had a
-#'                         finite value for THIS parameter, and hence the
-#'                         denominator behind this row's Mean/Rel_Bias/SD/RMSE
-#'                         (all of which are computed with na.rm = TRUE).
-#'
-#' The N_Exists column carries whichever rule Figure 3 is plotting (see
-#' .fig3_col() and the EXISTENCE_LOOSE block at the top of this file), so the
-#' table always agrees with the figure printed beside it. N_Ascertained counts
-#' the subset that reached this row's arithmetic.
-#'
-#' Under the published setting (EXISTENCE_LOOSE = FALSE) the two differ only
-#' through NA handling, which is exactly the original's structure: for MLE they
-#' are equal by construction, since the acceptance rule already rejected NA and
-#' out-of-range targets; for FMLE, which applied no target test at all,
-#' N_Ascertained falls below N_Exists on the MED and OBD rows whenever the
-#' plug-in root-finding failed. MTD is closed-form and never drops.
+#' There used to be a second, per-ESTIMAND count here — of the accepted
+#' replicates, how many had a finite value for THIS parameter — because the old
+#' asymmetric rule let FMLE through with a missing MED or OBD and the na.rm
+#' guards silently dropped it later. The acceptance rule now rejects any
+#' replicate with a missing target, so every accepted replicate has a finite
+#' value for all seven estimands and the per-estimand count is identical to the
+#' per-cell one in every row. Carrying both would reintroduce exactly the
+#' two-names-one-number confusion this rule exists to remove.
 compute_oc <- function(results, theta_true, Gamma = 0.2, Delta = 0.2,
                        model = "M1") {
   true_targets  <- get_target_doses(theta_true, Gamma, Delta, model = model)
@@ -1076,17 +965,8 @@ compute_oc <- function(results, theta_true, Gamma = 0.2, Delta = 0.2,
   # Counted over ALL replicates, before the exists == 1 filter below — the same
   # source compute_existence() and the Figure 3 plot read, so the table and the
   # plot cannot disagree.
-  #
-  # WHICH pair is taken has to follow .fig3_col(), not be hard-coded: the
-  # N_EXISTS / PR_EXIST row of this table is read as the number the figure
-  # beside it plots. Naming the loose pair unconditionally was correct only
-  # while EXISTENCE_LOOSE was TRUE; with FALSE the table would have shown the
-  # loose count under a figure drawing the strict one.
-  ecols <- if (identical(.fig3_col(), "Pr_Exists")) c("N_Exists", "Pr_Exists")
-           else                                     c("N_Usable", "Pr_Usable")
   existence <- compute_existence(results) |>
-    dplyr::select(method, n, dplyr::all_of(ecols)) |>
-    dplyr::rename(N_Exists = !!ecols[1], Pr_Exists = !!ecols[2])
+    dplyr::select(method, n, N_Ascertained, Pr_Ascertained)
 
   results |>
     filter(exists == 1) |>
@@ -1098,15 +978,18 @@ compute_oc <- function(results, theta_true, Gamma = 0.2, Delta = 0.2,
     mutate(true_val = true_vals_all[parameter]) |>
     group_by(method, n, parameter) |>
     summarise(
-      N_Ascertained = sum(!is.na(estimate)),
-      Mean          = mean(estimate, na.rm = TRUE),
-      Rel_Bias      = (mean(estimate, na.rm = TRUE) - first(true_val)) / abs(first(true_val)),
-      SD            = sd(estimate, na.rm = TRUE),
-      RMSE          = sqrt(mean((estimate - first(true_val))^2, na.rm = TRUE)),
-      .groups       = "drop"
+      # na.rm is belt-and-braces: the acceptance rule already guarantees every
+      # accepted replicate has a finite value for all seven estimands, so
+      # nothing should be dropped here. Kept so a frame from an older run still
+      # summarises rather than returning NA across the board.
+      Mean     = mean(estimate, na.rm = TRUE),
+      Rel_Bias = (mean(estimate, na.rm = TRUE) - first(true_val)) / abs(first(true_val)),
+      SD       = sd(estimate, na.rm = TRUE),
+      RMSE     = sqrt(mean((estimate - first(true_val))^2, na.rm = TRUE)),
+      .groups  = "drop"
     ) |>
     dplyr::left_join(existence, by = c("method", "n")) |>
-    dplyr::relocate(N_Exists, Pr_Exists, .before = N_Ascertained)
+    dplyr::relocate(N_Ascertained, Pr_Ascertained, .after = n)
 }
 
 #' Aggregate MSE-matrix summaries of theta-hat (paper Section 3.2, Eq. RMSE1/RMSE2)
@@ -1147,85 +1030,26 @@ compute_rmse_theta <- function(results, theta_true) {
   out[order(out$method, out$n), ]
 }
 
-#' Proportion of replicates yielding an estimate, per (method, n)
+#' Ascertained replicates per (method, n)
 #'
-#' What `exists` means depends on ORIGINAL_PROB_ESTIMATE (see the CONFIG block
-#' at the top of this file). Under TRUE it is the paper's Pr(estimate exists);
-#' under FALSE it is the app's stricter, method-symmetric "usable" rule, which
-#' reads lower. .existence_labels() below keeps every title honest about which
-#' one is on, so the two are never conflated.
+#' ONE count. N_Ascertained is the number of replicates that passed all three
+#' tests of the acceptance rule (see the CONFIG block at the top of this file);
+#' Pr_Ascertained is that over N_Total, and is what Figure 3 plots as
+#' Pr(estimate exists). Both figures and every downstream summary read this,
+#' so none of them can disagree about how many replicates there were.
 #'
 #' @param results data.frame from run_simulation()
-#' @return data.frame(method, n, N_Total, N_Usable, Pr_Usable)
+#' @return data.frame(method, n, N_Total, N_Ascertained, Pr_Ascertained)
 compute_existence <- function(results) {
-  # Both flags, always. Which one Figure 3 draws is EXISTENCE_LOOSE's business
-  # (see .fig3_col()); carrying the pair means the existence table can show the
-  # gap between them, which is the whole point of separating the two.
-  # exists_any is absent from a frame produced by an older build, so fall back
-  # to the strict flag rather than erroring — the two coincided back then.
-  if (!"exists_any" %in% names(results)) results$exists_any <- results$exists
   results |>
     group_by(method, n) |>
     summarise(
-      N_Total   = dplyr::n(),
-      N_Exists  = sum(exists_any == 1, na.rm = TRUE),
-      Pr_Exists = mean(exists_any == 1, na.rm = TRUE),
-      N_Usable  = sum(exists == 1, na.rm = TRUE),
-      Pr_Usable = mean(exists == 1, na.rm = TRUE),
-      .groups   = "drop"
+      N_Total        = dplyr::n(),
+      N_Ascertained  = sum(exists == 1, na.rm = TRUE),
+      Pr_Ascertained = mean(exists == 1, na.rm = TRUE),
+      .groups        = "drop"
     ) |>
     as.data.frame()
-}
-
-#' Column name Figure 3 (and Figure 6) plot, per EXISTENCE_LOOSE.
-#'
-#' One place decides, so plot_existence(), plot_existence_grid() and
-#' plot_existence_designs() cannot drift apart or from the table beside them.
-.fig3_col <- function() if (isTRUE(EXISTENCE_LOOSE)) "Pr_Exists" else "Pr_Usable"
-
-#' Reduce a compute_existence() frame to the pair that is on display
-#'
-#' compute_existence() carries BOTH rules internally under fixed names
-#' (N_Exists/Pr_Exists loose, N_Usable/Pr_Usable strict) because .fig3_prep()
-#' must be able to pick either. Only the pair Figure 3 actually plots is shown:
-#' this table sits directly under that figure and is read as its numbers, so a
-#' second count beside it just invites the reader to wonder which line the plot
-#' is drawing.
-#'
-#' The surviving pair is always called N_Exists / Pr_Exists, whichever rule
-#' EXISTENCE_LOOSE selected. Deliberately NOT N_Ascertained: that name belongs
-#' to the operating-characteristics table, where it is a per-ESTIMAND count (of
-#' the accepted replicates, how many have a finite value for THIS column). The
-#' two are different numbers — an FMLE MED row can read 269 where this reads
-#' 270 — and sharing one name between them is what made the two tables look
-#' inconsistent.
-#'
-#' One helper because three call sites format this frame: the Pr(estimate
-#' exists) tab, report_payload() in shiny_server.R, and _report_check.R.
-#'
-#' @param df  Frame from compute_existence(), possibly with model/design added
-#' @return The same frame carrying ONE count pair, named N_Exists / Pr_Exists.
-#'   Every other column (method, n, N_Total, model, design) is untouched and
-#'   keeps its position.
-existence_display <- function(df) {
-  keep <- if (isTRUE(EXISTENCE_LOOSE)) c("N_Exists", "Pr_Exists")
-          else                         c("N_Usable", "Pr_Usable")
-  drop <- setdiff(c("N_Exists", "Pr_Exists", "N_Usable", "Pr_Usable"), keep)
-  df   <- df[, setdiff(names(df), drop), drop = FALSE]
-  names(df)[names(df) == keep[1]] <- "N_Exists"
-  names(df)[names(df) == keep[2]] <- "Pr_Exists"
-  df
-}
-
-#' Copy that column to a fixed name so the three existence plots can share one
-#' aes() instead of each re-deciding. `.pr` rather than overwriting either
-#' source column: the frame is also printed as a table, where both belong.
-.fig3_prep <- function(df) {
-  col <- .fig3_col()
-  # A frame from an older run has only the strict column; use it rather than
-  # failing, and the plot's own subtitle still says which rule is in force.
-  df$.pr <- if (col %in% names(df)) df[[col]] else df[["Pr_Usable"]]
-  df
 }
 
 
@@ -1324,50 +1148,38 @@ plot_targets <- function(results, oc, true_targets, xlim_range = c(-5, 12)) {
   )
 }
 
-#' Title and subtitle for the existence plots, matching the active mode
+#' Title and subtitle for the existence plots
 #'
-#' Single source of truth so plot_existence(), plot_existence_grid() and the UI
-#' can never drift from what passes_filter() is actually doing.
+#' Single source of truth so plot_existence(), plot_existence_grid(),
+#' plot_existence_designs() and the UI can never drift from what
+#' passes_filter() is actually doing.
+#'
+#' The title keeps the paper's Figure 3 wording. What it counts is
+#' N_Ascertained — the same number every table reports — but "Pr(estimate
+#' exists)" is what the figure is called in Section 3.2 and changing it would
+#' cost more in cross-referencing than it buys in precision.
 #'
 #' @param stability_lim The |target| cap the run actually used, for the
-#'   subtitle. Defaults to the paper's 30 so the analysis scripts and any other
-#'   caller that does not track it still print something true of a default run;
-#'   the app passes the value its run was given.
+#'   subtitle. Defaults to DEFAULT_STABILITY_LIM so an analysis script that
+#'   does not track it still prints something true of a default run; the app
+#'   passes the value its run was given.
 #' @return list(title, subtitle)
-.existence_labels <- function(stability_lim = ORIGINAL_STABILITY_LIM[["MLE"]]) {
-  # EXISTENCE_LOOSE decides the rule; ORIGINAL_PROB_ESTIMATE only matters for
-  # the strict one, since the loose rule is the same either way.
-  if (isTRUE(EXISTENCE_LOOSE)) {
-    # Kept short: the subtitle is drawn at a fixed size and a long one is
-    # clipped in the report, where the figure is scaled to the text column.
-    return(list(
-      title    = "Pr(estimate exists)",
-      subtitle = paste("No separation & monotone (theta2 > 0, theta4 > 0);",
-                       "target-dose screening counted separately")
-    ))
-  }
-  if (isTRUE(ORIGINAL_PROB_ESTIMATE)) {
-    list(
-      title    = "Pr(estimate exists)",
-      subtitle = paste0(
-        "MLE = no separation & monotone & all |targets| <= ",
-        format(stability_lim, trim = TRUE),
-        "; FMLE = monotone only")
-    )
-  } else {
-    list(
-      title    = "Pr(usable estimate)",
-      subtitle = paste("Converged & monotone (theta2 > 0, theta4 > 0) &",
-                       "all |targets| <= stability limit")
-    )
-  }
+.existence_labels <- function(stability_lim = DEFAULT_STABILITY_LIM) {
+  # Kept short: the subtitle is drawn at a fixed size and a long one is clipped
+  # in the report, where the figure is scaled to the text column.
+  list(
+    title    = "Pr(estimate exists)",
+    subtitle = paste0("Both methods: finite estimate & monotone ",
+                      "(theta2 > 0, theta4 > 0) & all |targets| <= ",
+                      format(stability_lim, trim = TRUE))
+  )
 }
 
 #' Word for the replicates that survived the `exists` filter
 #'
-#' Figures 4 and 5 are computed on that same subset, so their subtitles must
-#' track the active mode as well.
-.kept_word <- function() if (isTRUE(ORIGINAL_PROB_ESTIMATE)) "converged" else "usable"
+#' Figures 4 and 5 are computed on that same subset, so their subtitles say so
+#' in the same language the tables use.
+.kept_word <- function() "ascertained"
 
 #' Pr(estimate exists) vs total sample size, by estimation method (Figure 3)
 #'
@@ -1376,12 +1188,12 @@ plot_targets <- function(results, oc, true_targets, xlim_range = c(-5, 12)) {
 #' @param stability_lim The |target| cap the run used, named in the subtitle
 #' @return ggplot object
 plot_existence <- function(exist_df, model = NULL,
-                           stability_lim = ORIGINAL_STABILITY_LIM[["MLE"]]) {
+                           stability_lim = DEFAULT_STABILITY_LIM) {
   lab <- .existence_labels(stability_lim)
-  exist_df <- .fig3_prep(exist_df)
-  ggplot(exist_df, aes(x = n, y = .pr, colour = method, group = method)) +
+  ggplot(exist_df, aes(x = n, y = Pr_Ascertained, colour = method,
+                       group = method)) +
     .n_curve_layers(exist_df$n) +
-    geom_text(aes(label = sprintf("%.3f", .pr)), vjust = -1.1,
+    geom_text(aes(label = sprintf("%.3f", Pr_Ascertained)), vjust = -1.1,
               size = 3, show.legend = FALSE) +
     scale_y_continuous(limits = c(0, 1.08), breaks = seq(0, 1, 0.1)) +
     labs(
@@ -1962,15 +1774,15 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
 #'                  with a `model` column added
 #' @param stability_lim The |target| cap the run used, named in the subtitle
 plot_existence_grid <- function(exist_all,
-                                stability_lim = ORIGINAL_STABILITY_LIM[["MLE"]]) {
+                                stability_lim = DEFAULT_STABILITY_LIM) {
   lab <- .existence_labels(stability_lim)
-  df <- .fig3_prep(exist_all) |>
-    filter(is.finite(.pr)) |>
+  df <- exist_all |>
+    filter(is.finite(Pr_Ascertained)) |>
     mutate(model_lab = vapply(model, .model_facet, character(1)),
            n_lab     = factor(paste0("n=", n), levels = paste0("n=", sort(unique(n)))))
-  ggplot(df, aes(x = n_lab, y = .pr, fill = method)) +
+  ggplot(df, aes(x = n_lab, y = Pr_Ascertained, fill = method)) +
     geom_col(position = position_dodge(width = 0.8), width = 0.7) +
-    geom_text(aes(label = sub("^0\\.", ".", sprintf("%.2f", .pr))),
+    geom_text(aes(label = sub("^0\\.", ".", sprintf("%.2f", Pr_Ascertained))),
               position = position_dodge(width = 0.8), vjust = -0.4, size = 2.5) +
     facet_wrap(~ model_lab, nrow = 1) +
     scale_y_continuous(limits = c(0, 1.1), breaks = seq(0, 1, 0.1)) +
@@ -2073,17 +1885,17 @@ DESIGN_LEVELS <- c("Optimal", "Uniform")
 #'                  row-bound with `model` and `design` columns added
 #' @param stability_lim The |target| cap the run used, named in the subtitle
 plot_existence_designs <- function(exist_all,
-                                   stability_lim = ORIGINAL_STABILITY_LIM[["MLE"]]) {
+                                   stability_lim = DEFAULT_STABILITY_LIM) {
   lab <- .existence_labels(stability_lim)
-  df <- .fig3_prep(exist_all) |>
-    filter(is.finite(.pr)) |>
+  df <- exist_all |>
+    filter(is.finite(Pr_Ascertained)) |>
     mutate(model_lab = vapply(model, .model_facet, character(1)),
            design    = .design_factor(design),
            n_lab     = factor(paste0("n=", n),
                               levels = paste0("n=", sort(unique(n)))))
-  ggplot(df, aes(x = n_lab, y = .pr, fill = design)) +
+  ggplot(df, aes(x = n_lab, y = Pr_Ascertained, fill = design)) +
     geom_col(position = position_dodge(width = 0.8), width = 0.7) +
-    geom_text(aes(label = sub("^0\\.", ".", sprintf("%.2f", .pr))),
+    geom_text(aes(label = sub("^0\\.", ".", sprintf("%.2f", Pr_Ascertained))),
               position = position_dodge(width = 0.8), vjust = -0.4, size = 2.5) +
     facet_grid(method ~ model_lab) +
     scale_y_continuous(limits = c(0, 1.1), breaks = seq(0, 1, 0.1)) +
