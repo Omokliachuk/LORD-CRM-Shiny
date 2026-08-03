@@ -2,15 +2,20 @@
 *
 
 # 2. Allow Git to traverse ONLY your specific allowed directories
-!Scenarios/
 !Outputs/
 !Reports/
 !Datasets/
 
 # 3. Un-ignore all files inside those allowed directories
-!Scenarios/**
 !Outputs/**
 !Datasets/**
+
+# Scenarios/: only Scenario A CSVs are tracked; all other shipped scenarios
+# (B--F) are local reference copies and stay out of the repository.
+!Scenarios/
+Scenarios/*
+!Scenarios/Scenario\ A*
+!Scenarios/Scenario\ A/**
 
 # Reports/ is the exception: it holds GENERATED output. The templates are
 # source and are tracked; so are two demonstration reports, one per mode, named

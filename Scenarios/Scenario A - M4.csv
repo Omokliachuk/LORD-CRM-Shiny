@@ -1,15 +1,15 @@
 parameter,value
-cr_model,M1
-theta1,1.437
-theta2,0.125
-theta3,-1.525
-theta4,1.227
+cr_model,M4
+theta1,0.855
+theta2,0.566
+theta3,-5.768
+theta4,1
 Gamma,0.2
 Delta,0.2
 x_L,-1.2
 x_U,5.77
-dose,"-1.2, 2.02, 4.38"
-rho,"0.266666666666667, 0.366666666666667, 0.366666666666667"
+dose,"-1.2, 0.9904, 4.3817"
+rho,"0.291313, 0.459285, 0.249402"
 n_vals,"30, 45, 60, 90"
 N_sim,200
 method,"MLE, FMLE"
