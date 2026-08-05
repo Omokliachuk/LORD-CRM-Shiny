@@ -36,14 +36,22 @@ output:
 
      EVERY heading carries an explicit ASCII id ({#sec-...}). That is not
      housekeeping - it is load-bearing. Left to pandoc, a heading containing a
-     non-ASCII character ("π curves", "RMSE of θ̂") gets an id with that
-     character in it, and pandoc then PERCENT-ENCODES the matching table-of-
-     contents href ("#%CF%80-curves-..."). pagedown's PDF-outline script looks
-     the target up with document.getElementById() on the raw href, gets null,
-     and throws; the paged.js promise never resolves and chrome_print() sits
-     there until its timeout, producing no report and no useful error. An
-     explicit ASCII id sidesteps the encoding entirely and keeps the heading
-     text readable.
+     non-ASCII character ("π curves") gets an id with that character in it, and
+     pandoc then PERCENT-ENCODES the matching table-of-contents href
+     ("#%CF%80-curves-..."). pagedown's PDF-outline script looks the target up
+     with document.getElementById() on the raw href, gets null, and throws; the
+     paged.js promise never resolves and chrome_print() sits there until its
+     timeout, producing no report and no useful error. An explicit ASCII id
+     sidesteps the encoding entirely and keeps the heading text readable.
+
+     NO INLINE MATH IN HEADINGS either, however well it renders in place. The
+     running head is built by CSS `string-set: h2-text content(text)` over the
+     heading, and content(text) is textContent - which for pandoc's MathML
+     includes the <annotation encoding="application/x-tex"> payload. "RMSE of
+     $\hat\theta$" therefore came out in the running head as "RMSE of
+     θ^hattheta" on every page of the section, while the heading itself looked
+     perfect. Math in body text and in table captions is fine; those feed
+     nothing. Headings say "the θ estimates" instead.
      =========================================================================== -->
 
 ```{r setup, include = FALSE}
@@ -223,7 +231,7 @@ kt(rd$tables$existence, exist_caption())
 ```
 :::
 
-## Figure 4: RMSE of θ̂ {#sec-fig4}
+## Figure 4: RMSE of the θ estimates {#sec-fig4}
 
 <!-- Not FIG_W: Figure 4's panels are fixed at 2:1, so height follows from width
      rather than being free. Two panels across want 6.5 x 6.6; at the full text
@@ -233,7 +241,7 @@ rd$plots$rmse_theta
 ```
 
 ```{r tab-rmse-theta}
-kt(rd$tables$rmse, "RMSE₁ and RMSE₂ of θ̂ by method and sample size.")
+kt(rd$tables$rmse, "RMSE₁ and RMSE₂ of $\\hat\\theta$ by method and sample size.")
 ```
 
 ## Figure 5: RMSE of the target doses {#sec-fig5}

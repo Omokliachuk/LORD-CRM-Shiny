@@ -1589,6 +1589,10 @@ plot_pi_theoretical <- function(theta_true,
 
   x_min <- min(dose_grid)
   x_max <- max(dose_grid)
+  # How far the d_min / d_max labels sit inside their own boundary line — the
+  # same fraction of the panel the Sensitivity function tab uses, so the gap
+  # looks the same in both figures.
+  label_inset <- 0.008 * (x_max - x_min)
   connectors_df <- targets_all[targets_all$label %in% c("MED", "MTD"), ]
   connectors_df$threshold <- ifelse(connectors_df$label == "MED", Delta, Gamma)
   connectors_df$x_start   <- ifelse(connectors_df$label == "MED", x_min, x_max)
@@ -1608,24 +1612,48 @@ plot_pi_theoretical <- function(theta_true,
     # parse = TRUE, so "d[min]" is typeset with a real subscript. NOT the
     # Unicode subscript letters: U+1D62 and friends are absent from the default
     # Windows sans font and come out as tofu boxes in the PS export.
-    { if (has_bounds)
-      geom_label(data = data.frame(d = c(x_L, x_U), label = c("d[min]", "d[max]")),
-                 aes(x = d, y = -0.06, label = label), size = 2.6, vjust = 1,
-                 parse = TRUE,
-                 fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD)
-    } +
     { if (has_bars)
       geom_col(data = design_df, aes(x = dose, y = rho, fill = "grey60"),
                width = bar_width, color = "grey40")
     } +
+    geom_line(data = curves_all,
+              aes(x = d, y = pi_val, color = color, group = component),
+              linewidth = 0.9) +
+    # AFTER the curves, not before: a rho value sits at the top of its bar,
+    # which is exactly where a pi curve tends to run, and drawn first it came
+    # out with the curve struck through it. Its translucent plate now covers
+    # the curve instead.
     { if (!is.null(design_df) && !all(is.na(design_df$rho)))
       geom_label(data = design_df,
                  aes(x = dose, y = rho, label = sprintf("%.3f", rho)),
                  vjust = -0.4, size = 2.8, fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD)
     } +
-    geom_line(data = curves_all,
-              aes(x = d, y = pi_val, color = color, group = component),
-              linewidth = 0.9) +
+    # 2.8, matching the rho values above: the plotmath "d" is drawn at exactly
+    # the size it is given — measured, same ink height as plain text — but
+    # losing the "_min" suffix made a label that was always a notch smaller
+    # than the value labels look smaller still.
+    #
+    # At the TOP of the panel, as on the Sensitivity function tab, not in the
+    # bottom row with the targets: they mark full-height lines so either end
+    # reads the same, and d_min can be within half a label of a low MED (M4:
+    # -1.20 against -0.67), which at this size collides outright. After the
+    # curves for the same reason the rho values are: M3's pi1 runs flat at 1.0
+    # straight through this row.
+    { if (has_bounds)
+      # bold() INSIDE the expression, not fontface = "bold": plotmath ignores
+      # the gpar fontface and draws the label plain.
+      #
+      # Turned inward and offset off the boundary rule, the same template as the
+      # Sensitivity function tab. The inset is the same FRACTION of the panel
+      # there and here, so the visual gap matches even though this panel spans
+      # far more than [d_min, d_max].
+      geom_label(data = data.frame(d = c(x_L + label_inset, x_U - label_inset),
+                                   label = c("bold(d[min])", "bold(d[max])"),
+                                   hj = c(0, 1)),
+                 aes(x = d, y = 1.0, label = label, hjust = hj),
+                 size = 2.8, vjust = 1, parse = TRUE,
+                 fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD)
+    } +
     geom_vline(data = targets_all,
                aes(xintercept = d, color = color),
                linetype = "dotted", linewidth = 0.6, show.legend = FALSE) +
@@ -1762,6 +1790,13 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
   over  <- mtd > x_U
   x_hi  <- max(x_U, mtd)
   pad   <- 0.04 * (x_hi - x_L)   # small margin beyond dmin/dmax to the panel edge
+  # How far the d_min / d_max labels sit inside their own boundary line: about
+  # twice that line's own width at the 6.5 in submission size, which is a
+  # fraction of a percent of the panel rather than the 2% first tried. It has
+  # to be a FRACTION and not an absolute dose, because Figure 1's panel spans
+  # far more than [d_min, d_max] and a shared absolute offset would read as two
+  # different gaps; Figure 1 uses the same fraction of its own panel.
+  label_inset <- 0.008 * (x_hi - x_L)
 
   cap_lines <- c(
     # Kept short and hard-wrapped: ggplot does not wrap captions, and a single
@@ -1826,11 +1861,18 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
     # can be only a few tenths of a log-dose apart (M4: -1.20 against -0.67) and
     # at 6.5 in the two labels ran into each other.
     # hjust turns them inward instead of centring them on the boundary: x_U is
-    # the panel's right edge, and a centred "d_max" is half cut off by it.
-    geom_label(data = data.frame(model_lab = mlab, d = c(x_L, x_U),
-                                 label = c("d[min]", "d[max]"), hj = c(0, 1)),
+    # the panel's right edge, and a centred "d_max" is half cut off by it. The
+    # small inward offset on top of that lifts the glyphs off the boundary rule
+    # rather than having them start hard against it.
+    # size 3, matching the support-point dose values — the same reason Figure 1
+    # matches its rho values.
+    # bold() INSIDE the expression: plotmath ignores the gpar fontface.
+    geom_label(data = data.frame(model_lab = mlab,
+                                 d = c(x_L + label_inset, x_U - label_inset),
+                                 label = c("bold(d[min])", "bold(d[max])"),
+                                 hj = c(0, 1)),
                aes(x = d, y = y_hi * 0.92, label = label, hjust = hj),
-               size = 2.6, vjust = 1, parse = TRUE,
+               size = 3, vjust = 1, parse = TRUE,
                fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD) +
     facet_wrap(~ model_lab) +
     # Every colour-mapped layer other than the curve opts out, or the key would
@@ -2049,12 +2091,17 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
 
   # d_min/d_max only on panels that drew a curve: an empty panel is already
   # full of explanatory text and does not need two more labels across it.
+  # Same inward offset as the single-model plot, so the two forms match.
+  label_inset <- 0.008 * (x_U - x_L)
   bounds <- if (length(ok))
     data.frame(model_lab = rep(vapply(ok, .model_facet, character(1)), each = 2),
-               d = rep(c(x_L, x_U), times = length(ok)),
-               # "d[min]" not "d_min": drawn with parse = TRUE below, so the
-               # subscript is typeset rather than spelled out.
-               label = rep(c("d[min]", "d[max]"), times = length(ok)),
+               d = rep(c(x_L + label_inset, x_U - label_inset),
+                       times = length(ok)),
+               # Not "d_min": drawn with parse = TRUE below, so the subscript is
+               # typeset rather than spelled out, and bold() has to be part of
+               # the expression because plotmath ignores the gpar fontface.
+               label = rep(c("bold(d[min])", "bold(d[max])"),
+                           times = length(ok)),
                # Turned inward: x_U is the panel's right edge, and a centred
                # "d_max" is half cut off by it.
                hj = rep(c(0, 1), times = length(ok)),

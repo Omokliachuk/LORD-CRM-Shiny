@@ -38,7 +38,7 @@ The optimal design against the Uniform comparator on the same quantity as
 Figure 3. The paper runs this comparison with FMLE only; whatever methods were
 ticked for this run get a figure of their own here.
 
-## Figure 7: RMSE of θ̂, by design {#sec-fig7}
+## Figure 7: RMSE of the θ estimates, by design {#sec-fig7}
 
 ```{r fig-rmse-theta-designs, fig.width = FIG_W_D, fig.height = FIG_H_7, eval = has("rmse_theta_designs"), results = "asis"}
 for (.m in names(rd$plots$rmse_theta_designs)) {

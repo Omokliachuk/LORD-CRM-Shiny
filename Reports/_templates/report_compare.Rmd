@@ -201,7 +201,7 @@ kt(rd$tables$existence, exist_caption("model, "))
 ```
 :::
 
-## Figure 4: RMSE of θ̂ {#sec-fig4}
+## Figure 4: RMSE of the θ estimates {#sec-fig4}
 
 <!-- Tall: Figure 4's panels are fixed at 2:1, so the height follows from the
      width rather than being free. Too short and ggplot letterboxes them. -->
@@ -210,7 +210,7 @@ rd$plots$rmse_theta
 ```
 
 ```{r tab-rmse-theta}
-kt(rd$tables$rmse, "RMSE₁ and RMSE₂ of θ̂ by model, method and sample size.")
+kt(rd$tables$rmse, "RMSE₁ and RMSE₂ of $\\hat\\theta$ by model, method and sample size.")
 ```
 
 ## Figure 5: RMSE of the target doses {#sec-fig5}
