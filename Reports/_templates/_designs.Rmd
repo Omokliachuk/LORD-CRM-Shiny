@@ -5,29 +5,53 @@
      NULL when the run had no Uniform arm, so the whole section disappears
      rather than printing three "not available" placeholders.
 
-     The parent template sets FIG_W and FIG_H_D in its setup chunk; the sweep
-     needs a taller frame than a single model because the grids gain a facet
-     column per model.
+     All three figures are ONE PER METHOD: the method used to be a facet row
+     (Fig 6) or a linetype (Figs 7-8) inside a single figure, and is now named
+     in the text above each. rd$plots$* are named lists, and each chunk loops.
+
+     Heights are set below rather than taken from the parent's FIG_H_D: Figures
+     7 and 8 have fixed panel aspects (2:1 and square), so their frames follow
+     from the layout, which in turn depends on how many models were run.
      =========================================================================== -->
+
+```{r designs-setup, include = FALSE}
+.n_models_d <- length(unique(rd$tables$design_cmp$exist_all$model))
+.one_d      <- .n_models_d <= 1
+FIG_H_6 <- 5.0
+FIG_H_7 <- if (.one_d) 6.6 else 9.9
+FIG_H_8 <- if (.one_d) 3.2 else 7.5
+# The fixed-aspect figures are drawn at the width their panels were sized for;
+# given the full text column they would letterbox.
+FIG_W_D <- if (.one_d) 6.5 else FIG_W
+```
 
 ## Figure 6: Probability that an estimate exists, by design {#sec-fig6}
 
-```{r fig-exist-designs, fig.width = FIG_W, fig.height = FIG_H_D, eval = has("existence_designs")}
-rd$plots$existence_designs
+```{r fig-exist-designs, fig.width = FIG_W, fig.height = FIG_H_6, eval = has("existence_designs"), results = "asis"}
+for (.m in names(rd$plots$existence_designs)) {
+  cat("\n\n**Method: ", .m, "**\n\n", sep = "")
+  print(rd$plots$existence_designs[[.m]])
+}
 ```
 
 The optimal design against the Uniform comparator on the same quantity as
 Figure 3. The paper runs this comparison with FMLE only; whatever methods were
-ticked for this run appear here.
+ticked for this run get a figure of their own here.
 
 ## Figure 7: RMSE of θ̂, by design {#sec-fig7}
 
-```{r fig-rmse-theta-designs, fig.width = FIG_W, fig.height = FIG_H_D, eval = has("rmse_theta_designs")}
-rd$plots$rmse_theta_designs
+```{r fig-rmse-theta-designs, fig.width = FIG_W_D, fig.height = FIG_H_7, eval = has("rmse_theta_designs"), results = "asis"}
+for (.m in names(rd$plots$rmse_theta_designs)) {
+  cat("\n\n**Method: ", .m, "**\n\n", sep = "")
+  print(rd$plots$rmse_theta_designs[[.m]])
+}
 ```
 
 ## Figure 8: RMSE of the target doses, by design {#sec-fig8}
 
-```{r fig-rmse-targets-designs, fig.width = FIG_W, fig.height = FIG_H_D, eval = has("rmse_targets_designs")}
-rd$plots$rmse_targets_designs
+```{r fig-rmse-targets-designs, fig.width = FIG_W_D, fig.height = FIG_H_8, eval = has("rmse_targets_designs"), results = "asis"}
+for (.m in names(rd$plots$rmse_targets_designs)) {
+  cat("\n\n**Method: ", .m, "**\n\n", sep = "")
+  print(rd$plots$rmse_targets_designs[[.m]])
+}
 ```

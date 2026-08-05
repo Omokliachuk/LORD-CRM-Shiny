@@ -337,6 +337,7 @@ ui <- fluidPage(
       
       uiOutput("display_method_ui"),
 
+
       # Output tabs, assembled from two lists so the non-paper ones can be
       # dropped wholesale. Built with do.call() rather than written literally
       # because `tabsetPanel` takes its panels as ..., and c() flattens the two
@@ -367,6 +368,8 @@ ui <- fluidPage(
                      "model. Analytic, no run required."),
             downloadButton("dl_pi_theoretical_plot", "Download as PNG",
                            class = "btn-sm"),
+            downloadButton("dl_pi_theoretical_ps", "Download as PS",
+                           class = "btn-sm"),
             br(), br(),
             plotOutput("pi_theoretical_plot", height = "550px")
           ),
@@ -376,9 +379,11 @@ ui <- fluidPage(
             br(),
             helpText(strong("Paper Section 3.1, Figure 2."), " General ",
                      "Equivalence Theorem check on the D-LORD: the sensitivity ",
-                     "function must be ≤ 0 on [x_L, MTD], with equality at the ",
+                     "function φ(d) must be ≤ 0 on [x_L, MTD], with equality at the ",
                      "support points (▲). Analytic, no run required."),
             downloadButton("dl_sensitivity_plot", "Download as PNG",
+                           class = "btn-sm"),
+            downloadButton("dl_sensitivity_ps", "Download as PS",
                            class = "btn-sm"),
             br(), br(),
             plotOutput("sensitivity_plot", height = "550px")
@@ -406,10 +411,13 @@ ui <- fluidPage(
                          "other tab and the report use."),
                 downloadButton("dl_existence_plot", "Download as PNG",
                                class = "btn-sm"),
+                downloadButton("dl_existence_ps", "Download as PS",
+                               class = "btn-sm"),
                 br(), br(),
-                plotOutput("existence_plot", height = "480px"),
-                br(),
-                DTOutput("existence_table")
+                # No table under this figure: every bar is labelled with its own
+                # value, so it repeated the plot line for line. The same counts
+                # are on the MLE vs FMLE tab with their denominators.
+                plotOutput("existence_plot", height = "480px")
               ),
 
               tabPanel(
@@ -420,8 +428,13 @@ ui <- fluidPage(
                          "theta-hat over ", .kept_word(), " replicates."),
                 downloadButton("dl_rmse_theta_plot", "Download as PNG",
                                class = "btn-sm"),
+                downloadButton("dl_rmse_theta_ps", "Download as PS",
+                               class = "btn-sm"),
                 br(), br(),
-                plotOutput("rmse_theta_plot", height = "480px")
+                # Taller than the other tabs: Figure 4's panels are fixed at
+                # 2:1, so a short container makes ggplot shrink them and centre
+                # the result inside white bands rather than filling the width.
+                plotOutput("rmse_theta_plot", height = "900px")
               ),
 
               tabPanel(
@@ -432,8 +445,15 @@ ui <- fluidPage(
                          "size."),
                 downloadButton("dl_rmse_targets_plot", "Download as PNG",
                                class = "btn-sm"),
+                downloadButton("dl_rmse_targets_ps", "Download as PS",
+                               class = "btn-sm"),
                 br(), br(),
-                plotOutput("rmse_targets_plot", height = "480px")
+                # The container height is set in the server, not here: Figure
+                # 5's panels are square, so a sweep (3 target rows) and a single
+                # model (one row) want very different heights. A fixed tall box
+                # left the single-model form floating in the middle of it, with
+                # a screenful of white between the buttons and the plot.
+                uiOutput("rmse_targets_plot_ui")
               ),
 
               # The summaries behind the three figures above, so they close the
@@ -473,11 +493,13 @@ ui <- fluidPage(
                          "finite estimates, D-LORD vs Uniform design. Needs ",
                          strong("Run the Uniform design"), " on the Simulation ",
                          "tab; the paper uses FMLE only."),
-                downloadButton("dl_existence_designs_plot", "Download as PNG",
-                               class = "btn-sm"),
-                br(), br(),
+                # One figure per method, each with its own buttons underneath —
+                # built in the server, since which methods exist depends on the
+                # run and on the "Show outputs for" radio. The "Method: ..."
+                # heading above each is page text, deliberately not part of the
+                # figure, so it does not travel into the exported file.
                 uiOutput("existence_designs_plot_note"),
-                plotOutput("existence_designs_plot", height = "520px")
+                uiOutput("existence_designs_blocks")
               ),
 
               tabPanel(
@@ -487,11 +509,10 @@ ui <- fluidPage(
                          "of theta-hat, D-LORD vs Uniform design. Needs ",
                          strong("Also run the Uniform design"), " on the Simulation ",
                          "tab; the paper uses FMLE only."),
-                downloadButton("dl_rmse_theta_designs_plot", "Download as PNG",
-                               class = "btn-sm"),
-                br(), br(),
+                # One figure per method, each with its own buttons — see the
+                # Pr(exists) - designs tab.
                 uiOutput("rmse_theta_designs_plot_note"),
-                plotOutput("rmse_theta_designs_plot", height = "520px")
+                uiOutput("rmse_theta_designs_blocks")
               ),
 
               tabPanel(
@@ -501,11 +522,10 @@ ui <- fluidPage(
                          "plug-in MED / OBD / MTD estimates, D-LORD vs Uniform ",
                          "design. Needs ", strong("Also run the Uniform design"),
                          " on the Simulation tab; the paper uses FMLE only."),
-                downloadButton("dl_rmse_targets_designs_plot", "Download as PNG",
-                               class = "btn-sm"),
-                br(), br(),
+                # One figure per method, each with its own buttons — see the
+                # Pr(exists) - designs tab.
                 uiOutput("rmse_targets_designs_plot_note"),
-                plotOutput("rmse_targets_designs_plot", height = "520px")
+                uiOutput("rmse_targets_designs_blocks")
               )
             ))
           )
@@ -519,6 +539,8 @@ ui <- fluidPage(
             helpText(strong("Paper Section 3.2.")),
             downloadButton("dl_theta_plot", "Download as PNG",
                            class = "btn-sm"),
+            downloadButton("dl_theta_ps", "Download as PS",
+                           class = "btn-sm"),
             br(), br(),
             uiOutput("theta_plots_ui")
           ),
@@ -528,6 +550,8 @@ ui <- fluidPage(
             br(),
             helpText(strong("Paper Section 3.2.")),
             downloadButton("dl_target_plot", "Download as PNG",
+                           class = "btn-sm"),
+            downloadButton("dl_target_ps", "Download as PS",
                            class = "btn-sm"),
             br(), br(),
             uiOutput("target_plots_ui")
@@ -545,6 +569,9 @@ ui <- fluidPage(
                                  step = 0.025)),
               column(6,
                      downloadButton("dl_pi_plot", "Download as PNG",
+                                    class = "btn-sm",
+                                    style = "margin-top: 25px;"),
+                     downloadButton("dl_pi_ps", "Download as PS",
                                     class = "btn-sm",
                                     style = "margin-top: 25px;"))
           ),

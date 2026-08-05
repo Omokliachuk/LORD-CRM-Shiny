@@ -203,7 +203,9 @@ kt(rd$tables$existence, exist_caption("model, "))
 
 ## Figure 4: RMSE of θ̂ {#sec-fig4}
 
-```{r fig-rmse-theta, fig.width = FIG_W, fig.height = 5.4, eval = has("rmse_theta")}
+<!-- Tall: Figure 4's panels are fixed at 2:1, so the height follows from the
+     width rather than being free. Too short and ggplot letterboxes them. -->
+```{r fig-rmse-theta, fig.width = FIG_W, fig.height = 9.9, eval = has("rmse_theta")}
 rd$plots$rmse_theta
 ```
 
@@ -213,7 +215,8 @@ kt(rd$tables$rmse, "RMSE₁ and RMSE₂ of θ̂ by model, method and sample size
 
 ## Figure 5: RMSE of the target doses {#sec-fig5}
 
-```{r fig-rmse-targets, fig.width = FIG_W, fig.height = 6.0, eval = has("rmse_targets")}
+<!-- Square panels: height follows from width, 3 targets x 4 models. -->
+```{r fig-rmse-targets, fig.width = FIG_W, fig.height = 7.5, eval = has("rmse_targets")}
 rd$plots$rmse_targets
 ```
 

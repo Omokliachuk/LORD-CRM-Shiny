@@ -1301,16 +1301,230 @@ server <- function(input, output, session) {
     )
   })
 
-  output$pi_theoretical_plot <- renderPlot({
-    pi_theoretical_reactive()
+  # =========================================================================
+  # On-screen plot resolution
+  # =========================================================================
+  # Shiny renders at res = 72 unless told otherwise. It hands the device the
+  # panel's PIXEL size, so device inches = px / res: a full-width panel of
+  # ~1400 px is a 19.4 inch canvas, and ggplot's 11 pt base type is minute
+  # against it. Raising res shrinks the canvas in INCHES while the pixel output
+  # is byte-for-byte the same size, so everything specified in points or
+  # millimetres - axis text, titles, geom_text labels, point size, line width -
+  # grows in proportion.
+  #
+  # 110 puts a full-width panel at roughly 12.5 in, near the low end of the
+  # range the plot builders in dose_sim_v2.R were written for (their PNG
+  # exports are 9-12 in). 130 was tried first and read slightly too large.
+  # It is the one number to change if the figures want to be larger or smaller
+  # on screen; nothing else depends on it, and the PS and report exports set
+  # their own size and are unaffected.
+  # =========================================================================
+  # On-screen plot sizing
+  # =========================================================================
+  # Shiny hands the device the panel's PIXEL size, so device inches = px / res.
+  # These five numbers were settled by driving them live from a temporary
+  # slider strip and reading the result in BOTH RStudio's viewer and a browser,
+  # because the two give the plot container different widths and so need one
+  # set of values that suits both.
+  #
+  # The sweep base is SMALLER than the single-panel one: a four-model grid puts
+  # four sets of axes on the same canvas, so the same point size crowds them.
+  SCREEN_RES         <- 100
+  SCREEN_BASE_SINGLE <- 12
+  SCREEN_BASE_GRID   <- 10
+  SCREEN_STRIP_GRID  <- 10
+  SCREEN_WRAP_IN     <- 14
+
+  renderPlotZ <- function(expr, ..., env = parent.frame(), quoted = FALSE) {
+    fn <- shiny::exprToFunction(expr, env, quoted)
+    shiny::renderPlot(fn(), ..., res = SCREEN_RES)
+  }
+
+  # geom_text/geom_label sizes are in MILLIMETRES and are set as fixed layer
+  # parameters, so they inherit nothing from theme(text=) and would stay put
+  # while everything around them changed.
+  #
+  # Each layer is COPIED before being changed. ggproto objects have reference
+  # semantics, and two of these plots arrive from cached reactives
+  # (pi_theoretical_reactive, sensitivity_reactive) - editing in place would
+  # compound the scale factor on every re-render.
+  .scale_text_layers <- function(p, k) {
+    if (isTRUE(all.equal(k, 1))) return(p)
+    p$layers <- lapply(p$layers, function(l) {
+      if (!inherits(l$geom, "GeomText") && !inherits(l$geom, "GeomLabel"))
+        return(l)
+      sz <- l$aes_params$size
+      if (is.null(sz)) return(l)
+      l2 <- ggproto(NULL, l)
+      l2$aes_params <- modifyList(l$aes_params, list(size = sz * k))
+      l2
+    })
+    p
+  }
+
+  # Wraps a label that would otherwise run off the device. ggplot never wraps
+  # titles, subtitles or captions itself - it draws them on one line and lets
+  # the surplus fall off.
+  #
+  # Two things this has to get right:
+  #
+  #  * A title is drawn at rel(1.2) of the base and a subtitle at rel(1), so
+  #    they do NOT share a character budget. Giving both the same width either
+  #    lets the title clip or breaks the subtitle for no reason.
+  #  * Existing newlines are preserved. Some subtitles carry a deliberate "\n"
+  #    at a natural separator; strwrap() flattens the whole string first and
+  #    then re-breaks it wherever the count happens to land, which turned
+  #    "... green = pi2 (success), red = pi3 (toxicity)" into a break between
+  #    "red" and "= pi3". Each authored line is wrapped on its own instead.
+  .wrap_labels <- function(p, base, width_in) {
+    pt <- width_in * 72
+    ch <- function(rel) max(24L, floor(pt / (base * rel * 0.52)))
+    w  <- c(title = ch(1.2), subtitle = ch(1), caption = ch(1))
+    lab <- p$labels
+    for (k in names(w)) {
+      v <- lab[[k]]
+      if (is.null(v) || !is.character(v) || length(v) != 1L) next
+      parts <- strsplit(v, "\n", fixed = TRUE)[[1]]
+      out <- vapply(parts, function(x)
+        if (nchar(x) > w[[k]]) paste(strwrap(x, width = w[[k]]), collapse = "\n")
+        else x, character(1), USE.NAMES = FALSE)
+      lab[[k]] <- paste(out, collapse = "\n")
+    }
+    p$labels <- lab
+    p
+  }
+
+  # 11 is ggplot's own base size, so the scale factor is relative to that.
+  .screen_apply <- function(p, base, strip = NA) {
+    p <- .scale_text_layers(p, base / 11)
+    p <- .wrap_labels(p, base, SCREEN_WRAP_IN)
+    p <- p + theme(text = element_text(size = base))
+    if (!is.na(strip)) p <- p + theme(strip.text = element_text(size = strip))
+    p
+  }
+
+  .screen_grid  <- function(p) .screen_apply(p, SCREEN_BASE_GRID,
+                                             SCREEN_STRIP_GRID)
+  .screen_scale <- function(p, grid)
+    if (isTRUE(grid)) .screen_grid(p) else .screen_apply(p, SCREEN_BASE_SINGLE)
+
+
+  output$pi_theoretical_plot <- renderPlotZ({
+    .screen_scale(pi_theoretical_reactive(), is_cmp(input$cr_model))
   })
 
-  output$dl_pi_theoretical_plot <- downloadHandler(
-    filename = function() paste0("pi_curves_theoretical_", Sys.Date(), ".png"),
-    content  = function(file) {
-      ggsave(file, pi_theoretical_reactive(), width = 9, height = 6, dpi = 150)
-    }
-  )
+  # =========================================================================
+  # Figure downloads: PNG for screen, PS for submission
+  # =========================================================================
+  # Statistics in Biopharmaceutical Research asks for line art at 1200 dpi "at
+  # the correct size" and lists PS among its preferred formats. PostScript is
+  # VECTOR, so the resolution rule is satisfied by construction and the only
+  # remaining question is size: the PS export is drawn at the width of the
+  # journal's own manuscript spec (8.5 x 11 page, 1 inch margins = 6.5 in), so
+  # 11 pt type is 11 pt on the printed page and nothing is rescaled afterwards.
+  # The PNG export is unchanged and stays what it always was — a quick screen
+  # grab, at 150 dpi, drawn wide so nothing is clipped.
+  #
+  # cairo_ps rather than the default postscript device, for two reasons: it
+  # embeds fonts, and it handles the UTF-8 in the plot titles (pi, theta, the
+  # subscript digits, <=) which base postscript() renders as garbage. Four
+  # layers in dose_sim_v2.R use alpha; cairo falls back to raster for those
+  # regions only, and fallback_resolution is set to the same 1200 dpi so even
+  # those patches meet the line-art rule.
+  PUB_W   <- 6.5
+  PUB_DPI <- 1200
+
+  # Base type size for the PS export, in points. A single full-width panel gets
+  # the larger size: at 6.5 in it is one big panel, and ggplot's 11 pt default
+  # reads small against it. A four-model grid keeps 11, where the panels are a
+  # quarter the width and 11 pt already reads large.
+  PUB_BASE_1    <- 13   # single panel
+  PUB_BASE_GRID <- 11   # faceted by model
+
+  # Scales the whole type hierarchy at once. theme_bw() sizes axis text, strip
+  # text and the legend with rel() against `text`, so setting the parent
+  # rescales all of them and leaves every other theme setting - the caption
+  # colour, the wrapped strip labels - exactly as the builder left it.
+  #
+  # Titles, subtitles and captions are also re-wrapped, because ggplot does not
+  # wrap them: it draws them on one line and lets the surplus run off the
+  # device. The builders' subtitles were written for a 9-12 in screen export
+  # and are up to 86 characters, which at 13 pt on a 6.5 in page loses the tail
+  # ("... & all |tar"). Wrapping happens HERE rather than in the builders so the
+  # screen and report figures keep their single-line labels.
+  #
+  # 0.52 em is a serviceable average glyph width for a proportional sans; the
+  # result only has to be close enough to break before the right margin.
+  # A legend cannot be wrapped the way a subtitle can - ggplot lays a
+  # horizontal guide out on one row and lets it run off the device. Figure 1's
+  # key strip is the whole header (three curves, the dose square, then Gamma
+  # and Delta), and at 13 pt on 6.5 in it loses its tail. Setting the legend
+  # text smaller RELATIVE to the base leaves the screen figures alone - they
+  # never come through here - and brings the strip back inside the page.
+  .pub_text <- function(p, base, width_in = PUB_W) {
+    .wrap_labels(p, base, width_in) +
+      theme(text        = element_text(size = base),
+            legend.text = element_text(size = rel(0.72)))
+  }
+
+  # capabilities("cairo") is FALSE on an R built without cairo. Degrade to the
+  # base device rather than failing the download: the file is still vector PS
+  # and still meets the format rule, it just loses font embedding.
+  .pub_ps <- function() if (isTRUE(capabilities("cairo"))) grDevices::cairo_ps
+                        else "ps"
+
+  #' Register the PNG and PS download handlers for one figure
+  #'
+  #' Both call the SAME builder, so the screen export and the submission export
+  #' can never drift into being different figures.
+  #'
+  #' @param id    output id stem; creates dl_<id>_plot (PNG) and dl_<id>_ps
+  #' @param stem  filename stem
+  #' @param build function() returning one ggplot (or a cowplot grid)
+  #' @param w,h   PNG size in inches — the existing screen dimensions
+  #' @param ps_h  PS height in inches. Defaults to preserving the PNG aspect at
+  #'   PUB_W, which is right for a single panel and WRONG for a facet grid: a
+  #'   12 x 5 grid squeezed to 6.5 in would be 2.7 in tall with four columns of
+  #'   facets in it. Those figures pass an explicit height instead.
+  #' @param ps_base Base font size in points for the PS export. May be a
+  #'   function, evaluated at download time, for figures that switch between a
+  #'   single panel and a four-model grid depending on the run.
+  #'
+  #' Both ps_h and ps_base accept a function so that a figure whose LAYOUT
+  #' depends on the run can size itself: a four-panel grid at 6.5 in has small
+  #' panels, so 11 pt type reads large against them, while the same 11 pt on a
+  #' single full-width panel reads small. The type is not changing size between
+  #' the two — the panel is — so the fix is to set the type against the panel.
+  # w/h/ps_h/ps_w may each be a value or a zero-argument function, so a figure
+  # whose shape depends on the mode (Figure 4's fixed-aspect panels are much
+  # narrower with one model than with four) can size itself per download.
+  # ps_w defaults to the journal's single column width; only a figure that
+  # cannot fill it should override.
+  add_figure_downloads <- function(id, stem, build, w, h, ps_h = NULL,
+                                   ps_w = PUB_W, ps_base = PUB_BASE_1) {
+    val <- function(x) if (is.function(x)) x() else x
+    output[[paste0("dl_", id, "_plot")]] <- downloadHandler(
+      filename = function() paste0(stem, "_", Sys.Date(), ".png"),
+      content  = function(file)
+        ggsave(file, build(), width = val(w), height = val(h), dpi = 150)
+    )
+    output[[paste0("dl_", id, "_ps")]] <- downloadHandler(
+      filename = function() paste0(stem, "_", Sys.Date(), ".ps"),
+      content  = function(file) {
+        pw <- val(ps_w)
+        ph <- if (is.null(ps_h)) val(h) * pw / val(w) else val(ps_h)
+        ggsave(file, .pub_text(build(), val(ps_base), pw), device = .pub_ps(),
+               width = pw, height = ph, fallback_resolution = PUB_DPI)
+      }
+    )
+  }
+
+  add_figure_downloads(
+    "pi_theoretical", "pi_curves_theoretical",
+    function() pi_theoretical_reactive(), w = 9, h = 6,
+    ps_h    = function() if (is_cmp(input$cr_model)) 6.0 else 4.6,
+    ps_base = function() if (is_cmp(input$cr_model)) PUB_BASE_GRID
+              else PUB_BASE_1)
 
   # ---- GET sensitivity function for the restricted D-optimal design -----
   # (D-LORD) at the currently selected efficacy model. Solves a small
@@ -1376,16 +1590,16 @@ server <- function(input, output, session) {
     res
   })
 
-  output$sensitivity_plot <- renderPlot({
-    sensitivity_reactive()
+  output$sensitivity_plot <- renderPlotZ({
+    .screen_scale(sensitivity_reactive(), is_cmp(input$cr_model))
   })
 
-  output$dl_sensitivity_plot <- downloadHandler(
-    filename = function() paste0("sensitivity_function_", Sys.Date(), ".png"),
-    content  = function(file) {
-      ggsave(file, sensitivity_reactive(), width = 9, height = 6, dpi = 150)
-    }
-  )
+  add_figure_downloads(
+    "sensitivity", "sensitivity_function",
+    function() sensitivity_reactive(), w = 9, h = 6,
+    ps_h    = function() if (is_cmp(input$cr_model)) 5.4 else 4.6,
+    ps_base = function() if (is_cmp(input$cr_model)) PUB_BASE_GRID
+              else PUB_BASE_1)
 
   # ---- Results storage ----
   results_rv <- reactiveValues(
@@ -1944,7 +2158,14 @@ server <- function(input, output, session) {
     req(oc_display())
     df <- oc_display() |>
       mutate(across(where(is.numeric), \(x) round(x, 4)))
-    datatable(df, options = list(pageLength = 25, scrollX = TRUE),
+    # Scrolled, not paged. In comparison mode this is 7 estimands x 2 methods x
+    # every n x 4 models — several hundred rows — and reading one method
+    # against the other meant walking pages to find the matching row. One
+    # scrolling body under a frozen header keeps them together; the column
+    # filters still narrow it.
+    datatable(df,
+              options = list(paging = FALSE, scrollX = TRUE, scrollY = "520px",
+                             scrollCollapse = TRUE, dom = "ft"),
               filter = "top", rownames = FALSE)
   })
   
@@ -2007,7 +2228,7 @@ server <- function(input, output, session) {
       for (i in seq_len(nrow(k))) local({
         meth <- k$method[i]
         mdl  <- k$model[i]
-        output[[panel_id(prefix, meth, mdl)]] <- renderPlot({
+        output[[panel_id(prefix, meth, mdl)]] <- renderPlotZ({
           build(panel_slice(results_rv$combined, meth, mdl),
                 panel_slice(results_rv$oc,       meth, mdl),
                 mdl)
@@ -2045,33 +2266,54 @@ server <- function(input, output, session) {
     )
   })
   
+  # Stacks one panel per (method, model) when several are on show. cowplot is
+  # optional, so without it only the first panel is exported — the same
+  # behaviour as before, kept in one place for all three multi-panel figures.
+  .stack <- function(plots) {
+    if (length(plots) == 1 || !requireNamespace("cowplot", quietly = TRUE))
+      plots[[1]]
+    else cowplot::plot_grid(plotlist = plots, ncol = 1)
+  }
+  .n_stacked <- function(plots)
+    if (length(plots) > 1 && requireNamespace("cowplot", quietly = TRUE))
+      length(plots) else 1
+
+  bld_pi <- function() {
+    req(results_display())
+    inp <- parsed_inputs()
+    k   <- panel_keys()
+    lapply(seq_len(nrow(k)), function(i) {
+      meth <- k$method[i]; mdl <- k$model[i]
+      xk <- if (!is.na(mdl) && !is.null(results_rv$cmp))
+              results_rv$cmp$designs[[mdl]]$x else inp$x_k
+      plot_pi_curves(
+        panel_slice(results_rv$combined, meth, mdl),
+        theta_true = results_rv$theta_true,
+        Gamma = input$Gamma, Delta = input$Delta,
+        x_k = xk,
+        band_lo = input$band_range[1], band_hi = input$band_range[2],
+        model = if (is.na(mdl)) results_rv$model else mdl
+      )
+    })
+  }
+
+  # A stacked figure grows downwards, so its height cannot be a constant. These
+  # are written out rather than routed through add_figure_downloads(), which
+  # assumes a fixed size.
   output$dl_pi_plot <- downloadHandler(
     filename = function() paste0("pi_curves_", Sys.Date(), ".png"),
     content  = function(file) {
-      req(results_display())
-      inp <- parsed_inputs()
-      k   <- panel_keys()
-      plots <- lapply(seq_len(nrow(k)), function(i) {
-        meth <- k$method[i]; mdl <- k$model[i]
-        xk <- if (!is.na(mdl) && !is.null(results_rv$cmp))
-                results_rv$cmp$designs[[mdl]]$x else inp$x_k
-        plot_pi_curves(
-          panel_slice(results_rv$combined, meth, mdl),
-          theta_true = results_rv$theta_true,
-          Gamma = input$Gamma, Delta = input$Delta,
-          x_k = xk,
-          band_lo = input$band_range[1], band_hi = input$band_range[2],
-          model = if (is.na(mdl)) results_rv$model else mdl
-        )
-      })
-      if (length(plots) == 1) {
-        ggsave(file, plots[[1]], width = 11, height = 7, dpi = 150)
-      } else if (requireNamespace("cowplot", quietly = TRUE)) {
-        combo <- cowplot::plot_grid(plotlist = plots, ncol = 1)
-        ggsave(file, combo, width = 11, height = 7 * length(plots), dpi = 150)
-      } else {
-        ggsave(file, plots[[1]], width = 11, height = 7, dpi = 150)
-      }
+      p <- bld_pi()
+      ggsave(file, .stack(p), width = 11, height = 7 * .n_stacked(p), dpi = 150)
+    }
+  )
+  output$dl_pi_ps <- downloadHandler(
+    filename = function() paste0("pi_curves_", Sys.Date(), ".ps"),
+    content  = function(file) {
+      p <- bld_pi()
+      ggsave(file, .pub_text(.stack(p), PUB_BASE_1), device = .pub_ps(),
+             width = PUB_W, height = 4.8 * .n_stacked(p),
+             fallback_resolution = PUB_DPI)
     }
   )
   
@@ -2101,35 +2343,45 @@ server <- function(input, output, session) {
     .by_model(results_display(), compute_existence)
   })
 
-  output$rmse_theta_plot <- renderPlot({
-    d <- rmse_theta_df()
-    if (cmp_results() && "model" %in% names(d)) plot_rmse_theta_grid(d)
-    else plot_rmse_theta(d, results_rv$model)
+  output$rmse_theta_plot <- renderPlotZ({
+    d    <- rmse_theta_df()
+    grid <- cmp_results() && "model" %in% names(d)
+    .screen_scale(if (grid) plot_rmse_theta_grid(d)
+                  else plot_rmse_theta(d, results_rv$model), grid)
   })
 
-  output$rmse_targets_plot <- renderPlot({
+  output$rmse_targets_plot <- renderPlotZ({
     req(oc_display())
-    d <- oc_display()
-    if (cmp_results() && "model" %in% names(d)) plot_rmse_targets_grid(d)
-    else plot_rmse_targets(d, results_rv$model)
+    d    <- oc_display()
+    grid <- cmp_results() && "model" %in% names(d)
+    .screen_scale(if (grid) plot_rmse_targets_grid(d)
+                  else plot_rmse_targets(d, results_rv$model), grid)
   })
 
-  output$existence_plot <- renderPlot({
-    d <- existence_df()
-    if (cmp_results() && "model" %in% names(d))
-      plot_existence_grid(d, run_stability_lim())
-    else plot_existence(d, results_rv$model, run_stability_lim())
+  # Figure 5's panels are square, so its height is a consequence of its layout:
+  # three target rows in the sweep, one row for a single model. With the box
+  # fixed at the sweep's height, the single-model form sat centred inside it
+  # behind a screenful of white. Only the CONTAINER is re-emitted here — the
+  # plot output itself stays registered once, so this is not the nested-render
+  # trap described in CLAUDE.md.
+  output$rmse_targets_plot_ui <- renderUI({
+    d    <- oc_display()
+    grid <- isTRUE(cmp_results()) && !is.null(d) && "model" %in% names(d)
+    plotOutput("rmse_targets_plot", height = if (grid) "760px" else "520px")
   })
 
-  output$existence_table <- renderDT({
-    # The numbers behind the plot above and nothing else. One count, so there
-    # is no projection to do — compute_existence() already returns exactly what
-    # Figure 3 draws.
-    df <- existence_df() |>
-      mutate(Pr_Ascertained = round(Pr_Ascertained, 4))
-    datatable(df, options = list(pageLength = 10, dom = "t"),
-              rownames = FALSE)
+  output$existence_plot <- renderPlotZ({
+    d    <- existence_df()
+    grid <- cmp_results() && "model" %in% names(d)
+    .screen_scale(if (grid) plot_existence_grid(d, run_stability_lim())
+                  else plot_existence(d, results_rv$model,
+                                      run_stability_lim()), grid)
   })
+
+  # No existence_table output any more: Figure 3 labels every bar with its own
+  # value, so the table under it repeated the plot line for line. The counts it
+  # carried (N_Total, N_Ascertained) are on the MLE vs FMLE tab, which reports
+  # them with the rest of the operating characteristics.
 
   # ---- Paper Section 3.3, Figures 6-8: D-LORD vs Uniform design ------------
   # Fed from results_rv$design_cmp, which only exists when the run included the
@@ -2155,76 +2407,136 @@ server <- function(input, output, session) {
   output$rmse_theta_designs_plot_note   <- renderUI(design_cmp_note())
   output$rmse_targets_designs_plot_note <- renderUI(design_cmp_note())
 
-  output$existence_designs_plot <- renderPlot({
-    req(design_cmp_df("exist_all"))
-    plot_existence_designs(design_cmp_df("exist_all"), run_stability_lim())
+  # Figure 6 is one figure PER METHOD, not one figure with a method facet row.
+  # Both are registered up front — registering outputs lazily from inside an
+  # observer is the trap CLAUDE.md describes — and the UI below shows only the
+  # methods the run actually produced.
+  .design_methods <- reactive({
+    d <- design_cmp_df("exist_all")
+    if (is.null(d)) character(0) else intersect(METHOD_LEVELS, unique(d$method))
   })
 
-  output$rmse_theta_designs_plot <- renderPlot({
-    req(design_cmp_df("rmse_all"))
-    plot_rmse_theta_designs(design_cmp_df("rmse_all"))
+  for (mm in METHOD_LEVELS) local({
+    m <- mm
+    fig <- function() { req(design_cmp_df("exist_all"))
+                        plot_existence_designs(design_cmp_df("exist_all"),
+                                               run_stability_lim(), method = m) }
+    output[[paste0("existence_designs_plot_", m)]] <- renderPlotZ({
+      .screen_grid(fig())
+    })
+    # Same geometry as Figure 3's sweep: one row of model panels, so the same
+    # width-to-height proportions.
+    add_figure_downloads(
+      paste0("existence_designs_", m),
+      paste0("fig6_existence_designs_", m),
+      fig, w = 9, h = 5.5, ps_h = 4.6, ps_base = PUB_BASE_GRID)
   })
 
-  output$rmse_targets_designs_plot <- renderPlot({
-    req(design_cmp_df("oc_all"))
-    plot_rmse_targets_designs(design_cmp_df("oc_all"))
+  # The method is named HERE, in the page, rather than on the figure — so it is
+  # visible while reading and absent from the exported file. .designs_blocks()
+  # is defined with Figures 7 and 8 below; it is only called at render time.
+  output$existence_designs_blocks <- renderUI(
+    .designs_blocks("existence_designs", "480px"))
+
+  # Figures 7 and 8, split by method the same way — see the Figure 6 block
+  # above. Their panels have fixed aspects (2:1 and square), so the frame is a
+  # consequence of the layout: with four models the sweep grid, with one the
+  # transposed single row, and the export sizes differ accordingly.
+  .designs_one_model <- function(field) {
+    d <- design_cmp_df(field)
+    is.null(d) || length(unique(d$model)) <= 1
+  }
+
+  for (mm in METHOD_LEVELS) local({
+    m <- mm
+
+    fig7 <- function() { req(design_cmp_df("rmse_all"))
+                         plot_rmse_theta_designs(design_cmp_df("rmse_all"),
+                                                 method = m) }
+    output[[paste0("rmse_theta_designs_plot_", m)]] <- renderPlotZ({
+      .screen_grid(fig7())
+    })
+    add_figure_downloads(
+      paste0("rmse_theta_designs_", m), paste0("fig7_rmse_theta_designs_", m),
+      fig7, w = 9, h = 9.1, ps_h = 6.6, ps_base = PUB_BASE_GRID)
+
+    fig8 <- function() { req(design_cmp_df("oc_all"))
+                         plot_rmse_targets_designs(design_cmp_df("oc_all"),
+                                                   method = m) }
+    output[[paste0("rmse_targets_designs_plot_", m)]] <- renderPlotZ({
+      .screen_grid(fig8())
+    })
+    add_figure_downloads(
+      paste0("rmse_targets_designs_", m),
+      paste0("fig8_rmse_targets_designs_", m),
+      fig8, w = 9,
+      h    = function() if (.designs_one_model("oc_all")) 4.15 else 7.1,
+      ps_h = function() if (.designs_one_model("oc_all")) 3.2  else 5.3,
+      ps_base = PUB_BASE_GRID)
   })
 
-  output$dl_existence_designs_plot <- downloadHandler(
-    filename = function() paste0("fig6_existence_designs_", Sys.Date(), ".png"),
-    content  = function(file) {
-      req(design_cmp_df("exist_all"))
-      ggsave(file,
-             plot_existence_designs(design_cmp_df("exist_all"),
-                                    run_stability_lim()),
-             width = 12, height = 5, dpi = 150)
-    }
-  )
+  # One block per method for each: heading, plot, then that method's buttons.
+  .designs_blocks <- function(id, height) {
+    ms <- .design_methods()
+    if (!length(ms)) return(NULL)
+    tagList(lapply(ms, function(m) tagList(
+      h5(paste0("Method: ", m)),
+      plotOutput(paste0(id, "_plot_", m), height = height),
+      br(),
+      downloadButton(paste0("dl_", id, "_", m, "_plot"),
+                     paste0("Download ", m, " as PNG"), class = "btn-sm"),
+      downloadButton(paste0("dl_", id, "_", m, "_ps"),
+                     paste0("Download ", m, " as PS"), class = "btn-sm"),
+      br(), br()
+    )))
+  }
+  output$rmse_theta_designs_blocks <- renderUI(
+    .designs_blocks("rmse_theta_designs", "900px"))
+  output$rmse_targets_designs_blocks <- renderUI(
+    .designs_blocks("rmse_targets_designs",
+                    if (.designs_one_model("oc_all")) "520px" else "760px"))
 
-  output$dl_rmse_theta_designs_plot <- downloadHandler(
-    filename = function() paste0("fig7_rmse_theta_designs_", Sys.Date(), ".png"),
-    content  = function(file) {
-      req(design_cmp_df("rmse_all"))
-      ggsave(file, plot_rmse_theta_designs(design_cmp_df("rmse_all")),
-             width = 12, height = 5, dpi = 150)
-    }
-  )
+  # These three branch on comparison mode exactly as their renderPlot does.
+  # Without the branch a sweep exported the single-model builder over a
+  # four-model frame, silently overplotting all four links onto one unfacetted
+  # panel — wrong on screen, and worse in a submitted figure.
+  add_figure_downloads(
+    "rmse_theta", "rmse_theta",
+    function() { d <- rmse_theta_df()
+                 if (cmp_results() && "model" %in% names(d))
+                   plot_rmse_theta_grid(d)
+                 else plot_rmse_theta(d, results_rv$model) },
+    # Figure 4's panels have a FIXED 2:1 aspect, so the page shape is no longer
+    # free: too short and ggplot shrinks the panels to fit and centres them,
+    # leaving white bands down both sides. Both modes fill the same frame — the
+    # sweep is 4x2 panels, the single model 2x1 of the same shape.
+    w = 9, h = 9.1,
+    ps_h    = 6.6,
+    ps_base = function() if (cmp_results()) PUB_BASE_GRID else PUB_BASE_1)
 
-  output$dl_rmse_targets_designs_plot <- downloadHandler(
-    filename = function() paste0("fig8_rmse_targets_designs_", Sys.Date(), ".png"),
-    content  = function(file) {
-      req(design_cmp_df("oc_all"))
-      ggsave(file, plot_rmse_targets_designs(design_cmp_df("oc_all")),
-             width = 12, height = 6, dpi = 150)
-    }
-  )
+  add_figure_downloads(
+    "rmse_targets", "rmse_targets",
+    function() { req(oc_display()); d <- oc_display()
+                 if (cmp_results() && "model" %in% names(d))
+                   plot_rmse_targets_grid(d)
+                 else plot_rmse_targets(d, results_rv$model) },
+    # Square panels, so the shape follows the layout: 3 rows x 4 models in the
+    # sweep, one row of 3 targets for a single model. Undersize the height and
+    # ggplot letterboxes rather than stretching.
+    w = 9,
+    h       = function() if (cmp_results()) 7.1 else 4.15,
+    ps_h    = function() if (cmp_results()) 5.3 else 3.2,
+    ps_base = function() if (cmp_results()) PUB_BASE_GRID else PUB_BASE_1)
 
-  output$dl_rmse_theta_plot <- downloadHandler(
-    filename = function() paste0("rmse_theta_", Sys.Date(), ".png"),
-    content  = function(file) {
-      ggsave(file, plot_rmse_theta(rmse_theta_df(), results_rv$model),
-             width = 10, height = 5, dpi = 150)
-    }
-  )
-
-  output$dl_rmse_targets_plot <- downloadHandler(
-    filename = function() paste0("rmse_targets_", Sys.Date(), ".png"),
-    content  = function(file) {
-      req(oc_display())
-      ggsave(file, plot_rmse_targets(oc_display(), results_rv$model),
-             width = 12, height = 5, dpi = 150)
-    }
-  )
-
-  output$dl_existence_plot <- downloadHandler(
-    filename = function() paste0("pr_estimate_exists_", Sys.Date(), ".png"),
-    content  = function(file) {
-      ggsave(file,
-             plot_existence(existence_df(), results_rv$model,
-                            run_stability_lim()),
-             width = 9, height = 5.5, dpi = 150)
-    }
-  )
+  add_figure_downloads(
+    "existence", "pr_estimate_exists",
+    function() { d <- existence_df()
+                 if (cmp_results() && "model" %in% names(d))
+                   plot_existence_grid(d, run_stability_lim())
+                 else plot_existence(d, results_rv$model, run_stability_lim()) },
+    w = 9, h = 5.5,
+    ps_h    = function() if (cmp_results()) 4.6 else 4.2,
+    ps_base = function() if (cmp_results()) PUB_BASE_GRID else PUB_BASE_1)
 
   # ---- Log ----
   output$run_log <- renderText({
@@ -2256,52 +2568,53 @@ server <- function(input, output, session) {
     }
   )
   
+  bld_theta <- function() {
+    req(results_display())
+    lapply(unique(results_display()$method), function(m) {
+      res_m <- dplyr::filter(results_rv$combined, method == m)
+      oc_m  <- dplyr::filter(results_rv$oc,       method == m)
+      plot_theta(res_m, oc_m, results_rv$theta_true)
+    })
+  }
   output$dl_theta_plot <- downloadHandler(
     filename = function() paste0("theta_plot_", Sys.Date(), ".png"),
     content  = function(file) {
-      req(results_display())
-      methods_shown <- unique(results_display()$method)
-      # If both shown, stack vertically using patchwork-style or just save first
-      # For simplicity: save each method separately if multiple, here save combined plot list
-      plots <- lapply(methods_shown, function(m) {
-        res_m <- dplyr::filter(results_rv$combined, method == m)
-        oc_m  <- dplyr::filter(results_rv$oc,       method == m)
-        plot_theta(res_m, oc_m, results_rv$theta_true)
-      })
-      if (length(plots) == 1) {
-        ggsave(file, plots[[1]], width = 10, height = 7, dpi = 150)
-      } else {
-        # Save as multi-page would be ideal; for PNG we stack via cowplot if available
-        if (requireNamespace("cowplot", quietly = TRUE)) {
-          combo <- cowplot::plot_grid(plotlist = plots, ncol = 1)
-          ggsave(file, combo, width = 10, height = 7 * length(plots), dpi = 150)
-        } else {
-          ggsave(file, plots[[1]], width = 10, height = 7, dpi = 150)
-        }
-      }
+      p <- bld_theta()
+      ggsave(file, .stack(p), width = 10, height = 7 * .n_stacked(p), dpi = 150)
+    }
+  )
+  output$dl_theta_ps <- downloadHandler(
+    filename = function() paste0("theta_plot_", Sys.Date(), ".ps"),
+    content  = function(file) {
+      p <- bld_theta()
+      ggsave(file, .pub_text(.stack(p), PUB_BASE_1), device = .pub_ps(),
+             width = PUB_W, height = 5.0 * .n_stacked(p),
+             fallback_resolution = PUB_DPI)
     }
   )
   
+  bld_target <- function() {
+    req(results_display())
+    lapply(unique(results_display()$method), function(m) {
+      res_m <- dplyr::filter(results_rv$combined, method == m)
+      oc_m  <- dplyr::filter(results_rv$oc,       method == m)
+      plot_targets(res_m, oc_m, results_rv$true_targets)
+    })
+  }
   output$dl_target_plot <- downloadHandler(
     filename = function() paste0("target_plot_", Sys.Date(), ".png"),
     content  = function(file) {
-      req(results_display())
-      methods_shown <- unique(results_display()$method)
-      plots <- lapply(methods_shown, function(m) {
-        res_m <- dplyr::filter(results_rv$combined, method == m)
-        oc_m  <- dplyr::filter(results_rv$oc,       method == m)
-        plot_targets(res_m, oc_m, results_rv$true_targets)
-      })
-      if (length(plots) == 1) {
-        ggsave(file, plots[[1]], width = 10, height = 7, dpi = 150)
-      } else {
-        if (requireNamespace("cowplot", quietly = TRUE)) {
-          combo <- cowplot::plot_grid(plotlist = plots, ncol = 1)
-          ggsave(file, combo, width = 10, height = 7 * length(plots), dpi = 150)
-        } else {
-          ggsave(file, plots[[1]], width = 10, height = 7, dpi = 150)
-        }
-      }
+      p <- bld_target()
+      ggsave(file, .stack(p), width = 10, height = 7 * .n_stacked(p), dpi = 150)
+    }
+  )
+  output$dl_target_ps <- downloadHandler(
+    filename = function() paste0("target_plot_", Sys.Date(), ".ps"),
+    content  = function(file) {
+      p <- bld_target()
+      ggsave(file, .pub_text(.stack(p), PUB_BASE_1), device = .pub_ps(),
+             width = PUB_W, height = 5.0 * .n_stacked(p),
+             fallback_resolution = PUB_DPI)
     }
   )
 
@@ -2453,6 +2766,13 @@ server <- function(input, output, session) {
   report_figures <- function() {
     safe <- function(expr) tryCatch(force(expr), error = function(e) NULL)
     grid <- isTRUE(is_cmp(results_rv$model))
+    # Figures 6-8 are one figure per method: build the named list the template
+    # loops over, in run order rather than whatever order the frame happens to
+    # carry.
+    .by_method <- function(d, f) {
+      ms <- intersect(METHOD_LEVELS, unique(d$method))
+      setNames(lapply(ms, function(m) f(d, m)), ms)
+    }
 
     exist_df <- .by_model(results_rv$combined, compute_existence)
     rmse_df  <- .by_model(results_rv$combined,
@@ -2475,12 +2795,19 @@ server <- function(input, output, session) {
                             else plot_rmse_theta(rmse_df, results_rv$model)),
         rmse_targets = safe(if (grid) plot_rmse_targets_grid(oc_df)
                             else plot_rmse_targets(oc_df, results_rv$model)),
+        # Named LISTS, one figure per method — the method is no longer a facet
+        # row (Fig 6) or a linetype (Figs 7-8), so a single frame holding both
+        # would overplot them. The template loops and heads each with its
+        # method.
         existence_designs    = safe(if (!is.null(dc))
-                                      plot_existence_designs(dc$exist_all, lim)),
+                                      .by_method(dc$exist_all, function(d, m)
+                                        plot_existence_designs(d, lim, method = m))),
         rmse_theta_designs   = safe(if (!is.null(dc))
-                                      plot_rmse_theta_designs(dc$rmse_all)),
+                                      .by_method(dc$rmse_all, function(d, m)
+                                        plot_rmse_theta_designs(d, method = m))),
         rmse_targets_designs = safe(if (!is.null(dc))
-                                      plot_rmse_targets_designs(dc$oc_all))
+                                      .by_method(dc$oc_all, function(d, m)
+                                        plot_rmse_targets_designs(d, method = m)))
       ),
       tables = list(
         existence  = exist_df,

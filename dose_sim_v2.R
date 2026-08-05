@@ -110,7 +110,10 @@ CR_MODELS <- list(
     z_lower  = 0
   ),
   M4 = list(
-    label    = "Negative extreme value",
+    # Shortened from "Negative extreme value": this label is the facet strip in
+    # every four-panel figure, and in a four-across grid the full name is wider
+    # than the panel.
+    label    = "Negative extreme",
     G        = function(z) 1 - exp(-exp(z)),
     g        = function(z) exp(z) * exp(-exp(z)),
     glm_link = "cloglog",
@@ -1138,6 +1141,158 @@ plot_targets <- function(results, oc, true_targets, xlim_range = c(-5, 12)) {
     sprintf(" (%s)", resolve_model(model)$label)
 }
 
+# MLE first, as the paper lists them — not the alphabetical order a plain
+# character column would give. The colours are pinned rather than left to the
+# default hue scale, which assigns by level order: reordering alone would swap
+# the two methods' colours in Figure 3 while every other figure kept the
+# alphabetical assignment. These two hex values ARE ggplot's defaults for a
+# two-level scale, so nothing changes appearance anywhere else.
+METHOD_LEVELS <- c("MLE", "FMLE")
+METHOD_COLORS <- c(MLE = "#00BFC4", FMLE = "#F8766D")
+# Colour alone does not survive greyscale printing or photocopying, so the two
+# methods differ in marker shape as well: filled circle for MLE, triangle for
+# FMLE.
+METHOD_SHAPES <- c(MLE = 16, FMLE = 17)
+
+#' The two contrasts these figures draw, and how each is drawn
+#'
+#' Figures 3-5 compare the METHODS on one design; Figures 6-8 compare the
+#' DESIGNS within one method. Same shapes, same colours, same legend geometry —
+#' only the variable changes, so both live here rather than being written twice.
+.curve_key <- function(by = c("method", "design")) {
+  switch(match.arg(by),
+         method = list(levels = METHOD_LEVELS, colours = METHOD_COLORS,
+                       shapes = METHOD_SHAPES, name = "Method"),
+         design = list(levels = DESIGN_LEVELS, colours = DESIGN_COLORS,
+                       shapes = DESIGN_SHAPES, name = "Design"))
+}
+
+#' Line-and-marker layers for a two-arm comparison, with ONE merged legend
+#'
+#' Both colour and shape are mapped to the same variable and both scales are
+#' given the same name and breaks. That is what makes ggplot merge them into a
+#' single guide whose key draws the line WITH its marker on it — two guides of
+#' the same title would otherwise sit side by side, one showing lines and one
+#' showing bare points.
+#'
+#' @param n_vals The sample sizes, for the x-axis breaks.
+#' @param by     "method" (Figures 4-5) or "design" (Figures 7-8).
+.method_curves <- function(n_vals, by = c("method", "design")) {
+  key <- .curve_key(by)
+  list(
+    geom_line(),
+    geom_point(size = 1.8),
+    scale_colour_manual(name = key$name, values = key$colours,
+                        breaks = key$levels),
+    scale_shape_manual(name = key$name, values = key$shapes,
+                       breaks = key$levels),
+    scale_x_continuous(breaks = sort(unique(n_vals))),
+    expand_limits(y = 0),
+    theme_bw(),
+    theme(legend.position    = "top",
+          legend.direction   = "horizontal",
+          legend.margin      = margin(0, 0, 0, 0),
+          legend.box.spacing = unit(2, "pt"),
+          legend.box.margin  = margin(0, 0, 2, 0),
+          strip.text         = element_text(face = "bold"),
+          plot.caption       = element_text(size = 8, hjust = 0,
+                                            colour = "#b9770e"))
+  )
+}
+
+#' The two theta accuracy measures as parsed facet labels
+#'
+#' "RMSE[1]" is plotmath, drawn by label_parsed as RMSE with a real subscript.
+#' The defining formulas used to ride along in the strip (sqrt(tr M) and
+#' (det M)^(1/8)); they now live in the paper and the report's Methods section
+#' only, since the subtitle that defined M is gone from the figure.
+.measure_levels <- function(x)
+  factor(x, levels = c("RMSE1", "RMSE2"), labels = c("RMSE[1]", "RMSE[2]"))
+
+#' The facet layout Figures 4/7 and 5/8 share
+#'
+#' With several models the sub-quantity goes down the rows and the models
+#' across; with one model that would be a single tall column, so it transposes
+#' to one row. facet_wrap rather than facet_grid in the transposed case,
+#' because facet_grid frees the y scale per ROW and side-by-side panels on very
+#' different scales need it free per PANEL. See plot_rmse_theta().
+.measure_facets <- function(one_model) {
+  if (one_model)
+    facet_wrap(~ model_lab + measure, nrow = 1, scales = "free_y",
+               labeller = labeller(measure = label_parsed))
+  else
+    facet_grid(measure ~ model_lab, scales = "free_y",
+               labeller = labeller(measure = label_parsed))
+}
+.target_facets <- function(one_model) {
+  if (one_model)
+    facet_wrap(~ model_lab + parameter, nrow = 1, scales = "free_y")
+  else
+    facet_grid(parameter ~ model_lab, scales = "free_y")
+}
+
+# Figure 4's panels are twice as tall as wide; Figure 5's are square. Note this
+# FIXES the panel shape: the device has to be the matching shape, or ggplot
+# shrinks the panels to fit and leaves white bands down both sides. The export
+# and report sizes in shiny_server.R / the Rmd templates follow from these.
+.RMSE_PANEL_ASPECT   <- 2
+.TARGET_PANEL_ASPECT <- 1
+
+#' Figure 3's body: Pr(estimate exists) as grouped bars, one group per n
+#'
+#' Shared by the single-model tab and the M1-M4 sweep, which differ only in how
+#' many panels the facet has. One builder is what keeps them uniform — before
+#' this the single-model form was a line chart, so the two views of the same
+#' quantity looked nothing like each other.
+#'
+#' Figure 6 reuses it too, with the bars grouped by DESIGN instead of by
+#' method — same quantity, same shape, one contrast swapped for another.
+#'
+#' @param df Frame carrying n, Pr_Ascertained and the grouping column; the
+#'           caller adds model_lab and facets on it.
+#' @param by Which contrast the bars show: "method" (Figure 3) or "design"
+#'           (Figure 6).
+.existence_bars <- function(df, by = c("method", "design")) {
+  by  <- match.arg(by)
+  key <- switch(by,
+                method = list(levels = METHOD_LEVELS, colours = METHOD_COLORS,
+                              name = "Method"),
+                design = list(levels = DESIGN_LEVELS, colours = DESIGN_COLORS,
+                              name = "Design"))
+  df <- df |>
+    filter(is.finite(Pr_Ascertained)) |>
+    mutate(.grp  = factor(.data[[by]], levels = key$levels),
+           n_lab = factor(paste0("n=", n),
+                          levels = paste0("n=", sort(unique(n)))))
+
+  ggplot(df, aes(x = n_lab, y = Pr_Ascertained, fill = .grp)) +
+    geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+    # Leading zero dropped: the whole column is probabilities, and four panels
+    # across leaves no width to spend on a digit that carries nothing.
+    geom_text(aes(label = sub("^0\\.", ".", sprintf("%.2f", Pr_Ascertained))),
+              position = position_dodge(width = 0.8), vjust = -0.4,
+              size = 2.5, fontface = "bold") +
+    scale_fill_manual(values = key$colours, breaks = key$levels) +
+    # The headroom is only there to hold the value labels, so it is cut to what
+    # they need: 1.05 rather than 1.1, and the default 5% padding replaced by
+    # 2% at the top and none at the bottom. Bars belong ON the axis line, and
+    # the old settings left a visible empty band under the facet strip.
+    scale_y_continuous(limits = c(0, 1.05), breaks = seq(0, 1, 0.1),
+                       expand = expansion(mult = c(0, 0.02))) +
+    labs(x = "Sample size", y = "Pr (finite estimate exists)",
+         fill = key$name) +
+    theme_bw() +
+    # The title stays ON the legend here, unlike Figures 1 and 2: it is what
+    # the two colours mean, and a horizontal guide puts it to the left of the
+    # keys, so the row reads "Method [ ] MLE [ ] FMLE".
+    theme(strip.text         = element_text(face = "bold"),
+          legend.position    = "top",
+          legend.direction   = "horizontal",
+          legend.margin      = margin(0, 0, 0, 0),
+          legend.box.spacing = unit(2, "pt"),
+          legend.box.margin  = margin(0, 0, 2, 0))
+}
+
 #' Common x-axis / theme for the sample-size curves
 .n_curve_layers <- function(n_vals) {
   list(
@@ -1181,40 +1336,44 @@ plot_targets <- function(results, oc, true_targets, xlim_range = c(-5, 12)) {
 #' in the same language the tables use.
 .kept_word <- function() "ascertained"
 
-#' Pr(estimate exists) vs total sample size, by estimation method (Figure 3)
+#' Pr(estimate exists) by estimation method, one model (Figure 3)
+#'
+#' The same grouped bars as the M1-M4 sweep, over a single facet whose strip
+#' names the model — the figure carries no title, so without the strip nothing
+#' on it would say which model it is.
 #'
 #' @param exist_df data.frame from compute_existence()
-#' @param model    CR efficacy model key, for the title (optional)
-#' @param stability_lim The |target| cap the run used, named in the subtitle
+#' @param model    CR efficacy model key, for the facet strip (optional)
+#' @param stability_lim Accepted for call-site compatibility with the sweep
+#'   form; the acceptance rule is no longer printed on the figure itself.
 #' @return ggplot object
 plot_existence <- function(exist_df, model = NULL,
                            stability_lim = DEFAULT_STABILITY_LIM) {
-  lab <- .existence_labels(stability_lim)
-  ggplot(exist_df, aes(x = n, y = Pr_Ascertained, colour = method,
-                       group = method)) +
-    .n_curve_layers(exist_df$n) +
-    geom_text(aes(label = sprintf("%.3f", Pr_Ascertained)), vjust = -1.1,
-              size = 3, show.legend = FALSE) +
-    scale_y_continuous(limits = c(0, 1.08), breaks = seq(0, 1, 0.1)) +
-    labs(
-      title    = paste0(lab$title, .model_tag(model)),
-      subtitle = lab$subtitle,
-      x = "Total sample size n", y = "Proportion of replicates",
-      colour = "Method"
-    )
+  named <- !is.null(model) && !is.na(model)
+  if (named) exist_df$model_lab <- .model_facet(model)
+  p <- .existence_bars(exist_df)
+  if (named) p <- p + facet_wrap(~ model_lab)
+  p
 }
 
-#' RMSE1 / RMSE2 of theta-hat vs total sample size (cf. Figure 4)
+#' RMSE1 / RMSE2 of theta-hat vs total sample size, one model (Figure 4)
+#'
+#' The sweep's layout TRANSPOSED: measures side by side rather than stacked.
+#' Same panels, same 2:1 shape, same strips — but one model is a single column
+#' of the sweep's layout, which at a fixed 2:1 aspect is a tall narrow strip
+#' that suits no page. Two across is 6.5 x 6.6 in, the same frame the sweep
+#' fills. The model still gets a strip of its own, on the right: the figure has
+#' no title, so nothing else on it would say which model this is.
 #'
 #' @param rmse_df data.frame from compute_rmse_theta()
-#' @param model   CR efficacy model key, for the title (optional)
+#' @param model   CR efficacy model key, for the facet strip (optional)
 #' @return ggplot object
 plot_rmse_theta <- function(rmse_df, model = NULL) {
   long <- rmse_df |>
     pivot_longer(c("RMSE1", "RMSE2"), names_to = "measure", values_to = "value") |>
-    mutate(measure = factor(measure, levels = c("RMSE1", "RMSE2"),
-                            labels = c("RMSE1 = sqrt(tr M)",
-                                       "RMSE2 = (det M)^(1/8)")))
+    mutate(measure   = .measure_levels(measure),
+           method    = factor(method, levels = METHOD_LEVELS),
+           model_lab = if (is.null(model) || is.na(model)) "" else .model_facet(model))
 
   # A (method, n) cell with too few usable replicates has a singular MSE matrix
   # and yields NA. ggplot would only warn, but app.R runs options(warn = 2), so
@@ -1222,46 +1381,49 @@ plot_rmse_theta <- function(rmse_df, model = NULL) {
   bad  <- long |> filter(!is.finite(value)) |> distinct(method, n)
   long <- long |> filter(is.finite(value))
 
-  ggplot(long, aes(x = n, y = value, colour = method, group = method)) +
-    .n_curve_layers(rmse_df$n) +
-    facet_wrap(~ measure, scales = "free_y") +
-    expand_limits(y = 0) +
-    labs(
-      title    = paste0("Estimation accuracy of theta", .model_tag(model)),
-      subtitle = paste("M = empirical MSE matrix of theta-hat over",
-                       .kept_word(), "replicates"),
-      caption  = .dropped_caption(bad),
-      x = "Total sample size n", y = "RMSE", colour = "Method"
-    ) +
-    theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
+  ggplot(long, aes(x = n, y = value, colour = method, shape = method,
+                   group = method)) +
+    .method_curves(rmse_df$n) +
+    # facet_wrap over BOTH variables, not facet_grid(model_lab ~ measure):
+    # facet_grid frees the y scale per ROW, so with the measures side by side
+    # in one row they would share a scale — and RMSE2 (~0.3) flattens to
+    # nothing against RMSE1 (~1.4). facet_wrap frees it per panel. The cost is
+    # that the model name repeats over both panels, on its own strip line.
+    facet_wrap(~ model_lab + measure, nrow = 1, scales = "free_y",
+               labeller = labeller(measure = label_parsed)) +
+    labs(caption = .dropped_caption(bad),
+         x = "Sample size", y = expression(RMSE(theta))) +
+    theme(aspect.ratio = .RMSE_PANEL_ASPECT)
 }
 
-#' RMSE of the plug-in target doses vs total sample size (cf. Figure 5)
+#' RMSE of the plug-in target doses vs total sample size, one model (Figure 5)
+#'
+#' The sweep's layout transposed, as in Figure 4: the three targets side by
+#' side rather than stacked, so one model fills a page-shaped frame instead of
+#' a narrow column. facet_wrap over both variables, not facet_grid — see
+#' plot_rmse_theta() for why the y scale has to be free per PANEL.
 #'
 #' @param oc    data.frame from compute_oc()
-#' @param model CR efficacy model key, for the title (optional)
+#' @param model CR efficacy model key, for the facet strip (optional)
 #' @return ggplot object
 plot_rmse_targets <- function(oc, model = NULL) {
   df <- oc |>
     filter(parameter %in% c("MinED", "OBD", "MTD")) |>
     mutate(parameter = factor(parameter, levels = c("MinED", "OBD", "MTD"),
-                              labels = c("MED", "OBD", "MTD")))
+                              labels = c("MED", "OBD", "MTD")),
+           method    = factor(method, levels = METHOD_LEVELS),
+           model_lab = if (is.null(model) || is.na(model)) "" else .model_facet(model))
 
   bad <- df |> filter(!is.finite(RMSE)) |> distinct(method, n)
   df  <- df |> filter(is.finite(RMSE))
 
-  ggplot(df, aes(x = n, y = RMSE, colour = method, group = method)) +
-    .n_curve_layers(df$n) +
-    facet_wrap(~ parameter, scales = "free_y") +
-    expand_limits(y = 0) +
-    labs(
-      title    = paste0("Estimation accuracy of the target doses",
-                        .model_tag(model)),
-      subtitle = paste("Plug-in estimates,", .kept_word(), "replicates only"),
-      caption  = .dropped_caption(bad),
-      x = "Total sample size n", y = "RMSE (log-dose)", colour = "Method"
-    ) +
-    theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
+  ggplot(df, aes(x = n, y = RMSE, colour = method, shape = method,
+                 group = method)) +
+    .method_curves(df$n) +
+    facet_wrap(~ model_lab + parameter, nrow = 1, scales = "free_y") +
+    labs(caption = .dropped_caption(bad),
+         x = "Sample size", y = "RMSE (log-dose)") +
+    theme(aspect.ratio = .TARGET_PANEL_ASPECT)
 }
 
 
@@ -1403,6 +1565,28 @@ plot_pi_theoretical <- function(theta_true,
   # three targets (MED, OBD, MTD) get a full-height vertical reference line
   # (OBD has no threshold to connect to, since it's an argmax rather than a
   # level-crossing, so it only gets the vertical line).
+  # --- The header key strip -------------------------------------------------
+  # Everything above the panels is ONE horizontal row: three line keys for the
+  # curves, a grey square key for the design doses, then the two reference
+  # levels as plain text. The "|" separators are part of the labels, and the
+  # Gamma/Delta text is glued onto the last label rather than being a legend
+  # entry of its own, because it has no glyph to sit next to.
+  #
+  # It takes two scales, not one: the curve colours ride on scale_color_identity
+  # (the target lines and dose labels reuse them), and the bar rides on
+  # scale_fill_identity. A single legend would draw BOTH glyphs on every key.
+  KEY_SEP  <- "  |  "
+  refs_lab <- sprintf("Γ = %s%sΔ = %s",
+                      format(Gamma), KEY_SEP, format(Delta))
+  has_bars   <- !is.null(design_df)
+  curve_labs <- paste0(c("π₁ (neutrality)",
+                         "π₂ (efficacy)",
+                         "π₃ (toxicity)"), KEY_SEP)
+  # With no design there is no square key, so the reference levels have to
+  # ride on the last curve label instead or they would vanish with it.
+  if (!has_bars) curve_labs[3] <- paste0(curve_labs[3], refs_lab)
+  bar_lab <- paste0("doses", KEY_SEP, refs_lab)
+
   x_min <- min(dose_grid)
   x_max <- max(dose_grid)
   connectors_df <- targets_all[targets_all$label %in% c("MED", "MTD"), ]
@@ -1421,56 +1605,81 @@ plot_pi_theoretical <- function(theta_true,
     { if (has_bounds)
       geom_point(data = data.frame(d = c(x_L, x_U)), aes(x = d, y = 0), shape = 15, size = 1.8)
     } +
+    # parse = TRUE, so "d[min]" is typeset with a real subscript. NOT the
+    # Unicode subscript letters: U+1D62 and friends are absent from the default
+    # Windows sans font and come out as tofu boxes in the PS export.
     { if (has_bounds)
-      geom_text(data = data.frame(d = c(x_L, x_U), label = c("d_min", "d_max")),
-                aes(x = d, y = -0.06, label = label), size = 2.6, vjust = 1)
+      geom_label(data = data.frame(d = c(x_L, x_U), label = c("d[min]", "d[max]")),
+                 aes(x = d, y = -0.06, label = label), size = 2.6, vjust = 1,
+                 parse = TRUE,
+                 fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD)
     } +
-    { if (!is.null(design_df))
-      geom_col(data = design_df, aes(x = dose, y = rho),
-               width = bar_width, fill = "grey60", color = "grey40", alpha = 0.6)
+    { if (has_bars)
+      geom_col(data = design_df, aes(x = dose, y = rho, fill = "grey60"),
+               width = bar_width, color = "grey40")
     } +
     { if (!is.null(design_df) && !all(is.na(design_df$rho)))
-      geom_text(data = design_df,
-                aes(x = dose, y = rho, label = sprintf("%.3f", rho)),
-                vjust = -0.4, size = 2.8)
+      geom_label(data = design_df,
+                 aes(x = dose, y = rho, label = sprintf("%.3f", rho)),
+                 vjust = -0.4, size = 2.8, fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD)
     } +
     geom_line(data = curves_all,
               aes(x = d, y = pi_val, color = color, group = component),
               linewidth = 0.9) +
     geom_vline(data = targets_all,
                aes(xintercept = d, color = color),
-               linetype = "dotted", linewidth = 0.6) +
+               linetype = "dotted", linewidth = 0.6, show.legend = FALSE) +
     geom_segment(data = connectors_df,
                  aes(x = x_start, xend = d, y = threshold, yend = threshold, color = color),
-                 linetype = "dotted", linewidth = 0.6) +
-    geom_text(data = targets_all,
-              aes(x = d, y = -0.06, label = sprintf("%s\n%.2f", label, d), color = color),
-              size = 2.6, vjust = 1, lineheight = 0.85) +
+                 linetype = "dotted", linewidth = 0.6, show.legend = FALSE) +
+    geom_label(data = targets_all,
+               aes(x = d, y = -0.06, label = sprintf("%s\n%.2f", label, d), color = color),
+               size = 2.6, vjust = 1, lineheight = 0.85, fontface = "bold",
+               fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD,
+               show.legend = FALSE) +
     facet_wrap(~ model_lab, ncol = 2) +
-    scale_color_identity() +
+    # The curve colours are carried in the data as hex, because the target
+    # lines, connectors and dose labels all reuse them. The identity scale can
+    # still draw a key: give it the three curve colours as breaks and name
+    # them. Every layer other than geom_line opts out with show.legend = FALSE,
+    # or the key would be a dotted line inside a label box.
+    scale_color_identity(
+      guide  = guide_legend(order = 1),
+      name   = NULL,
+      breaks = unname(comp_colors[c("pi1", "pi2", "pi3")]),
+      labels = curve_labs) +
+    # The square wants a square key box. The wide box the line keys need leaves
+    # room to its left, which ggplot fills with a stub of the underlying bar.
+    { if (has_bars)
+      scale_fill_identity(
+        guide  = guide_legend(
+          order = 2,
+          theme = theme(legend.key.width = unit(1, "lines"))),
+        name   = NULL,
+        breaks = "grey60",
+        labels = bar_lab)
+    } +
     scale_y_continuous(limits = c(-0.14, 1.02), breaks = seq(0, 1, 0.2)) +
     coord_cartesian(clip = "off") +
     labs(
-      title    = if (length(model_labs) == 1) {
-        paste0("Theoretical Trinomial Response Curves — ", model_labs)
-      } else {
-        "Theoretical Trinomial Response Curves by Contingent-Response Model"
-      },
-      subtitle = sprintf(
-        "Curves: blue = π₁ (neutrality), green = π₂ (success), red = π₃ (toxicity)  |  Gray bars = design doses (ρ labelled)  |  Refs: Γ=%.2f, Δ=%.2f",
-        Gamma, Delta),
-      x = "Log-Dose",
-      y = expression(pi[j](d))
+      x = "log(Dose)",
+      y = "Probability (neutrality/efficacy/toxicity)"
     ) +
     theme_bw() +
-    theme(plot.margin = margin(8, 12, 16, 8),
-          plot.subtitle = element_text(size = 9))
-
-  # Redundant with the title when only one model is shown — drop the strip.
-  if (length(model_labs) == 1) {
-    p <- p + theme(strip.background = element_blank(),
-                   strip.text       = element_blank())
-  }
+    theme(plot.margin  = margin(8, 12, 16, 8),
+          strip.text   = element_text(face = "bold"),
+          legend.position    = "top",
+          legend.box         = "horizontal",
+          legend.direction   = "horizontal",
+          legend.title       = element_blank(),
+          legend.text        = element_text(size = rel(0.9)),
+          legend.key.width   = unit(1.4, "lines"),
+          legend.margin      = margin(0, 0, 0, 0),
+          # Not negative: the key row would then overlap the facet strip, and
+          # the strip's grey shows through the gap between the two legend
+          # boxes as a stray rule under the "doses" key.
+          legend.box.spacing = unit(2, "pt"),
+          legend.box.margin  = margin(0, 0, 2, 0))
 
   p
 }
@@ -1522,6 +1731,18 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
     stringsAsFactors = FALSE
   )
 
+  # A target can be undefined at this theta (no dose reaches Delta, say). Drop
+  # it rather than draw a label reading "MED NA" over a line at x = NA.
+  target_df <- target_df[is.finite(target_df$d), , drop = FALSE]
+
+  # One facet over a single model, purely so the strip names it. With the title
+  # gone the model is otherwise nowhere on the figure — Figure 1's single-model
+  # form solves this the same way, and it keeps the two tabs looking alike.
+  mlab <- .model_facet(model)
+  curve_df$model_lab  <- mlab
+  design_df$model_lab <- mlab
+  target_df$model_lab <- mlab
+
   y_lo  <- min(-1.2, 1.15 * min(curve_df$phi, na.rm = TRUE))
   # y_hi must track the actual maximum, not just assume phi <= 0. A converged
   # D-LORD touches 0 and no more, but a design that fails the equivalence
@@ -1559,45 +1780,96 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
   )
   cap <- if (length(cap_lines)) paste(cap_lines, collapse = "\n") else NULL
 
+  # --- The header key strip -------------------------------------------------
+  # One centred row above the panel, built the same way as Figure 1's: the
+  # curve rides on scale_color_identity (the target lines and their labels
+  # already carry their colours as data, so that scale is taken anyway) and the
+  # support markers ride on scale_shape_identity. It has to be two guides, not
+  # one — a single legend draws EVERY included layer's glyph on EVERY key, so
+  # both entries would come out as a line with a triangle sitting on it.
+  KEY_GAP <- "    "
+
   p <- ggplot() +
     geom_hline(yintercept = 0, linetype = "dashed", color = "grey30") +
     geom_vline(xintercept = c(x_L, x_U), linewidth = 0.6) +   # solid: d_min/d_max
     geom_vline(xintercept = mtd, color = comp_colors[["MTD"]],
                linetype = "dashed", linewidth = 0.6) +
-    geom_line(data = curve_df, aes(x = d, y = phi), linewidth = 0.9) +
-    geom_point(data = design_df, aes(x = d, y = phi), shape = 17, size = 3.5) +
+    geom_line(data = curve_df, aes(x = d, y = phi, color = "black"),
+              linewidth = 0.9) +
+    geom_point(data = design_df, aes(x = d, y = phi, shape = 17), size = 3.5) +
     # Label every support point that is NOT already named by a reference line
     # below (d_min / d_max / MTD). The support is no longer guaranteed to be
     # three points with the first at d_min and the last at MTD, so this cannot
     # just hard-code row 2.
-    geom_text(data = design_df[!apply(
-                abs(outer(design_df$d, c(x_L, x_U, mtd), "-")) < 1e-3, 1, any),
-                , drop = FALSE],
-              aes(x = d, y = phi, label = sprintf("%.2f", d)),
-              vjust = -1.1, size = 3) +
-    geom_vline(data = target_df, aes(xintercept = d, color = color),
-               linetype = "dotted", linewidth = 0.6) +
-    geom_text(data = target_df,
-              aes(x = d, y = y_lab, label = sprintf("%s\n%.2f", label, d), color = color),
-              size = 2.7, vjust = 1, lineheight = 0.85) +
-    annotate("text", x = x_L, y = y_lab, label = "d_min", vjust = 1, size = 2.7) +
-    annotate("text", x = x_U, y = y_lab, label = "d_max", vjust = 1, size = 2.7) +
-    scale_color_identity() +
+    geom_label(data = design_df[!apply(
+                 abs(outer(design_df$d, c(x_L, x_U, mtd), "-")) < 1e-3, 1, any),
+                 , drop = FALSE],
+               aes(x = d, y = phi, label = sprintf("%.2f", d)),
+               vjust = -1.1, size = 3, fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD) +
+    # MTD is excluded here, not forgotten: the dashed red line above IS the
+    # MTD, and a dotted line at the same dose only muddies it. MTD still gets
+    # its label in the row below.
+    geom_vline(data = target_df[target_df$label != "MTD", , drop = FALSE],
+               aes(xintercept = d, color = color),
+               linetype = "dotted", linewidth = 0.6, show.legend = FALSE) +
+    # Matching Figure 1: name over value, bold, on the borderless white plate.
+    geom_label(data = target_df,
+               aes(x = d, y = y_lab, label = sprintf("%s\n%.2f", label, d), color = color),
+               size = 2.6, vjust = 1, lineheight = 0.85, fontface = "bold",
+               fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD,
+               show.legend = FALSE) +
+    # geom_label, not annotate(): annotate() drops label.size, so these two came
+    # out as the only labels on the figure with a visible border box.
+    #
+    # At the TOP of the panel, not in the bottom row with the targets. They mark
+    # full-height lines, so either end reads the same — but d_min and a low MED
+    # can be only a few tenths of a log-dose apart (M4: -1.20 against -0.67) and
+    # at 6.5 in the two labels ran into each other.
+    # hjust turns them inward instead of centring them on the boundary: x_U is
+    # the panel's right edge, and a centred "d_max" is half cut off by it.
+    geom_label(data = data.frame(model_lab = mlab, d = c(x_L, x_U),
+                                 label = c("d[min]", "d[max]"), hj = c(0, 1)),
+               aes(x = d, y = y_hi * 0.92, label = label, hjust = hj),
+               size = 2.6, vjust = 1, parse = TRUE,
+               fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD) +
+    facet_wrap(~ model_lab) +
+    # Every colour-mapped layer other than the curve opts out, or the key would
+    # be a dotted reference line inside a label box.
+    scale_color_identity(
+      guide  = guide_legend(order = 1),
+      name   = NULL,
+      breaks = "black",
+      labels = paste0("sensitivity curve", KEY_GAP)) +
+    # The triangle wants a square key box; the wide box the line key needs
+    # would otherwise leave it floating well right of its own label.
+    scale_shape_identity(
+      guide  = guide_legend(
+        order = 2,
+        theme = theme(legend.key.width = unit(1, "lines"))),
+      name   = NULL,
+      breaks = 17,
+      labels = "design points") +
     coord_cartesian(xlim = c(x_L - pad, x_hi + pad), ylim = c(y_lo, y_hi), clip = "off") +
     labs(
-      title    = sprintf("GET Sensitivity Function — D-LORD (%s)", m$label),
-      subtitle = sprintf(
-        "φ(d) = tr[M(ξ*)⁻¹μ(d)] − 4 ≤ 0 on [d_min, MTD], = 0 at ▲ design points  |  ρ* = (%s) at x = (%s)",
-        paste(sprintf("%.3f", design$rho), collapse = ", "),
-        paste(sprintf("%.2f", design$x), collapse = ", ")),
       caption  = cap,
-      x = "Log-Dose",
-      y = expression(phi(d))
+      x = "log(Dose)",
+      y = "sensitivity function value"
     ) +
     theme_bw() +
-    theme(plot.margin = margin(8, 12, 22, 8),
-          plot.subtitle = element_text(size = 8.5),
-          plot.caption  = element_text(size = 8, hjust = 0, color = "#b9770e"))
+    theme(plot.margin   = margin(8, 12, 22, 8),
+          strip.text    = element_text(face = "bold"),
+          plot.caption  = element_text(size = 8, hjust = 0, color = "#b9770e"),
+          legend.position    = "top",
+          legend.box         = "horizontal",
+          legend.direction   = "horizontal",
+          legend.title       = element_blank(),
+          legend.text        = element_text(size = rel(0.9)),
+          legend.key.width   = unit(1.4, "lines"),
+          legend.margin      = margin(0, 0, 0, 0),
+          # Not negative: the key row would then sit on the facet strip, and the
+          # strip's grey shows through the gap between the two legend boxes.
+          legend.box.spacing = unit(2, "pt"),
+          legend.box.margin  = margin(0, 0, 2, 0))
 
   p
 }
@@ -1617,7 +1889,43 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
 #' ("M1: Logistic efficacy", "M2: Probit efficacy", ...). The trailing word is
 #' the paper's, not decoration: M1-M4 are all "contingent response models" and
 #' differ only in the CONDITIONAL EFFICACY link, which is what the strip names.
-.model_facet <- function(mk) paste0(mk, ": ", resolve_model(mk)$label, " efficacy")
+.model_facet <- function(mk, wrap = Inf) {
+  s <- paste0(mk, ": ", resolve_model(mk)$label)
+  if (is.finite(wrap)) paste(strwrap(s, width = wrap), collapse = "\n") else s
+}
+
+# On-plot labels - the target-dose names, the design rho values, the d_min /
+# d_max markers - sit inside the panel, where a curve, a gridline or a dotted
+# reference line runs straight underneath them. A semi-transparent white plate
+# keeps them legible without hiding what is behind. label.size = 0 removes the
+# border so it still reads as text rather than as a callout box, and the
+# padding is tighter than geom_label's 0.25-line default so the plate hugs the
+# glyphs.
+#
+# NOTE for the PS export: this is transparency, which cairo rasterises. The
+# fallback resolution is set to 1200 dpi in shiny_server.R, so those small
+# patches still meet the journal's line-art rule.
+LABEL_BG  <- grDevices::adjustcolor("white", alpha.f = 0.65)
+LABEL_PAD <- unit(0.10, "lines")
+
+# Facet strips in the four-model grids are wrapped, not truncated. A panel in a
+# four-across grid is about 1.3 in wide once the axis and legend are taken out,
+# and the old "M4: Negative extreme value efficacy" was far wider than that at
+# any readable point size — ggplot silently CLIPS it, so the strip read
+# "gative extreme value e". Wrapping plus a slightly smaller strip font fits
+# the label whether the figure is drawn at 12 in for the screen or at 6.5 in
+# for submission. .model_facet()'s default is unwrapped, so the single-model
+# titles and the report's model_lab field are unaffected.
+#
+# 22, not 16: the widest strip is now "M4: Negative extreme" at 20 characters,
+# and at strip size 8 that is ~80 pt against a ~100 pt panel, so it fits on one
+# line. The budget is 22 rather than 20 because strwrap() breaks a line that
+# REACHES the width, not one that exceeds it — at 20 the label still wrapped.
+.STRIP_WRAP <- 22
+.strip_theme <- function() theme(strip.text = element_text(size = 8,
+                                                           lineheight = 1.05))
+.facet_labs <- function(model) vapply(model, .model_facet, character(1),
+                                      wrap = .STRIP_WRAP)
 
 #' Solve the D-LORD for several models at once
 #'
@@ -1703,9 +2011,57 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
     data.frame(model_lab = .model_facet(mk), d = d$x,
                phi = sensitivity_function(d$x, d, theta_true, mk))
   }))
+  # Support points already named by a reference line below (d_min, d_max, MTD)
+  # do not get a second label at the top of the panel — the same rule the
+  # single-model plot has always used. Without it the outer two points read
+  # "-1.20" and "4.38" directly above labels saying d_min and MTD 4.38.
+  pts_lab <- bind(lapply(ok, function(mk) {
+    d   <- designs[[mk]]
+    phi <- sensitivity_function(d$x, d, theta_true, mk)
+    keep <- !apply(abs(outer(d$x, c(x_L, x_U, d$mtd), "-")) < 1e-3, 1, any)
+    data.frame(model_lab = .model_facet(mk), d = d$x, phi = phi)[keep, , drop = FALSE]
+  }))
   mtds <- if (length(ok)) do.call(rbind, lapply(ok, function(mk)
     data.frame(model_lab = .model_facet(mk), mtd = designs[[mk]]$mtd)))
   else data.frame(model_lab = character(0), mtd = numeric(0))
+
+  # MED/OBD/MTD, per panel. These were missing from the grid entirely — the
+  # single-model tab has named them since the start, and losing them on the
+  # compare tab meant the one view that invites reading the four designs
+  # against each other was the one that did not say where the targets fell.
+  # They are per MODEL, not shared: each link puts its own MED/OBD/MTD at a
+  # different dose, which is half the point of the comparison.
+  comp_colors <- c(MED = "#2c7fb8", OBD = "#27ae60", MTD = "#c0392b")
+  targets <- if (length(ok)) do.call(rbind, lapply(ok, function(mk) {
+    tt <- get_target_doses(theta_true, Gamma = Gamma, Delta = Delta, model = mk)
+    data.frame(model_lab = .model_facet(mk),
+               label = c("MED", "OBD", "MTD"),
+               d     = as.numeric(tt[c("MinED", "OBD", "MTD")]),
+               color = unname(comp_colors[c("MED", "OBD", "MTD")]),
+               stringsAsFactors = FALSE)
+  }))
+  else data.frame(model_lab = character(0), label = character(0),
+                  d = numeric(0), color = character(0),
+                  stringsAsFactors = FALSE)
+  # A target can be undefined at this theta (no dose reaches Delta, say). Drop
+  # it rather than draw a label reading "MED NA" over a line at x = NA.
+  targets <- targets[is.finite(targets$d), , drop = FALSE]
+
+  # d_min/d_max only on panels that drew a curve: an empty panel is already
+  # full of explanatory text and does not need two more labels across it.
+  bounds <- if (length(ok))
+    data.frame(model_lab = rep(vapply(ok, .model_facet, character(1)), each = 2),
+               d = rep(c(x_L, x_U), times = length(ok)),
+               # "d[min]" not "d_min": drawn with parse = TRUE below, so the
+               # subscript is typeset rather than spelled out.
+               label = rep(c("d[min]", "d[max]"), times = length(ok)),
+               # Turned inward: x_U is the panel's right edge, and a centred
+               # "d_max" is half cut off by it.
+               hj = rep(c(0, 1), times = length(ok)),
+               stringsAsFactors = FALSE)
+  else data.frame(model_lab = character(0), d = numeric(0),
+                  label = character(0), hj = numeric(0),
+                  stringsAsFactors = FALSE)
 
   # Shared y-range across facets, tracking the true maximum so a design that
   # fails the theorem is visible rather than clipped (same rule as the
@@ -1718,6 +2074,7 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
     y_lo   <- min(-1.2, 1.15 * min(curves$phi, na.rm = TRUE))
     y_hi   <- max(0.3, 0.15 * abs(y_lo), 1.1 * phi_hi)
   }
+  y_lab <- y_lo * 0.85    # label row for MED/OBD/MTD/d_min/d_max, below y = 0
 
   bad <- models[!is.na(reason)]
   # Wrapped here rather than left to the device: geom_text draws a string
@@ -1736,10 +2093,28 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
     geom_vline(xintercept = c(x_L, x_U), linewidth = 0.5) +
     geom_vline(data = mtds, aes(xintercept = mtd), colour = "#c0392b",
                linetype = "dashed", linewidth = 0.5) +
-    geom_line(linewidth = 0.9) +
-    geom_point(data = pts, shape = 17, size = 3) +
-    geom_text(data = pts, aes(label = sprintf("%.2f", d)),
-              vjust = -1.0, size = 2.6) +
+    # MTD is excluded here, not forgotten: the dashed red line just above IS
+    # the MTD, and a dotted line at the same dose only muddies it. MTD still
+    # gets its label in the row below.
+    geom_vline(data = targets[targets$label != "MTD", , drop = FALSE],
+               aes(xintercept = d, colour = color),
+               linetype = "dotted", linewidth = 0.5, show.legend = FALSE) +
+    geom_line(aes(colour = "black"), linewidth = 0.9) +
+    geom_point(data = pts, aes(shape = 17), size = 3) +
+    geom_label(data = pts_lab, aes(label = sprintf("%.2f", d)),
+               vjust = -1.0, size = 2.6, fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD) +
+    geom_label(data = targets,
+               aes(x = d, y = y_lab, label = sprintf("%s\n%.2f", label, d),
+                   colour = color),
+               size = 2.6, vjust = 1, lineheight = 0.85, fontface = "bold",
+               fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD,
+               inherit.aes = FALSE, show.legend = FALSE) +
+    # Top of the panel, away from the target row — see the single-model plot.
+    geom_label(data = bounds,
+               aes(x = d, y = y_hi * 0.92, label = label, hjust = hj),
+               size = 2.6, vjust = 1, parse = TRUE,
+               fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD,
+               inherit.aes = FALSE) +
     # geom_label, not geom_text: the note sits mid-panel, where the dashed
     # zero line and the gridlines run straight through it. The white box is
     # borderless (label.size = 0) so it reads as text, not as a callout.
@@ -1748,11 +2123,22 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
                  lineheight = 1.15, colour = "#b9770e", fontface = "italic",
                  fill = "white", label.size = 0, label.padding = unit(0.4, "lines"))} +
     facet_wrap(~ model_lab, ncol = 2, drop = FALSE) +
+    # The same two-guide key strip as the single-model tab; see the comment
+    # there for why the line and the triangle cannot share one guide.
+    scale_colour_identity(
+      guide  = guide_legend(order = 1),
+      name   = NULL,
+      breaks = "black",
+      labels = "sensitivity curve    ") +
+    scale_shape_identity(
+      guide  = guide_legend(
+        order = 2,
+        theme = theme(legend.key.width = unit(1, "lines"))),
+      name   = NULL,
+      breaks = 17,
+      labels = "design points") +
     coord_cartesian(ylim = c(y_lo, y_hi)) +
     labs(
-      title = "GET Sensitivity Functions — D-LORD per contingent response model",
-      subtitle = paste("Each panel uses that model's OWN D-LORD.",
-                       "φ(d) ≤ 0 on [d_min, MTD], = 0 at ▲ support points."),
       # The per-model reason is printed INSIDE its own panel, so the caption
       # only names which models are affected — enough to see at a glance that
       # something is missing without repeating the explanation twice.
@@ -1762,34 +2148,35 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
                                  if (length(bad) == 1) "that" else "each"),
         if (phi_hi > 1e-4) sprintf("WARNING: max phi = %.3g > 0 — a design shown here is NOT D-optimal.", phi_hi)
       ), collapse = "\n"),
-      x = "Log-Dose", y = expression(phi(d))
+      x = "log(Dose)", y = "sensitivity function value"
     ) +
     theme_bw() +
-    theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
+    .strip_theme() +
+    theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"),
+          strip.text   = element_text(face = "bold"),
+          legend.position    = "top",
+          legend.box         = "horizontal",
+          legend.direction   = "horizontal",
+          legend.title       = element_blank(),
+          legend.text        = element_text(size = rel(0.9)),
+          legend.key.width   = unit(1.4, "lines"),
+          legend.margin      = margin(0, 0, 0, 0),
+          legend.box.spacing = unit(2, "pt"),
+          legend.box.margin  = margin(0, 0, 2, 0))
 }
 
 #' Pr(estimate exists) as grouped bars, faceted by model (paper Figure 3)
 #'
 #' @param exist_all data.frame from compute_existence() per model, row-bound
 #'                  with a `model` column added
-#' @param stability_lim The |target| cap the run used, named in the subtitle
+#' @param stability_lim Accepted for call-site compatibility; the acceptance
+#'   rule is no longer printed on the figure itself.
 plot_existence_grid <- function(exist_all,
                                 stability_lim = DEFAULT_STABILITY_LIM) {
-  lab <- .existence_labels(stability_lim)
-  df <- exist_all |>
-    filter(is.finite(Pr_Ascertained)) |>
-    mutate(model_lab = vapply(model, .model_facet, character(1)),
-           n_lab     = factor(paste0("n=", n), levels = paste0("n=", sort(unique(n)))))
-  ggplot(df, aes(x = n_lab, y = Pr_Ascertained, fill = method)) +
-    geom_col(position = position_dodge(width = 0.8), width = 0.7) +
-    geom_text(aes(label = sub("^0\\.", ".", sprintf("%.2f", Pr_Ascertained))),
-              position = position_dodge(width = 0.8), vjust = -0.4, size = 2.5) +
+  exist_all$model_lab <- .facet_labs(exist_all$model)
+  .existence_bars(exist_all) +
     facet_wrap(~ model_lab, nrow = 1) +
-    scale_y_continuous(limits = c(0, 1.1), breaks = seq(0, 1, 0.1)) +
-    labs(title = paste0(lab$title, " by contingent response model"),
-         subtitle = lab$subtitle,
-         x = "Sample size", y = "Proportion of replicates", fill = "Method") +
-    theme_bw() +
+    .strip_theme() +
     theme(axis.text.x = element_text(size = 7))
 }
 
@@ -1816,46 +2203,41 @@ plot_existence_grid <- function(exist_all,
 #' RMSE1 / RMSE2 of theta-hat, model x measure grid (paper Figure 4)
 plot_rmse_theta_grid <- function(rmse_all) {
   long <- rmse_all |>
-    mutate(model_lab = vapply(model, .model_facet, character(1))) |>
+    mutate(model_lab = .facet_labs(model)) |>
     pivot_longer(c("RMSE1", "RMSE2"), names_to = "measure", values_to = "value") |>
-    mutate(measure = factor(measure, levels = c("RMSE1", "RMSE2"),
-                            labels = c("RMSE1 = sqrt(tr M)", "RMSE2 = (det M)^(1/8)")))
+    mutate(measure = .measure_levels(measure),
+           method  = factor(method, levels = METHOD_LEVELS))
   bad  <- long |> filter(!is.finite(value)) |> distinct(model, method, n)
   long <- long |> filter(is.finite(value))
-  ggplot(long, aes(x = n, y = value, colour = method, group = method)) +
-    geom_line() + geom_point(size = 1.8) +
-    facet_grid(measure ~ model_lab, scales = "free_y") +
-    scale_x_continuous(breaks = sort(unique(long$n))) +
-    expand_limits(y = 0) +
-    labs(title = "Estimation accuracy of theta by contingent response model",
-         subtitle = paste("M = empirical MSE matrix of theta-hat over",
-                          .kept_word(), "replicates"),
-         caption = .dropped_caption(bad),
-         x = "Total sample size n", y = "RMSE", colour = "Method") +
-    theme_bw() +
-    theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
+  ggplot(long, aes(x = n, y = value, colour = method, shape = method,
+                   group = method)) +
+    .method_curves(long$n) +
+    facet_grid(measure ~ model_lab, scales = "free_y",
+               labeller = labeller(measure = label_parsed)) +
+    labs(caption = .dropped_caption(bad),
+         x = "Sample size", y = expression(RMSE(theta))) +
+    .strip_theme() +
+    theme(aspect.ratio = .RMSE_PANEL_ASPECT)
 }
 
 #' RMSE of the plug-in target doses, target x model grid (paper Figure 5)
 plot_rmse_targets_grid <- function(oc_all) {
   df <- oc_all |>
     filter(parameter %in% c("MinED", "OBD", "MTD")) |>
-    mutate(model_lab = vapply(model, .model_facet, character(1)),
+    mutate(model_lab = .facet_labs(model),
            parameter = factor(parameter, levels = c("MinED", "OBD", "MTD"),
                               labels = c("MED", "OBD", "MTD")))
   bad <- df |> filter(!is.finite(RMSE)) |> distinct(model, method, n)
   df  <- df |> filter(is.finite(RMSE))
-  ggplot(df, aes(x = n, y = RMSE, colour = method, group = method)) +
-    geom_line() + geom_point(size = 1.8) +
+  df$method <- factor(df$method, levels = METHOD_LEVELS)
+  ggplot(df, aes(x = n, y = RMSE, colour = method, shape = method,
+                 group = method)) +
+    .method_curves(df$n) +
     facet_grid(parameter ~ model_lab, scales = "free_y") +
-    scale_x_continuous(breaks = sort(unique(df$n))) +
-    expand_limits(y = 0) +
-    labs(title = "Estimation accuracy of the target doses by contingent response model",
-         subtitle = paste("Plug-in estimates,", .kept_word(), "replicates only"),
-         caption = .dropped_caption(bad),
-         x = "Total sample size n", y = "RMSE (log-dose)", colour = "Method") +
-    theme_bw() +
-    theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
+    labs(caption = .dropped_caption(bad),
+         x = "Sample size", y = "RMSE (log-dose)") +
+    .strip_theme() +
+    theme(aspect.ratio = .TARGET_PANEL_ASPECT)
 }
 
 
@@ -1876,33 +2258,40 @@ plot_rmse_targets_grid <- function(oc_all) {
 
 # Optimal first so it takes the first colour and reads as the reference arm.
 DESIGN_LEVELS <- c("Optimal", "Uniform")
+# Pinned for the same reason as METHOD_COLORS: these ARE ggplot's defaults for
+# a two-level scale in this order, so naming them changes nothing on screen but
+# stops the pair swapping if the levels are ever reordered.
+DESIGN_COLORS <- c(Optimal = "#F8766D", Uniform = "#00BFC4")
+# Redundant with colour, so the two arms survive greyscale printing — the same
+# reason METHOD_SHAPES exists. Reference arm keeps the filled circle.
+DESIGN_SHAPES <- c(Optimal = 16, Uniform = 17)
 
 .design_factor <- function(x) factor(x, levels = DESIGN_LEVELS)
 
 #' Pr(estimate exists), Optimal vs Uniform design (paper Figure 6)
 #'
+#' ONE METHOD PER FIGURE. The method used to be a facet row, which made a
+#' single figure carrying two things a reader compares separately: the design
+#' contrast within a method, and the methods against each other. Splitting it
+#' gives two figures of exactly Figure 3's shape — same bars, same panels, same
+#' proportions — with the method named outside the image, in the page around
+#' it, so it is not baked into what gets exported.
+#'
 #' @param exist_all data.frame from compute_existence() per (model, design),
 #'                  row-bound with `model` and `design` columns added
-#' @param stability_lim The |target| cap the run used, named in the subtitle
+#' @param stability_lim Accepted for call-site compatibility; the acceptance
+#'   rule is no longer printed on the figure itself.
+#' @param method Draw this method only. NULL keeps every method in the frame,
+#'   which is only sensible when the run has just one.
 plot_existence_designs <- function(exist_all,
-                                   stability_lim = DEFAULT_STABILITY_LIM) {
-  lab <- .existence_labels(stability_lim)
-  df <- exist_all |>
-    filter(is.finite(Pr_Ascertained)) |>
-    mutate(model_lab = vapply(model, .model_facet, character(1)),
-           design    = .design_factor(design),
-           n_lab     = factor(paste0("n=", n),
-                              levels = paste0("n=", sort(unique(n)))))
-  ggplot(df, aes(x = n_lab, y = Pr_Ascertained, fill = design)) +
-    geom_col(position = position_dodge(width = 0.8), width = 0.7) +
-    geom_text(aes(label = sub("^0\\.", ".", sprintf("%.2f", Pr_Ascertained))),
-              position = position_dodge(width = 0.8), vjust = -0.4, size = 2.5) +
-    facet_grid(method ~ model_lab) +
-    scale_y_continuous(limits = c(0, 1.1), breaks = seq(0, 1, 0.1)) +
-    labs(title = paste0(lab$title, ": D-LORD vs Uniform design"),
-         subtitle = lab$subtitle,
-         x = "Sample size", y = "Proportion of replicates", fill = "Design") +
-    theme_bw() +
+                                   stability_lim = DEFAULT_STABILITY_LIM,
+                                   method = NULL) {
+  if (!is.null(method)) exist_all <- exist_all[exist_all$method == method, ,
+                                               drop = FALSE]
+  exist_all$model_lab <- .facet_labs(exist_all$model)
+  .existence_bars(exist_all, by = "design") +
+    facet_wrap(~ model_lab, nrow = 1) +
+    .strip_theme() +
     theme(axis.text.x = element_text(size = 7))
 }
 
@@ -1910,57 +2299,63 @@ plot_existence_designs <- function(exist_all,
 #'
 #' @param rmse_all data.frame from compute_rmse_theta() per (model, design),
 #'                 row-bound with `model` and `design` columns added
-plot_rmse_theta_designs <- function(rmse_all) {
+#' ONE METHOD PER FIGURE, exactly as Figure 6 — the method was a linetype here,
+#' which put two contrasts (design and method) on one set of axes. Otherwise
+#' this is Figure 4 with the designs in place of the methods: same 2:1 panels,
+#' same parsed RMSE1/RMSE2 strips, same merged line-and-marker legend.
+#'
+#' @param method Draw this method only. NULL keeps every method in the frame,
+#'   which is only sensible when the run has just one.
+plot_rmse_theta_designs <- function(rmse_all, method = NULL) {
+  if (!is.null(method)) rmse_all <- rmse_all[rmse_all$method == method, ,
+                                             drop = FALSE]
   long <- rmse_all |>
-    mutate(model_lab = vapply(model, .model_facet, character(1)),
+    mutate(model_lab = .facet_labs(model),
            design    = .design_factor(design)) |>
     pivot_longer(c("RMSE1", "RMSE2"), names_to = "measure", values_to = "value") |>
-    mutate(measure = factor(measure, levels = c("RMSE1", "RMSE2"),
-                            labels = c("RMSE1 = sqrt(tr M)", "RMSE2 = (det M)^(1/8)")))
+    mutate(measure = .measure_levels(measure))
   bad  <- long |> filter(!is.finite(value)) |> distinct(model, design, method, n)
   long <- long |> filter(is.finite(value))
-  ggplot(long, aes(x = n, y = value, colour = design,
-                   linetype = method, group = interaction(design, method))) +
-    geom_line() + geom_point(size = 1.8) +
-    facet_grid(measure ~ model_lab, scales = "free_y") +
-    scale_x_continuous(breaks = sort(unique(long$n))) +
-    expand_limits(y = 0) +
-    labs(title = "Estimation accuracy of theta: D-LORD vs Uniform design",
-         subtitle = paste("M = empirical MSE matrix of theta-hat over",
-                          .kept_word(), "replicates"),
-         caption = .dropped_caption(bad),
-         x = "Total sample size n", y = "RMSE",
-         colour = "Design", linetype = "Method") +
-    theme_bw() +
-    theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
+  one  <- length(unique(long$model_lab)) <= 1
+  ggplot(long, aes(x = n, y = value, colour = design, shape = design,
+                   group = design)) +
+    .method_curves(long$n, by = "design") +
+    .measure_facets(one) +
+    labs(caption = .dropped_caption(bad),
+         x = "Sample size", y = expression(RMSE(theta))) +
+    (if (one) NULL else .strip_theme()) +
+    theme(aspect.ratio = .RMSE_PANEL_ASPECT)
 }
 
 #' RMSE of the plug-in target doses, Optimal vs Uniform design (paper Figure 8)
 #'
 #' @param oc_all data.frame from compute_oc() per (model, design), row-bound
 #'               with `model` and `design` columns added
-plot_rmse_targets_designs <- function(oc_all) {
+#' One method per figure, as Figures 6 and 7. Otherwise this is Figure 5 with
+#' the designs in place of the methods: square panels, MED/OBD/MTD, the same
+#' merged line-and-marker legend.
+#'
+#' @param method Draw this method only. NULL keeps every method in the frame,
+#'   which is only sensible when the run has just one.
+plot_rmse_targets_designs <- function(oc_all, method = NULL) {
+  if (!is.null(method)) oc_all <- oc_all[oc_all$method == method, , drop = FALSE]
   df <- oc_all |>
     filter(parameter %in% c("MinED", "OBD", "MTD")) |>
-    mutate(model_lab = vapply(model, .model_facet, character(1)),
+    mutate(model_lab = .facet_labs(model),
            design    = .design_factor(design),
            parameter = factor(parameter, levels = c("MinED", "OBD", "MTD"),
                               labels = c("MED", "OBD", "MTD")))
   bad <- df |> filter(!is.finite(RMSE)) |> distinct(model, design, method, n)
   df  <- df |> filter(is.finite(RMSE))
-  ggplot(df, aes(x = n, y = RMSE, colour = design,
-                 linetype = method, group = interaction(design, method))) +
-    geom_line() + geom_point(size = 1.8) +
-    facet_grid(parameter ~ model_lab, scales = "free_y") +
-    scale_x_continuous(breaks = sort(unique(df$n))) +
-    expand_limits(y = 0) +
-    labs(title = "Estimation accuracy of the target doses: D-LORD vs Uniform design",
-         subtitle = paste("Plug-in estimates,", .kept_word(), "replicates only"),
-         caption = .dropped_caption(bad),
-         x = "Total sample size n", y = "RMSE (log-dose)",
-         colour = "Design", linetype = "Method") +
-    theme_bw() +
-    theme(plot.caption = element_text(size = 8, hjust = 0, colour = "#b9770e"))
+  one <- length(unique(df$model_lab)) <= 1
+  ggplot(df, aes(x = n, y = RMSE, colour = design, shape = design,
+                 group = design)) +
+    .method_curves(df$n, by = "design") +
+    .target_facets(one) +
+    labs(caption = .dropped_caption(bad),
+         x = "Sample size", y = "RMSE (log-dose)") +
+    (if (one) NULL else .strip_theme()) +
+    theme(aspect.ratio = .TARGET_PANEL_ASPECT)
 }
 
 
@@ -2096,21 +2491,21 @@ plot_pi_curves <- function(results, theta_true,
     geom_vline(xintercept = target_df$d[3],
                color = target_df$color[3],
                linetype = "dotted", linewidth = 0.6) +
-    geom_text(data = target_df[1, , drop = FALSE],
-              aes(x = d, y = -0.04,
-                  label = sprintf("%s\n%.2f", label, d)),
-              color = target_df$color[1],
-              size = 3, vjust = 1, lineheight = 0.85) +
-    geom_text(data = target_df[2, , drop = FALSE],
-              aes(x = d, y = -0.04,
-                  label = sprintf("%s\n%.2f", label, d)),
-              color = target_df$color[2],
-              size = 3, vjust = 1, lineheight = 0.85) +
-    geom_text(data = target_df[3, , drop = FALSE],
-              aes(x = d, y = -0.04,
-                  label = sprintf("%s\n%.2f", label, d)),
-              color = target_df$color[3],
-              size = 3, vjust = 1, lineheight = 0.85) +
+    geom_label(data = target_df[1, , drop = FALSE],
+               aes(x = d, y = -0.04,
+                   label = sprintf("%s\n%.2f", label, d)),
+               color = target_df$color[1],
+               size = 3, vjust = 1, lineheight = 0.85, fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD) +
+    geom_label(data = target_df[2, , drop = FALSE],
+               aes(x = d, y = -0.04,
+                   label = sprintf("%s\n%.2f", label, d)),
+               color = target_df$color[2],
+               size = 3, vjust = 1, lineheight = 0.85, fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD) +
+    geom_label(data = target_df[3, , drop = FALSE],
+               aes(x = d, y = -0.04,
+                   label = sprintf("%s\n%.2f", label, d)),
+               color = target_df$color[3],
+               size = 3, vjust = 1, lineheight = 0.85, fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD) +
     geom_hline(yintercept = Gamma, color = "#c0392b",
                linetype = "dotted", alpha = 0.5) +
     geom_hline(yintercept = Delta, color = "#2c7fb8",
@@ -2125,7 +2520,7 @@ plot_pi_curves <- function(results, theta_true,
       title    = paste0(method_label, sprintf(" (%s)", m$label),
                         " \u2014 Trinomial Response Curves vs Log-Dose"),
       subtitle = sprintf(
-        "Curves: blue = \u03c0\u2081 (neutrality), green = \u03c0\u2082 (success), red = \u03c0\u2083 (toxicity)  |  Bands: %d\u2013%d%% pointwise across estimated \u03b8  |  Refs: \u0393=%.2f, \u0394=%.2f",
+        "Curves: blue = \u03c0\u2081 (neutrality), green = \u03c0\u2082 (success), red = \u03c0\u2083 (toxicity)\nBands: %d\u2013%d%% pointwise across estimated \u03b8  |  Refs: \u0393=%.2f, \u0394=%.2f",
         round(100 * band_lo), round(100 * band_hi), Gamma, Delta),
       x = "Log-Dose",
       y = expression(pi[j](d))
