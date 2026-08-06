@@ -41,7 +41,7 @@ suppressPackageStartupMessages({
 #      stability limit
 #
 # The count of such replicates is N_Ascertained. It is the numerator of
-# Figure 3's Pr(estimate exists), the denominator of every Mean / SD /
+# Figure 3's Pr(acceptable estimate), the denominator of every Mean / SD /
 # Rel_Bias / RMSE, and the only such count the app reports — there is
 # deliberately no second, looser definition to confuse it with.
 #
@@ -1130,7 +1130,7 @@ compute_rmse_theta <- function(results, theta_true) {
 #' ONE count. N_Ascertained is the number of replicates that passed all three
 #' tests of the acceptance rule (see the CONFIG block at the top of this file);
 #' Pr_Ascertained is that over N_Total, and is what Figure 3 plots as
-#' Pr(estimate exists). Both figures and every downstream summary read this,
+#' Pr(acceptable estimate). Both figures and every downstream summary read this,
 #' so none of them can disagree about how many replicates there were.
 #'
 #' @param results data.frame from run_simulation()
@@ -1330,7 +1330,7 @@ METHOD_SHAPES <- c(MLE = 16, FMLE = 17)
 .RMSE_PANEL_ASPECT   <- 2
 .TARGET_PANEL_ASPECT <- 1
 
-#' Figure 3's body: Pr(estimate exists) as grouped bars, one group per n
+#' Figure 3's body: Pr(acceptable estimate) as grouped bars, one group per n
 #'
 #' Shared by the single-model tab and the M1-M4 sweep, which differ only in how
 #' many panels the facet has. One builder is what keeps them uniform — before
@@ -1371,7 +1371,18 @@ METHOD_SHAPES <- c(MLE = 16, FMLE = 17)
     # the old settings left a visible empty band under the facet strip.
     scale_y_continuous(limits = c(0, 1.05), breaks = seq(0, 1, 0.1),
                        expand = expansion(mult = c(0, 0.02))) +
-    labs(x = "Sample size", y = "Pr (finite estimate exists)",
+    # "Acceptable", not "finite": the bar is Pr_Ascertained, which requires all
+    # three tests at the top of this file, and finiteness is only the first of
+    # them. The old label named that one test and was outright wrong on the
+    # FMLE arm, where Pr(finite) is 1.0000 in all sixteen cells — every point
+    # those bars fall short of 1 is the sign constraints or the stability cap.
+    # "Exists" is also a term of art here (Albert & Anderson, Silvapulle, cited
+    # in the paper for existence of the MLE), so reusing it for the full
+    # acceptance rule collided with the paper's own Section 2.4.1.
+    # The rule itself belongs in the figure caption, not on the axis: a title
+    # long enough to state it clips when the figure is scaled to the text
+    # column, which is why .existence_labels() stopped being called.
+    labs(x = "Sample size", y = "Pr(acceptable estimate)",
          fill = key$name) +
     theme_bw() +
     # The title stays ON the legend here, unlike Figures 1 and 2: it is what
@@ -1428,7 +1439,7 @@ METHOD_SHAPES <- c(MLE = 16, FMLE = 17)
 #' in the same language the tables use.
 .kept_word <- function() "ascertained"
 
-#' Pr(estimate exists) by estimation method, one model (Figure 3)
+#' Pr(acceptable estimate) by estimation method, one model (Figure 3)
 #'
 #' The same grouped bars as the M1-M4 sweep, over a single facet whose strip
 #' names the model — the figure carries no title, so without the strip nothing
@@ -2350,7 +2361,7 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
           legend.box.margin  = margin(0, 0, 2, 0))
 }
 
-#' Pr(estimate exists) as grouped bars, faceted by model (paper Figure 3)
+#' Pr(acceptable estimate) as grouped bars, faceted by model (paper Figure 3)
 #'
 #' @param exist_all data.frame from compute_existence() per model, row-bound
 #'                  with a `model` column added
@@ -2453,7 +2464,7 @@ DESIGN_SHAPES <- c(Optimal = 16, Uniform = 17)
 
 .design_factor <- function(x) factor(x, levels = DESIGN_LEVELS)
 
-#' Pr(estimate exists), Optimal vs Uniform design (paper Figure 6)
+#' Pr(acceptable estimate), Optimal vs Uniform design (paper Figure 6)
 #'
 #' ONE METHOD PER FIGURE. The method used to be a facet row, which made a
 #' single figure carrying two things a reader compares separately: the design

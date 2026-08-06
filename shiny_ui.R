@@ -297,7 +297,8 @@ ui <- fluidPage(
                    "With the separation and monotonicity tests it forms the ",
                    "whole acceptance rule, so the survivors are ",
                    strong("N_Ascertained"), " — the same number Figure 3 plots ",
-                   "as Pr(exists). Set very large (e.g. 1e6) to disable."),
+                   "as Pr(acceptable estimate). Set very large (e.g. 1e6) to ",
+                   "disable."),
           
           fluidRow(
             column(6, numericInput("seed", "Random seed",
@@ -401,12 +402,18 @@ ui <- fluidPage(
               id = "sim_tabs",
 
               tabPanel(
-                "Pr(estimate exists)",
+                # "Acceptable", matching the figure's y axis. Finiteness is
+                # only the first of the three tests, and naming it alone was
+                # wrong on the FMLE arm, which is finite in every cell.
+                "Pr(acceptable estimate)",
                 br(),
                 # No cap value named here: it is the Simulation tab's stability
                 # limit and this text is built once at load, so it would go
-                # stale the moment the user changed it. The plot's own subtitle
-                # carries the value the run actually used.
+                # stale the moment the user changed it. Nor does the figure
+                # carry it — the subtitle that used to went away with
+                # .existence_labels(), because a string long enough to state
+                # the whole rule clips when the figure is scaled to the text
+                # column. So point at the input instead of quoting a number.
                 helpText(strong("Paper Section 3.2, Figure 3."), " Proportion of ",
                          "replicates that returned a finite estimate, were ",
                          "monotone, and had every |target| within the ",
@@ -492,10 +499,10 @@ ui <- fluidPage(
               id = "designs_tabs",
 
               tabPanel(
-                "Pr(exists) - designs",
+                "Pr(acceptable) - designs",
                 br(),
                 helpText(strong("Paper Section 3.3, Figure 6."), " Probability of ",
-                         "finite estimates, D-LORD vs Uniform design. Needs ",
+                         "acceptable estimates, D-LORD vs Uniform design. Needs ",
                          strong("Run the Uniform design"), " on the Simulation ",
                          "tab; the paper uses FMLE only."),
                 # One figure per method, each with its own buttons underneath —
@@ -515,7 +522,7 @@ ui <- fluidPage(
                          strong("Also run the Uniform design"), " on the Simulation ",
                          "tab; the paper uses FMLE only."),
                 # One figure per method, each with its own buttons — see the
-                # Pr(exists) - designs tab.
+                # Pr(acceptable) - designs tab.
                 uiOutput("rmse_theta_designs_plot_note"),
                 uiOutput("rmse_theta_designs_blocks")
               ),
@@ -528,7 +535,7 @@ ui <- fluidPage(
                          "design. Needs ", strong("Also run the Uniform design"),
                          " on the Simulation tab; the paper uses FMLE only."),
                 # One figure per method, each with its own buttons — see the
-                # Pr(exists) - designs tab.
+                # Pr(acceptable) - designs tab.
                 uiOutput("rmse_targets_designs_plot_note"),
                 uiOutput("rmse_targets_designs_blocks")
               )
