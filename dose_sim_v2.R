@@ -17,7 +17,11 @@ suppressPackageStartupMessages({
   library(tidyverse)
   library(doParallel)
   library(foreach)
-  library(detectseparation)   # only used by MLE path
+  # Not used by the engine any more — .is_separated() replaced it. Kept
+  # attached because it is the oracle _sep_check.R validates that function
+  # against, and because dropping a dependency is a decision about what a
+  # reader has to install to reproduce the paper, not a performance one.
+  library(detectseparation)
 })
 
 
@@ -28,7 +32,8 @@ suppressPackageStartupMessages({
 # ASCERTAINED when all three of these hold:
 #
 #   1. the estimator returned a finite theta-hat
-#      MLE : detect_separation finds no infinite coefficient
+#      MLE : neither sub-model is separated (.is_separated(); equivalent to
+#            detect_separation, which it replaced for speed)
 #      FMLE: optim() converged to a finite maximiser
 #   2. the estimate is biologically admissible: theta2 > 0 and theta4 > 0
 #      (the sign constraints implied by the location-scale CR model)
@@ -236,11 +241,22 @@ passes_filter <- function(theta_est, targets, stability_limit = Inf) {
 #' Efficacy information weight  w_e = (1 - F(z2)) * g(z1)^2 / (G(z1)(1-G(z1))),
 #' toxicity information weight  w_t = f(z2) = F(z2)(1 - F(z2)).
 #' For the logistic efficacy link this reduces to the original expression.
+#' NOTE on pmin.int / pmax.int, here and in neg_penalized_ll() below.
+#'
+#' These two functions are the FMLE inner loop: Nelder-Mead makes ~285
+#' objective evaluations per replicate, each of which clamps two or three
+#' probability vectors away from 0 and 1. Base `pmin`/`pmax` open with
+#' `list(...)` and a `vapply` over the arguments to decide whether the fast
+#' internal applies; profiling put that preamble at ~44% of FMLE's total time,
+#' more than the likelihood itself. `pmin.int`/`pmax.int` are the same
+#' `.Internal` with the check skipped — identical results bit for bit, not an
+#' approximation — and are safe here because every argument is a plain numeric
+#' vector. Do not "simplify" them back.
 calc_firth_penalty <- function(theta, x_k, n_k, model = "M1") {
   m   <- resolve_model(model)
   z1  <- theta[1] + theta[2] * x_k
   z2  <- theta[3] + theta[4] * x_k
-  G1  <- pmin(pmax(m$G(z1), 1e-12), 1 - 1e-12)
+  G1  <- pmin.int(pmax.int(m$G(z1), 1e-12), 1 - 1e-12)
   g1  <- m$g(z1)
   Fz  <- F_tox(z2)
   w_e <- (1 - Fz) * (g1^2 / (G1 * (1 - G1)))
@@ -258,8 +274,8 @@ neg_penalized_ll <- function(theta, sim_data, x_k, n_k, model = "M1") {
   z1      <- theta[1] + theta[2] * sim_data$x
   z2      <- theta[3] + theta[4] * sim_data$x
   eps     <- 1e-12
-  G1      <- pmin(pmax(m$G(z1), eps), 1 - eps)   # efficacy link (model-specific)
-  Fz      <- pmin(pmax(F_tox(z2), eps), 1 - eps) # toxicity link (logistic)
+  G1      <- pmin.int(pmax.int(m$G(z1), eps), 1 - eps)   # efficacy link (model-specific)
+  Fz      <- pmin.int(pmax.int(F_tox(z2), eps), 1 - eps) # toxicity link (logistic)
   log_G   <- log(G1);   log_1_G <- log(1 - G1)
   log_H   <- log(Fz);   log_1_H <- log(1 - Fz)
   ll <- sum(sim_data$n1 * (log_1_G + log_1_H) +
@@ -275,12 +291,48 @@ neg_penalized_ll <- function(theta, sim_data, x_k, n_k, model = "M1") {
 #' the link is not a standard GLM family (M3 exponential).
 fit_eff_optim <- function(y, x, G) {
   nll <- function(b) {
-    p <- pmin(pmax(G(b[1] + b[2] * x), 1e-12), 1 - 1e-12)
+    p <- pmin.int(pmax.int(G(b[1] + b[2] * x), 1e-12), 1 - 1e-12)  # see calc_firth_penalty
     -sum(y * log(p) + (1 - y) * log(1 - p))
   }
   start <- tryCatch(unname(coef(glm(y ~ x, family = binomial()))),
                     error = function(e) c(0, 0))
   unname(optim(start, nll, method = "Nelder-Mead")$par)
+}
+
+#' Is a one-covariate binary regression separated?
+#'
+#' TRUE means the logistic MLE has an infinite component, so it does not exist.
+#' Takes the AGGREGATED counts rather than expanded individual observations:
+#' `x` the distinct dose levels, `n0`/`n1` the number of 0- and 1-responses at
+#' each.
+#'
+#' This replaces `glm(method = "detect_separation")`, which solves a general
+#' p-dimensional linear-programming feasibility problem. Here p = 1 — a single
+#' continuous covariate plus an intercept — and in one dimension separability
+#' is just a threshold question:
+#'
+#'   infinite MLE  <=>  max{x : y = 0} <= min{x : y = 1}
+#'                 or   max{x : y = 1} <= min{x : y = 0}
+#'
+#' A strict inequality is complete separation; equality is quasi-complete
+#' (the two classes overlap at a single dose), which still sends the slope to
+#' infinity and which `detect_separation` also flags. A degenerate all-0 or
+#' all-1 response falls out of the same expression without a special case,
+#' since one set is then empty and `max`/`min` return -Inf/+Inf.
+#'
+#' The LP is not wrong, only enormously oversized for this problem: it costs
+#' ~6.4 ms against a few microseconds here, and it ran twice per replicate,
+#' which was ~90% of estimate_mle()'s total time. `_sep_check.R` asserts the
+#' two agree; at the time of writing it reports 0 mismatches in 48,000
+#' comparisons spanning all four models and all four sample sizes, 34% of them
+#' separated. Re-run it if the design, the dose grid, or the generating
+#' mechanism changes — the closed form is exact for one covariate, but it is
+#' only *equivalent to the oracle* as long as the model stays one-covariate.
+.is_separated <- function(x, n0, n1) {
+  x0 <- x[n0 > 0]
+  x1 <- x[n1 > 0]
+  if (!length(x0) || !length(x1)) return(TRUE)   # only one class observed
+  max(x0) <= min(x1) || max(x1) <= min(x0)
 }
 
 #' MLE estimator for one replicate
@@ -289,11 +341,18 @@ fit_eff_optim <- function(y, x, G) {
 #' Toxicity is logistic; efficacy uses the link implied by `model` (a GLM
 #' family for M1/M2/M4, direct optim for M3). Separation is link-agnostic —
 #' it implies non-existence of the MLE for any monotone link — so the logit
-#' `detect_separation` check is a valid existence oracle for all models.
+#' separation check is a valid existence oracle for all models.
 #' Returns list(theta_est, valid); valid = FALSE means the replicate is
 #' discarded before biological filtering.
 estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
   m <- resolve_model(model)
+
+  # Separation first, on the aggregated counts. Roughly a third of replicates
+  # stop here, and they never pay for the expansion to individual observations
+  # below — which is why this precedes it rather than reusing y_tox/x_tox.
+  if (.is_separated(sim_data$x, sim_data$n1 + sim_data$n2, sim_data$n3) ||
+      .is_separated(sim_data$x, sim_data$n1, sim_data$n2))
+    return(list(theta_est = NULL, valid = FALSE))
 
   # Expand aggregated counts to individual observations
   y_tox <- rep(c(0L, 1L), c(sum(sim_data$n1 + sim_data$n2), sum(sim_data$n3)))
@@ -303,18 +362,6 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
   y_eff <- rep(c(0L, 1L), c(sum(sim_data$n1), sum(sim_data$n2)))
   x_eff <- c(rep(sim_data$x, sim_data$n1),
              rep(sim_data$x, sim_data$n2))
-
-  # Separation checks (glm with detect_separation method; logit oracle)
-  tox_sep    <- glm(y_tox ~ x_tox, family = binomial(), method = "detect_separation")
-  tox_exists <- !any(is.infinite(coef(tox_sep)))
-
-  eff_exists <- FALSE
-  if (length(unique(y_eff)) > 1) {
-    eff_sep    <- glm(y_eff ~ x_eff, family = binomial(), method = "detect_separation")
-    eff_exists <- !any(is.infinite(coef(eff_sep)))
-  }
-
-  if (!tox_exists || !eff_exists) return(list(theta_est = NULL, valid = FALSE))
 
   # Toxicity sub-model: always logistic
   est_tox <- unname(coef(glm(y_tox ~ x_tox, family = binomial())))
@@ -431,12 +478,21 @@ pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
 
 #' Default worker count when `n_cores` is left unspecified (the UI's "0 = auto")
 #'
-#' PHYSICAL cores, not detectCores()'s logical count. On a hyperthreaded box the
-#' logical count is double the physical one, and each extra worker costs a full
-#' R process spawn plus its share of the per-call broadcast, for throughput that
-#' has already plateaued: measured on a 16-logical / 8-physical machine, the
-#' default Run takes 20.7 s on 8 workers and 20.9 s on 15. Falls back to the
-#' logical count on platforms where detectCores(logical = FALSE) returns NA.
+#' PHYSICAL cores, not detectCores()'s logical count, as a conservative floor:
+#' every worker is a full R process with its own memory, and on a machine that
+#' is short of RAM rather than of cores the logical count is the wrong answer.
+#' Falls back to the logical count where detectCores(logical = FALSE) is NA.
+#'
+#' This is NOT a claim that the extra hyperthreads are worthless. It once was:
+#' when a replicate cost ~14 ms the per-call broadcast dominated and the same
+#' study took 20.7 s on 8 workers against 20.9 s on 15, so more workers bought
+#' nothing. .is_separated() and the pmin.int change cut the per-replicate cost
+#' by roughly an order of magnitude on the MLE side and 1.6x on the FMLE side,
+#' which moved the balance: re-measured on the same 16-logical / 8-physical
+#' machine, a four-model comparison run takes 60.4 s on 8 workers and 48.1 s on
+#' 16. The Simulation tab's "Worker cores" input goes up to the logical count
+#' precisely so that gain is available; it is left off the default because
+#' oversubscribing is a choice about the machine, not about the study.
 #'
 #' Single source of truth for "auto" — run_simulation() and the Simulation tab's
 #' help text both defer to this, so the UI can never disagree with the cluster
@@ -488,6 +544,29 @@ default_worker_cores <- function() {
   e
 }
 
+#' Chunk size for the progress callback, given the replicate count
+#'
+#' Each chunk is one `%dopar%` call, and every `%dopar%` call is a barrier: it
+#' re-broadcasts the exported environment, dispatches, and then waits for the
+#' slowest worker before the master can report progress and start the next one.
+#' That cost is per CHUNK, so it is the chunk COUNT that has to stay small, not
+#' the chunk size.
+#'
+#' The old fixed 100 was chosen when a replicate cost ~14 ms and 100 of them
+#' were a second of real work — comfortably more than the overhead. After
+#' .is_separated() and the pmin.int change an MLE replicate costs ~1.3 ms, so a
+#' 100-chunk is ~16 ms of work per worker against a barrier of comparable size,
+#' and the run spent more time synchronising than estimating. Measured at
+#' N_sim = 2000 over four n on 8 workers: MLE 5.53 s at chunk 100 against
+#' 3.61 s at 1000; FMLE 22.38 s against 18.54 s.
+#'
+#' Quarter of the run, floor 250, so a study still reports four times per
+#' (model, design, method, n) block — with sixteen such blocks in a comparison
+#' run the bar advances often enough to show it is alive, which is the only
+#' thing chunking was ever for. Small runs collapse to a single chunk, where
+#' the whole question is moot.
+.progress_chunk_for <- function(n_reps) max(250L, as.integer(ceiling(n_reps / 4)))
+
 #' Run a full Monte Carlo simulation study (estimation only)
 #'
 #' Consumes pre-generated datasets from pregenerate_datasets() — data
@@ -511,9 +590,10 @@ default_worker_cores <- function() {
 #'   count just finished, so a caller can drive a progress bar smoothly
 #'   instead of only once per method. Runs on the master process between
 #'   chunks, never on a %dopar% worker.
-#' @param progress_chunk    Replicates per chunk for progress_callback
-#'   (default 100); does not affect results, only how often the parallel
-#'   backend is paused to report progress.
+#' @param progress_chunk    Replicates per chunk for progress_callback. NULL
+#'   (default) sizes it from the replicate count — see .progress_chunk_for().
+#'   Does not affect results, only how often the parallel backend is paused to
+#'   report progress.
 run_simulation <- function(
     method,
     sim_data,
@@ -525,7 +605,7 @@ run_simulation <- function(
     n_cores        = NULL,
     model          = "M1",
     progress_callback = NULL,
-    progress_chunk     = 100
+    progress_chunk     = NULL
 ) {
   method <- match.arg(toupper(method), c("MLE", "FMLE"))
 
@@ -554,14 +634,17 @@ run_simulation <- function(
   # environment, so no .export argument is required.
   exports <- c(
     "get_target_doses", "passes_filter",
-    "estimate_mle", "estimate_fmle", "fit_eff_optim",
+    "estimate_mle", "estimate_fmle", "fit_eff_optim", ".is_separated",
     "calc_firth_penalty", "neg_penalized_ll",
-    "resolve_model", "CR_MODELS", "F_tox", "f_tox",
     "resolve_model", "CR_MODELS", "F_tox", "f_tox"
   )
   list2env(mget(exports, envir = .pack_for_workers(exports, environment())),
            envir = environment())
-  pkgs <- if (method == "MLE") c("detectseparation") else character(0)
+  # No packages to attach on the workers: the MLE path used to need
+  # detectseparation, but .is_separated() replaced it with base arithmetic.
+  # doParallel re-runs .packages on EVERY %dopar% call, so an entry here is a
+  # library() per worker per chunk, not a one-off.
+  pkgs <- character(0)
 
   n_sizes      <- as.numeric(names(sim_data))
   results_list <- vector("list", length(n_sizes))
@@ -573,15 +656,18 @@ run_simulation <- function(
     message(sprintf("[%s | %s] Processing n = %d (N_sim = %d, pre-generated)",
                     method, m_code, n_val, length(datasets)))
 
-    # Chunked so progress_callback can fire every progress_chunk replicates
-    # instead of only once per n_val; the %dopar% cluster stays open and each
-    # chunk is still dispatched across all workers, so this costs nothing but
-    # a few extra .combine=rbind calls.
+    # Chunked so progress_callback can fire every `chunk` replicates instead of
+    # only once per n_val. Each chunk is a separate %dopar% call and therefore a
+    # separate broadcast-and-barrier, which is NOT free — see
+    # .progress_chunk_for() for the measurements and for why the size is
+    # derived from the replicate count rather than fixed.
     n_d           <- length(datasets)
-    chunk_starts  <- seq(1, n_d, by = progress_chunk)
+    chunk         <- if (is.null(progress_chunk)) .progress_chunk_for(n_d)
+                     else as.integer(progress_chunk)
+    chunk_starts  <- seq(1, n_d, by = chunk)
     chunk_results <- vector("list", length(chunk_starts))
     for (ci in seq_along(chunk_starts)) {
-      lo <- chunk_starts[ci]; hi <- min(lo + progress_chunk - 1, n_d)
+      lo <- chunk_starts[ci]; hi <- min(lo + chunk - 1, n_d)
       chunk_results[[ci]] <- foreach(
         d         = datasets[lo:hi],
         .combine  = rbind,
@@ -649,7 +735,7 @@ eff_info_weight <- function(d, theta, model = "M1") {
   m  <- resolve_model(model)
   z1 <- theta[1] + theta[2] * d
   z2 <- theta[3] + theta[4] * d
-  G1 <- pmin(pmax(m$G(z1), 1e-12), 1 - 1e-12)
+  G1 <- pmin.int(pmax.int(m$G(z1), 1e-12), 1 - 1e-12)  # see calc_firth_penalty
   g1 <- m$g(z1)
   Fz <- F_tox(z2)
   (1 - Fz) * g1^2 / (G1 * (1 - G1))

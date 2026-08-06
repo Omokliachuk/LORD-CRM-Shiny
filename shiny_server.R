@@ -2117,9 +2117,10 @@ server <- function(input, output, session) {
             # its doses and allocation differ — under the same seed.
             # Denominator for the incremental callbacks inside run_arm(): the
             # run's total work in replicate-passes, generation included. Each
-            # chunk of ~100 (see progress_chunk in both engine functions)
-            # advances the bar by its share, instead of a whole slice landing in
-            # one jump when a phase finishes.
+            # chunk (see progress_chunk in pregenerate_datasets, and
+            # .progress_chunk_for() for the estimation side, which sizes itself
+            # from N_sim) advances the bar by its share, instead of a whole
+            # slice landing in one jump when a phase finishes.
             est_total_reps <- input$N_sim * length(inp$n_sizes)
             units <- est_total_reps * n_arms * (n_steps + GEN_SHARE)
             mk    <- input$cr_model
