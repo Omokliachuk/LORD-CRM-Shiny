@@ -1316,7 +1316,7 @@ server <- function(input, output, session) {
   # range the plot builders in dose_sim_v2.R were written for (their PNG
   # exports are 9-12 in). 130 was tried first and read slightly too large.
   # It is the one number to change if the figures want to be larger or smaller
-  # on screen; nothing else depends on it, and the PS and report exports set
+  # on screen; nothing else depends on it, and the PDF and report exports set
   # their own size and are unaffected.
   # =========================================================================
   # On-screen plot sizing
@@ -1414,32 +1414,82 @@ server <- function(input, output, session) {
   })
 
   # =========================================================================
-  # Figure downloads: PNG for screen, PS for submission
+  # Figure downloads: PNG for screen, PDF for submission
   # =========================================================================
   # Statistics in Biopharmaceutical Research asks for line art at 1200 dpi "at
-  # the correct size" and lists PS among its preferred formats. PostScript is
-  # VECTOR, so the resolution rule is satisfied by construction and the only
-  # remaining question is size: the PS export is drawn at the width of the
-  # journal's own manuscript spec (8.5 x 11 page, 1 inch margins = 6.5 in), so
-  # 11 pt type is 11 pt on the printed page and nothing is rescaled afterwards.
-  # The PNG export is unchanged and stays what it always was — a quick screen
-  # grab, at 150 dpi, drawn wide so nothing is clipped.
+  # the correct size". PDF is VECTOR, so the resolution rule is satisfied by
+  # construction and the only remaining question is size: the export is drawn
+  # at the width of the journal's own manuscript spec (8.5 x 11 page, 1 inch
+  # margins = 6.5 in), so 11 pt type is 11 pt on the printed page and nothing
+  # is rescaled afterwards. The PNG export is unchanged and stays what it
+  # always was — a quick screen grab, at 150 dpi, drawn wide so nothing is
+  # clipped.
   #
-  # cairo_ps rather than the default postscript device, for two reasons: it
-  # embeds fonts, and it handles the UTF-8 in the plot titles (pi, theta, the
-  # subscript digits, <=) which base postscript() renders as garbage. Four
-  # layers in dose_sim_v2.R use alpha; cairo falls back to raster for those
-  # regions only, and fallback_resolution is set to the same 1200 dpi so even
-  # those patches meet the line-art rule.
+  # WHY PDF AND NOT PS, which the journal's instructions list by name. The
+  # journal's own LaTeX template (usbr_template/) settles it: it is built with
+  # pdflatex and its bundled example figures are fig1.pdf and
+  # fig-scatter1-1.pdf. pdflatex cannot include PostScript at all — no package
+  # or flag changes that — so a PS export forces a Ghostscript detour on the
+  # way into the manuscript, and plain ps2pdf ignores the PostScript
+  # %%BoundingBox and emits a US Letter page with the figure in one corner.
+  # T&F's own "Submission of electronic artwork" document, which the
+  # instructions page refers to for other file types, names EPS or PDF as the
+  # preferred formats for line art.
+  #
+  # PDF also fixes something PS could not. PostScript has no alpha model, so
+  # cairo_ps rasterises the four alpha layers in dose_sim_v2.R — the
+  # semi-transparent plates behind the d_min/d_max and target-dose labels —
+  # and fallback_resolution had to be set to 1200 dpi to keep those patches
+  # inside the line-art rule. PDF carries transparency natively, so they stay
+  # vector. fallback_resolution is still passed: it costs nothing and it keeps
+  # the guarantee if cairo ever falls back to raster for some other operation.
   PUB_W   <- 6.5
   PUB_DPI <- 1200
 
-  # Base type size for the PS export, in points. A single full-width panel gets
-  # the larger size: at 6.5 in it is one big panel, and ggplot's 11 pt default
-  # reads small against it. A four-model grid keeps 11, where the panels are a
-  # quarter the width and 11 pt already reads large.
-  PUB_BASE_1    <- 13   # single panel
-  PUB_BASE_GRID <- 11   # faceted by model
+  # Base type sizes are the ON-SCREEN ones. What the exports have to reproduce
+  # is not an absolute point size but the app's ratio of TYPE TO PANEL, and the
+  # app is the reference the figures were tuned against.
+  PUB_BASE_1    <- SCREEN_BASE_SINGLE   # single panel
+  PUB_BASE_GRID <- SCREEN_BASE_GRID     # faceted by model
+
+  # The app's device width, which is what that ratio is defined against.
+  # Shiny hands renderPlot the CONTAINER's pixel width and res is pinned at
+  # SCREEN_RES, so device inches = px / 100 — and the container is only part of
+  # the window, roughly 65% of it, the rest being the sidebar and padding.
+  # Measured against the running app: 1240 px (12.4 in) in a maximised 1920 px
+  # window, 660 px (6.6 in) at 1050 px.
+  #
+  # 8.0 in is a real app view — roughly a 1250 px browser window — and sits
+  # between the two measured above. It is a COMPROMISE, and the reason is that
+  # the two ends of that range cannot both be served:
+  #
+  #   ref 12.4  reproduces a maximised window exactly, but the same ratio on a
+  #             6.5 in column prints axis titles at 6.3 pt and ticks at 5.0 pt,
+  #             and the four-model grids at 5.2/4.2 pt — under what production
+  #             will accept, and the value labels go first.
+  #   ref  6.6  is the app in a narrow window; on the page it prints heavier
+  #             than the 12 pt body text around it.
+  #
+  # At 8.0 the single-panel figures print 9.8 pt axis titles and 7.8 pt ticks,
+  # and the grids 8.1/6.5 — an ordinary journal figure, and close enough to the
+  # app to read as the same design.
+  #
+  # THIS IS THE ONE NUMBER that sets how heavy the type is in every export:
+  # lower it and both exports get larger type, raise it and they get smaller.
+  # Printed axis-title size is SCREEN_BASE_* x PUB_W / SCREEN_REF_IN.
+  SCREEN_REF_IN <- 8.0
+
+  # Type size for an export of a given width, holding the app's ratio. An
+  # export drawn at SCREEN_REF_IN reproduces the app exactly; any other width
+  # scales the type with the canvas so the look is preserved.
+  #
+  # Both the PNG and the PDF go through this, which is the point — before, the
+  # PNG carried ggplot's untouched 11 pt default (proportionally SMALLER type
+  # than the app) while the PDF used a hand-picked 13 pt at 6.5 in
+  # (proportionally much LARGER). Neither matched the app and they did not
+  # match each other.
+  .export_base <- function(screen_base, width_in)
+    screen_base * width_in / SCREEN_REF_IN
 
   # Scales the whole type hierarchy at once. theme_bw() sizes axis text, strip
   # text and the legend with rel() against `text`, so setting the parent
@@ -1461,32 +1511,56 @@ server <- function(input, output, session) {
   # and Delta), and at 13 pt on 6.5 in it loses its tail. Setting the legend
   # text smaller RELATIVE to the base leaves the screen figures alone - they
   # never come through here - and brings the strip back inside the page.
+  #
+  # .scale_text_layers FIRST, exactly as .screen_apply() does it, and for the
+  # same reason: geom_text/geom_label sizes are millimetres set as fixed layer
+  # parameters, so they inherit nothing from theme(text = ). Without this the
+  # export grew the axes, strips and legend by base/11 and left the on-plot
+  # labels — the rho values, MED/OBD/MTD, d_min/d_max — at their built-in size,
+  # so they came out proportionally too small against everything around them.
+  # Invisible on the four-model grids, where base is 11 and the factor is 1;
+  # it was only ever wrong on the single-panel exports, which use 13.
+  # NO legend.text override. There used to be a rel(0.72) here, because a
+  # horizontal guide is laid out on ONE row and ggplot lets it run off the
+  # device rather than wrapping or warning — and Figure 1's key is the whole
+  # header (three curves, the dose square, then Gamma and Delta), which at the
+  # old hand-picked 13 pt base lost its tail at 6.5 in.
+  #
+  # That base is gone. Measured with ggplotGrob at the sizes actually exported
+  # now, Figure 1's guide — the widest of the eight — comes to 5.16 in single
+  # and 4.74 in grid against a 6.5 in device, and still fits at 6.06 in even
+  # with the legend at full base size. The shrink now only makes the key
+  # smaller than the tick labels beside it, so it is gone and legend.text falls
+  # back to theme_bw's rel(0.8) — the same size the app draws it at.
   .pub_text <- function(p, base, width_in = PUB_W) {
+    p <- .scale_text_layers(p, base / 11)
     .wrap_labels(p, base, width_in) +
-      theme(text        = element_text(size = base),
-            legend.text = element_text(size = rel(0.72)))
+      theme(text = element_text(size = base))
   }
 
   # capabilities("cairo") is FALSE on an R built without cairo. Degrade to the
-  # base device rather than failing the download: the file is still vector PS
+  # base device rather than failing the download: the file is still vector PDF
   # and still meets the format rule, it just loses font embedding.
-  .pub_ps <- function() if (isTRUE(capabilities("cairo"))) grDevices::cairo_ps
-                        else "ps"
+  .pub_dev <- function() if (isTRUE(capabilities("cairo"))) grDevices::cairo_pdf
+                         else "pdf"
 
-  #' Register the PNG and PS download handlers for one figure
+  #' Register the PNG and PDF download handlers for one figure
   #'
   #' Both call the SAME builder, so the screen export and the submission export
   #' can never drift into being different figures.
   #'
   #' @param id    output id stem; creates dl_<id>_plot (PNG) and dl_<id>_ps
+  #'   (PDF — the id kept its original spelling so every ui.R reference and
+  #'   every registration call site stays valid; only the file it serves
+  #'   changed)
   #' @param stem  filename stem
   #' @param build function() returning one ggplot (or a cowplot grid)
   #' @param w,h   PNG size in inches — the existing screen dimensions
-  #' @param ps_h  PS height in inches. Defaults to preserving the PNG aspect at
+  #' @param ps_h  PDF height in inches. Defaults to preserving the PNG aspect at
   #'   PUB_W, which is right for a single panel and WRONG for a facet grid: a
   #'   12 x 5 grid squeezed to 6.5 in would be 2.7 in tall with four columns of
   #'   facets in it. Those figures pass an explicit height instead.
-  #' @param ps_base Base font size in points for the PS export. May be a
+  #' @param ps_base Base font size in points for the PDF export. May be a
   #'   function, evaluated at download time, for figures that switch between a
   #'   single panel and a four-model grid depending on the run.
   #'
@@ -1505,15 +1579,19 @@ server <- function(input, output, session) {
     val <- function(x) if (is.function(x)) x() else x
     output[[paste0("dl_", id, "_plot")]] <- downloadHandler(
       filename = function() paste0(stem, "_", Sys.Date(), ".png"),
-      content  = function(file)
-        ggsave(file, build(), width = val(w), height = val(h), dpi = 150)
+      content  = function(file) {
+        pw <- val(w)
+        ggsave(file, .pub_text(build(), .export_base(val(ps_base), pw), pw),
+               width = pw, height = val(h), dpi = 150)
+      }
     )
-    output[[paste0("dl_", id, "_ps")]] <- downloadHandler(
-      filename = function() paste0(stem, "_", Sys.Date(), ".ps"),
+    output[[paste0("dl_", id, "_pdf")]] <- downloadHandler(
+      filename = function() paste0(stem, "_", Sys.Date(), ".pdf"),
       content  = function(file) {
         pw <- val(ps_w)
         ph <- if (is.null(ps_h)) val(h) * pw / val(w) else val(ps_h)
-        ggsave(file, .pub_text(build(), val(ps_base), pw), device = .pub_ps(),
+        ggsave(file, .pub_text(build(), .export_base(val(ps_base), pw), pw),
+               device = .pub_dev(),
                width = pw, height = ph, fallback_resolution = PUB_DPI)
       }
     )
@@ -2304,14 +2382,15 @@ server <- function(input, output, session) {
     filename = function() paste0("pi_curves_", Sys.Date(), ".png"),
     content  = function(file) {
       p <- bld_pi()
-      ggsave(file, .stack(p), width = 11, height = 7 * .n_stacked(p), dpi = 150)
+      ggsave(file, .pub_text(.stack(p), .export_base(PUB_BASE_1, 11), 11),
+             width = 11, height = 7 * .n_stacked(p), dpi = 150)
     }
   )
-  output$dl_pi_ps <- downloadHandler(
-    filename = function() paste0("pi_curves_", Sys.Date(), ".ps"),
+  output$dl_pi_pdf <- downloadHandler(
+    filename = function() paste0("pi_curves_", Sys.Date(), ".pdf"),
     content  = function(file) {
       p <- bld_pi()
-      ggsave(file, .pub_text(.stack(p), PUB_BASE_1), device = .pub_ps(),
+      ggsave(file, .pub_text(.stack(p), .export_base(PUB_BASE_1, PUB_W)), device = .pub_dev(),
              width = PUB_W, height = 4.8 * .n_stacked(p),
              fallback_resolution = PUB_DPI)
     }
@@ -2485,8 +2564,8 @@ server <- function(input, output, session) {
       br(),
       downloadButton(paste0("dl_", id, "_", m, "_plot"),
                      paste0("Download ", m, " as PNG"), class = "btn-sm"),
-      downloadButton(paste0("dl_", id, "_", m, "_ps"),
-                     paste0("Download ", m, " as PS"), class = "btn-sm"),
+      downloadButton(paste0("dl_", id, "_", m, "_pdf"),
+                     paste0("Download ", m, " as PDF"), class = "btn-sm"),
       br(), br()
     )))
   }
@@ -2580,14 +2659,15 @@ server <- function(input, output, session) {
     filename = function() paste0("theta_plot_", Sys.Date(), ".png"),
     content  = function(file) {
       p <- bld_theta()
-      ggsave(file, .stack(p), width = 10, height = 7 * .n_stacked(p), dpi = 150)
+      ggsave(file, .pub_text(.stack(p), .export_base(PUB_BASE_1, 10), 10),
+             width = 10, height = 7 * .n_stacked(p), dpi = 150)
     }
   )
-  output$dl_theta_ps <- downloadHandler(
-    filename = function() paste0("theta_plot_", Sys.Date(), ".ps"),
+  output$dl_theta_pdf <- downloadHandler(
+    filename = function() paste0("theta_plot_", Sys.Date(), ".pdf"),
     content  = function(file) {
       p <- bld_theta()
-      ggsave(file, .pub_text(.stack(p), PUB_BASE_1), device = .pub_ps(),
+      ggsave(file, .pub_text(.stack(p), .export_base(PUB_BASE_1, PUB_W)), device = .pub_dev(),
              width = PUB_W, height = 5.0 * .n_stacked(p),
              fallback_resolution = PUB_DPI)
     }
@@ -2605,14 +2685,15 @@ server <- function(input, output, session) {
     filename = function() paste0("target_plot_", Sys.Date(), ".png"),
     content  = function(file) {
       p <- bld_target()
-      ggsave(file, .stack(p), width = 10, height = 7 * .n_stacked(p), dpi = 150)
+      ggsave(file, .pub_text(.stack(p), .export_base(PUB_BASE_1, 10), 10),
+             width = 10, height = 7 * .n_stacked(p), dpi = 150)
     }
   )
-  output$dl_target_ps <- downloadHandler(
-    filename = function() paste0("target_plot_", Sys.Date(), ".ps"),
+  output$dl_target_pdf <- downloadHandler(
+    filename = function() paste0("target_plot_", Sys.Date(), ".pdf"),
     content  = function(file) {
       p <- bld_target()
-      ggsave(file, .pub_text(.stack(p), PUB_BASE_1), device = .pub_ps(),
+      ggsave(file, .pub_text(.stack(p), .export_base(PUB_BASE_1, PUB_W)), device = .pub_dev(),
              width = PUB_W, height = 5.0 * .n_stacked(p),
              fallback_resolution = PUB_DPI)
     }

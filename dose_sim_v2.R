@@ -1578,13 +1578,26 @@ plot_pi_theoretical <- function(theta_true,
   KEY_SEP  <- "  |  "
   refs_lab <- sprintf("Γ = %s%sΔ = %s",
                       format(Gamma), KEY_SEP, format(Delta))
-  has_bars   <- !is.null(design_df)
-  curve_labs <- paste0(c("π₁ (neutrality)",
-                         "π₂ (efficacy)",
-                         "π₃ (toxicity)"), KEY_SEP)
+  has_bars <- !is.null(design_df)
+
+  # PLOTMATH, not the literal Unicode subscripts "π₁ π₂ π₃". Same trap as
+  # d[min]/d[max] below, and it only shows up in the submission export: the
+  # default sans resolves to Arial, which has no U+2081-2083, and cairo (the
+  # PDF device) does NOT fall back per glyph the way ragg does. ragg draws the
+  # subscript from Tahoma, so the screen and the report look right while the
+  # exported PDF drew a tofu box in every key. pi[k] sidesteps the glyph
+  # entirely — plotmath typesets the subscript by scaling and lowering the
+  # ordinary digit — so it renders on every device AND keeps the figure in
+  # Arial, which is what T&F's artwork checklist asks for.
+  #
+  # `*` rather than `~` between the two parts: `~` inserts a space, and the
+  # text already carries its own leading one.
+  curve_txt <- paste0(c(" (neutrality)", " (efficacy)", " (toxicity)"), KEY_SEP)
   # With no design there is no square key, so the reference levels have to
   # ride on the last curve label instead or they would vanish with it.
-  if (!has_bars) curve_labs[3] <- paste0(curve_labs[3], refs_lab)
+  if (!has_bars) curve_txt[3] <- paste0(curve_txt[3], refs_lab)
+  curve_labs <- parse(text = sprintf('pi[%d] * "%s"',
+                                     seq_along(curve_txt), curve_txt))
   bar_lab <- paste0("doses", KEY_SEP, refs_lab)
 
   x_min <- min(dose_grid)
@@ -1611,7 +1624,7 @@ plot_pi_theoretical <- function(theta_true,
     } +
     # parse = TRUE, so "d[min]" is typeset with a real subscript. NOT the
     # Unicode subscript letters: U+1D62 and friends are absent from the default
-    # Windows sans font and come out as tofu boxes in the PS export.
+    # Windows sans font and come out as tofu boxes in the submission export.
     { if (has_bars)
       geom_col(data = design_df, aes(x = dose, y = rho, fill = "grey60"),
                width = bar_width, color = "grey40")
@@ -1626,7 +1639,7 @@ plot_pi_theoretical <- function(theta_true,
     { if (!is.null(design_df) && !all(is.na(design_df$rho)))
       geom_label(data = design_df,
                  aes(x = dose, y = rho, label = sprintf("%.3f", rho)),
-                 vjust = -0.4, size = 2.8, fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD)
+                 vjust = -0.4, size = 2.8, fill = LABEL_BG, linewidth = 0, label.padding = LABEL_PAD)
     } +
     # 2.8, matching the rho values above: the plotmath "d" is drawn at exactly
     # the size it is given — measured, same ink height as plain text — but
@@ -1652,7 +1665,7 @@ plot_pi_theoretical <- function(theta_true,
                                    hj = c(0, 1)),
                  aes(x = d, y = 1.0, label = label, hjust = hj),
                  size = 2.8, vjust = 1, parse = TRUE,
-                 fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD)
+                 fill = LABEL_BG, linewidth = 0, label.padding = LABEL_PAD)
     } +
     geom_vline(data = targets_all,
                aes(xintercept = d, color = color),
@@ -1663,7 +1676,7 @@ plot_pi_theoretical <- function(theta_true,
     geom_label(data = targets_all,
                aes(x = d, y = -0.06, label = sprintf("%s\n%.2f", label, d), color = color),
                size = 2.6, vjust = 1, lineheight = 0.85, fontface = "bold",
-               fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD,
+               fill = LABEL_BG, linewidth = 0, label.padding = LABEL_PAD,
                show.legend = FALSE) +
     facet_wrap(~ model_lab, ncol = 2) +
     # The curve colours are carried in the data as hex, because the target
@@ -1702,6 +1715,17 @@ plot_pi_theoretical <- function(theta_true,
           legend.title       = element_blank(),
           legend.text        = element_text(size = rel(0.9)),
           legend.key.width   = unit(1.4, "lines"),
+          # The key is TWO guide boxes — the curves on scale_color_identity,
+          # the dose square on scale_fill_identity. The space to the square's
+          # LEFT is this, set between the boxes; the space to its RIGHT is the
+          # key-to-label gap inside its own box. Different properties, so they
+          # do not match by default: at ggplot's 11 pt the square sat more than
+          # twice as far from the preceding "|" as from its own "doses".
+          # Measured off the guide grob at 400 dpi, 6 pt evens them up — 43 px
+          # against 45 px. Figure 2's key has the same two-box structure but
+          # separates with KEY_GAP (four spaces, no rule) rather than KEY_SEP,
+          # so its left gap is wider and this value does not transfer.
+          legend.spacing.x   = unit(6, "pt"),
           legend.margin      = margin(0, 0, 0, 0),
           # Not negative: the key row would then overlap the facet strip, and
           # the strip's grey shows through the gap between the two legend
@@ -1840,7 +1864,7 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
                  abs(outer(design_df$d, c(x_L, x_U, mtd), "-")) < 1e-3, 1, any),
                  , drop = FALSE],
                aes(x = d, y = phi, label = sprintf("%.2f", d)),
-               vjust = -1.1, size = 3, fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD) +
+               vjust = -1.1, size = 3, fill = LABEL_BG, linewidth = 0, label.padding = LABEL_PAD) +
     # MTD is excluded here, not forgotten: the dashed red line above IS the
     # MTD, and a dotted line at the same dose only muddies it. MTD still gets
     # its label in the row below.
@@ -1851,10 +1875,10 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
     geom_label(data = target_df,
                aes(x = d, y = y_lab, label = sprintf("%s\n%.2f", label, d), color = color),
                size = 2.6, vjust = 1, lineheight = 0.85, fontface = "bold",
-               fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD,
+               fill = LABEL_BG, linewidth = 0, label.padding = LABEL_PAD,
                show.legend = FALSE) +
-    # geom_label, not annotate(): annotate() drops label.size, so these two came
-    # out as the only labels on the figure with a visible border box.
+    # geom_label, not annotate(): annotate() drops the border argument, so these
+    # two came out as the only labels on the figure with a visible border box.
     #
     # At the TOP of the panel, not in the bottom row with the targets. They mark
     # full-height lines, so either end reads the same — but d_min and a low MED
@@ -1873,7 +1897,7 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
                                  hj = c(0, 1)),
                aes(x = d, y = y_hi * 0.92, label = label, hjust = hj),
                size = 3, vjust = 1, parse = TRUE,
-               fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD) +
+               fill = LABEL_BG, linewidth = 0, label.padding = LABEL_PAD) +
     facet_wrap(~ model_lab) +
     # Every colour-mapped layer other than the curve opts out, or the key would
     # be a dotted reference line inside a label box.
@@ -1939,14 +1963,22 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
 # On-plot labels - the target-dose names, the design rho values, the d_min /
 # d_max markers - sit inside the panel, where a curve, a gridline or a dotted
 # reference line runs straight underneath them. A semi-transparent white plate
-# keeps them legible without hiding what is behind. label.size = 0 removes the
+# keeps them legible without hiding what is behind. linewidth = 0 removes the
 # border so it still reads as text rather than as a callout box, and the
 # padding is tighter than geom_label's 0.25-line default so the plate hugs the
 # glyphs.
 #
-# NOTE for the PS export: this is transparency, which cairo rasterises. The
-# fallback resolution is set to 1200 dpi in shiny_server.R, so those small
-# patches still meet the journal's line-art rule.
+# linewidth, not label.size: geom_label's border argument was renamed in
+# ggplot2 3.5.0 and the old name warns. They mean the same thing and take the
+# same units, but a pre-3.5.0 ggplot2 would ignore `linewidth` as an unknown
+# parameter and draw the border back — the failure is a visible box round every
+# label, not an error.
+#
+# NOTE for the submission export: this is transparency. PDF carries it
+# natively, so these plates stay vector. They did NOT under the previous PS
+# export — PostScript has no alpha model, so cairo rasterised them, and
+# fallback_resolution had to be pinned at 1200 dpi to keep the patches inside
+# the journal's line-art rule. Both are set in shiny_server.R.
 LABEL_BG  <- grDevices::adjustcolor("white", alpha.f = 0.65)
 LABEL_PAD <- unit(0.10, "lines")
 
@@ -1960,11 +1992,25 @@ LABEL_PAD <- unit(0.10, "lines")
 # titles and the report's model_lab field are unaffected.
 #
 # 22, not 16: the widest strip is now "M4: Negative extreme" at 20 characters,
-# and at strip size 8 that is ~80 pt against a ~100 pt panel, so it fits on one
-# line. The budget is 22 rather than 20 because strwrap() breaks a line that
-# REACHES the width, not one that exceeds it — at 20 the label still wrapped.
+# and at the largest strip size in play — SCREEN_STRIP_GRID, 10 pt on screen —
+# that is ~100 pt against a ~100 pt panel, so it just fits on one line. The
+# export strips are smaller still (see .strip_theme below), so the screen is
+# the binding case. The budget is 22 rather than 20 because strwrap() breaks a
+# line that REACHES the width, not one that exceeds it — at 20 it still wrapped.
 .STRIP_WRAP <- 22
-.strip_theme <- function() theme(strip.text = element_text(size = 8,
+
+# rel(0.8), NOT an absolute 8 pt. It was 8, which is what theme_bw's own
+# rel(0.8) comes to at the base size the grids were originally drawn at — so
+# the two agreed when it was written and silently stopped agreeing once the
+# export base moved. Figure 1 sets only face = "bold" on its strips and keeps
+# the inherited rel(0.8), so a fixed 8 pt here left Figures 2-8 with visibly
+# larger strip titles than Figure 1 in the same document: 8 pt against 6.5 pt
+# at the grid export base. Relative, it tracks whatever base the export uses
+# and matches Figure 1 at every size.
+#
+# The screen path is unaffected either way — .screen_grid() sets an explicit
+# SCREEN_STRIP_GRID afterwards, which wins over both.
+.strip_theme <- function() theme(strip.text = element_text(size = rel(0.8),
                                                            lineheight = 1.05))
 .facet_labs <- function(model) vapply(model, .model_facet, character(1),
                                       wrap = .STRIP_WRAP)
@@ -2149,26 +2195,26 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
     geom_line(aes(colour = "black"), linewidth = 0.9) +
     geom_point(data = pts, aes(shape = 17), size = 3) +
     geom_label(data = pts_lab, aes(label = sprintf("%.2f", d)),
-               vjust = -1.0, size = 2.6, fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD) +
+               vjust = -1.0, size = 2.6, fill = LABEL_BG, linewidth = 0, label.padding = LABEL_PAD) +
     geom_label(data = targets,
                aes(x = d, y = y_lab, label = sprintf("%s\n%.2f", label, d),
                    colour = color),
                size = 2.6, vjust = 1, lineheight = 0.85, fontface = "bold",
-               fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD,
+               fill = LABEL_BG, linewidth = 0, label.padding = LABEL_PAD,
                inherit.aes = FALSE, show.legend = FALSE) +
     # Top of the panel, away from the target row — see the single-model plot.
     geom_label(data = bounds,
                aes(x = d, y = y_hi * 0.92, label = label, hjust = hj),
                size = 2.6, vjust = 1, parse = TRUE,
-               fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD,
+               fill = LABEL_BG, linewidth = 0, label.padding = LABEL_PAD,
                inherit.aes = FALSE) +
     # geom_label, not geom_text: the note sits mid-panel, where the dashed
     # zero line and the gridlines run straight through it. The white box is
-    # borderless (label.size = 0) so it reads as text, not as a callout.
+    # borderless (linewidth = 0) so it reads as text, not as a callout.
     {if (!is.null(notes))
       geom_label(data = notes, aes(label = label), size = 2.7,
                  lineheight = 1.15, colour = "#b9770e", fontface = "italic",
-                 fill = "white", label.size = 0, label.padding = unit(0.4, "lines"))} +
+                 fill = "white", linewidth = 0, label.padding = unit(0.4, "lines"))} +
     facet_wrap(~ model_lab, ncol = 2, drop = FALSE) +
     # The same two-guide key strip as the single-model tab; see the comment
     # there for why the line and the triangle cannot share one guide.
@@ -2542,17 +2588,17 @@ plot_pi_curves <- function(results, theta_true,
                aes(x = d, y = -0.04,
                    label = sprintf("%s\n%.2f", label, d)),
                color = target_df$color[1],
-               size = 3, vjust = 1, lineheight = 0.85, fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD) +
+               size = 3, vjust = 1, lineheight = 0.85, fill = LABEL_BG, linewidth = 0, label.padding = LABEL_PAD) +
     geom_label(data = target_df[2, , drop = FALSE],
                aes(x = d, y = -0.04,
                    label = sprintf("%s\n%.2f", label, d)),
                color = target_df$color[2],
-               size = 3, vjust = 1, lineheight = 0.85, fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD) +
+               size = 3, vjust = 1, lineheight = 0.85, fill = LABEL_BG, linewidth = 0, label.padding = LABEL_PAD) +
     geom_label(data = target_df[3, , drop = FALSE],
                aes(x = d, y = -0.04,
                    label = sprintf("%s\n%.2f", label, d)),
                color = target_df$color[3],
-               size = 3, vjust = 1, lineheight = 0.85, fill = LABEL_BG, label.size = 0, label.padding = LABEL_PAD) +
+               size = 3, vjust = 1, lineheight = 0.85, fill = LABEL_BG, linewidth = 0, label.padding = LABEL_PAD) +
     geom_hline(yintercept = Gamma, color = "#c0392b",
                linetype = "dotted", alpha = 0.5) +
     geom_hline(yintercept = Delta, color = "#2c7fb8",
@@ -2566,8 +2612,13 @@ plot_pi_curves <- function(results, theta_true,
     labs(
       title    = paste0(method_label, sprintf(" (%s)", m$label),
                         " \u2014 Trinomial Response Curves vs Log-Dose"),
+      # Baseline digits, not the Unicode subscripts U+2081-2083: Arial has no
+      # glyph for those and cairo draws a tofu box in the PDF export (see the
+      # long note on curve_labs in plot_pi_theoretical). The legend there uses
+      # plotmath instead, which is not available here \u2014 a subtitle is a plain
+      # string and this one spans two lines, which plotmath cannot express.
       subtitle = sprintf(
-        "Curves: blue = \u03c0\u2081 (neutrality), green = \u03c0\u2082 (success), red = \u03c0\u2083 (toxicity)\nBands: %d\u2013%d%% pointwise across estimated \u03b8  |  Refs: \u0393=%.2f, \u0394=%.2f",
+        "Curves: blue = \u03c01 (neutrality), green = \u03c02 (success), red = \u03c03 (toxicity)\nBands: %d\u2013%d%% pointwise across estimated \u03b8  |  Refs: \u0393=%.2f, \u0394=%.2f",
         round(100 * band_lo), round(100 * band_hi), Gamma, Delta),
       x = "Log-Dose",
       y = expression(pi[j](d))

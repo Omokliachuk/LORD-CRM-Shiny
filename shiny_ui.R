@@ -368,7 +368,7 @@ ui <- fluidPage(
                      "model. Analytic, no run required."),
             downloadButton("dl_pi_theoretical_plot", "Download as PNG",
                            class = "btn-sm"),
-            downloadButton("dl_pi_theoretical_ps", "Download as PS",
+            downloadButton("dl_pi_theoretical_pdf", "Download as PDF",
                            class = "btn-sm"),
             br(), br(),
             plotOutput("pi_theoretical_plot", height = "550px")
@@ -383,7 +383,7 @@ ui <- fluidPage(
                      "support points (▲). Analytic, no run required."),
             downloadButton("dl_sensitivity_plot", "Download as PNG",
                            class = "btn-sm"),
-            downloadButton("dl_sensitivity_ps", "Download as PS",
+            downloadButton("dl_sensitivity_pdf", "Download as PDF",
                            class = "btn-sm"),
             br(), br(),
             plotOutput("sensitivity_plot", height = "550px")
@@ -411,7 +411,7 @@ ui <- fluidPage(
                          "other tab and the report use."),
                 downloadButton("dl_existence_plot", "Download as PNG",
                                class = "btn-sm"),
-                downloadButton("dl_existence_ps", "Download as PS",
+                downloadButton("dl_existence_pdf", "Download as PDF",
                                class = "btn-sm"),
                 br(), br(),
                 # No table under this figure: every bar is labelled with its own
@@ -428,7 +428,7 @@ ui <- fluidPage(
                          "theta-hat over ", .kept_word(), " replicates."),
                 downloadButton("dl_rmse_theta_plot", "Download as PNG",
                                class = "btn-sm"),
-                downloadButton("dl_rmse_theta_ps", "Download as PS",
+                downloadButton("dl_rmse_theta_pdf", "Download as PDF",
                                class = "btn-sm"),
                 br(), br(),
                 # Taller than the other tabs: Figure 4's panels are fixed at
@@ -445,7 +445,7 @@ ui <- fluidPage(
                          "size."),
                 downloadButton("dl_rmse_targets_plot", "Download as PNG",
                                class = "btn-sm"),
-                downloadButton("dl_rmse_targets_ps", "Download as PS",
+                downloadButton("dl_rmse_targets_pdf", "Download as PDF",
                                class = "btn-sm"),
                 br(), br(),
                 # The container height is set in the server, not here: Figure
@@ -539,7 +539,7 @@ ui <- fluidPage(
             helpText(strong("Paper Section 3.2.")),
             downloadButton("dl_theta_plot", "Download as PNG",
                            class = "btn-sm"),
-            downloadButton("dl_theta_ps", "Download as PS",
+            downloadButton("dl_theta_pdf", "Download as PDF",
                            class = "btn-sm"),
             br(), br(),
             uiOutput("theta_plots_ui")
@@ -551,7 +551,7 @@ ui <- fluidPage(
             helpText(strong("Paper Section 3.2.")),
             downloadButton("dl_target_plot", "Download as PNG",
                            class = "btn-sm"),
-            downloadButton("dl_target_ps", "Download as PS",
+            downloadButton("dl_target_pdf", "Download as PDF",
                            class = "btn-sm"),
             br(), br(),
             uiOutput("target_plots_ui")
@@ -571,7 +571,7 @@ ui <- fluidPage(
                      downloadButton("dl_pi_plot", "Download as PNG",
                                     class = "btn-sm",
                                     style = "margin-top: 25px;"),
-                     downloadButton("dl_pi_ps", "Download as PS",
+                     downloadButton("dl_pi_pdf", "Download as PDF",
                                     class = "btn-sm",
                                     style = "margin-top: 25px;"))
           ),
