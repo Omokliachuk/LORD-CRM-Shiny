@@ -478,29 +478,35 @@ pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
 
 #' Default worker count when `n_cores` is left unspecified (the UI's "0 = auto")
 #'
-#' PHYSICAL cores, not detectCores()'s logical count, as a conservative floor:
-#' every worker is a full R process with its own memory, and on a machine that
-#' is short of RAM rather than of cores the logical count is the wrong answer.
-#' Falls back to the logical count where detectCores(logical = FALSE) is NA.
+#' LOGICAL cores — detectCores()'s default — so a hyperthreaded machine is used
+#' to its full width.
 #'
-#' This is NOT a claim that the extra hyperthreads are worthless. It once was:
-#' when a replicate cost ~14 ms the per-call broadcast dominated and the same
-#' study took 20.7 s on 8 workers against 20.9 s on 15, so more workers bought
-#' nothing. .is_separated() and the pmin.int change cut the per-replicate cost
-#' by roughly an order of magnitude on the MLE side and 1.6x on the FMLE side,
-#' which moved the balance: re-measured on the same 16-logical / 8-physical
-#' machine, a four-model comparison run takes 60.4 s on 8 workers and 48.1 s on
-#' 16. The Simulation tab's "Worker cores" input goes up to the logical count
-#' precisely so that gain is available; it is left off the default because
-#' oversubscribing is a choice about the machine, not about the study.
+#' This was the physical count until the per-replicate cost came down, and the
+#' reason it was is worth recording, because the evidence for it was an
+#' artefact. At ~14 ms a replicate the per-call broadcast dominated, and the
+#' same study took 20.7 s on 8 workers against 20.9 s on 15: the extra workers
+#' bought nothing, so the physical count looked like the honest ceiling. It was
+#' not the hardware saturating, it was the dispatch. Once .is_separated() and
+#' the pmin.int change cut per-replicate cost by ~11x on the MLE side and 1.6x
+#' on the FMLE side, and .progress_chunk_for() stopped paying a barrier every
+#' 100 replicates, the hyperthreads started earning: re-measured on the same
+#' 16-logical / 8-physical machine, a four-model comparison run takes 60.4 s on
+#' 8 workers and 48.1 s on 16, and all 16 are visibly busy rather than eight
+#' busy and eight idle.
+#'
+#' The cost of being wrong here is bounded and visible: each worker is a full R
+#' process, so a machine short of RAM rather than of cores can want fewer. The
+#' Simulation tab's "Worker cores" input takes any value from 1 up, which is
+#' the escape hatch.
 #'
 #' Single source of truth for "auto" — run_simulation() and the Simulation tab's
 #' help text both defer to this, so the UI can never disagree with the cluster
 #' that actually gets spawned.
 default_worker_cores <- function() {
-  phys <- parallel::detectCores(logical = FALSE)
-  if (is.na(phys)) phys <- parallel::detectCores()
-  max(1L, as.integer(phys))
+  n <- parallel::detectCores()                       # logical (hyperthreaded)
+  if (is.na(n)) n <- parallel::detectCores(logical = FALSE)
+  if (is.na(n)) n <- 1L
+  max(1L, as.integer(n))
 }
 
 #' Rebind engine objects into a compact environment for parallel export
@@ -581,7 +587,7 @@ default_worker_cores <- function() {
 #' @param Gamma          Toxicity threshold (default 0.2)
 #' @param Delta          Efficacy/neutrality threshold (default 0.2)
 #' @param stability_lim  Discard replicates where |target| > this (default Inf)
-#' @param n_cores        Worker cores; NULL = default_worker_cores() (physical)
+#' @param n_cores        Worker cores; NULL = default_worker_cores() (logical)
 #' @param model          CR efficacy model: "M1".."M4" (default "M1" logistic)
 #' @return data.frame with columns:
 #'         method, model, n, exists, theta1-4, MinED, OBD, MTD

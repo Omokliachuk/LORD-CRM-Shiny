@@ -309,7 +309,12 @@ ui <- fluidPage(
               max = N_CORES_LOGICAL
             ))
           ),
-          helpText(sprintf("The machine reports %d working cores capability.",
+          # N_CORES_AUTO is default_worker_cores(), the same call the engine
+          # makes, so this figure is the cluster that actually gets spawned
+          # rather than a second guess at it.
+          helpText(sprintf(paste("This machine reports %d logical cores;",
+                                 "auto uses all of them. Lower it if memory,",
+                                 "not cores, is the constraint."),
                            N_CORES_AUTO))
         )
       ),

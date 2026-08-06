@@ -76,11 +76,11 @@ default_designs_cmp <- local({
 })
 
 # Parallel backend sizing. "Auto" (the 0 sentinel on the Simulation tab) is
-# default_worker_cores() from dose_sim_v2.R — the PHYSICAL core count — and
-# both run_simulation() and .open_backend() call the same function, so the UI
-# below reports exactly the cluster size that gets spawned. The logical count
-# is kept only as the input's upper bound, so a user can still oversubscribe
-# by hand if they want to.
+# default_worker_cores() from dose_sim_v2.R — the LOGICAL core count — and both
+# run_simulation() and .open_backend() call the same function, so the UI below
+# reports exactly the cluster size that gets spawned. Auto and the input's
+# upper bound are therefore the same number now; the input still accepts less,
+# which is the lever for a machine with more threads than free memory.
 N_CORES_LOGICAL <- max(1L, parallel::detectCores())
 N_CORES_AUTO    <- default_worker_cores()
 
