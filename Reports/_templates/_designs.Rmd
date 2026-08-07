@@ -25,7 +25,7 @@ FIG_H_8 <- if (.one_d) 3.2 else 7.5
 FIG_W_D <- if (.one_d) 6.5 else FIG_W
 ```
 
-## Figure 6: Probability that an estimate exists, by design {#sec-fig6}
+## Figure 6: Probability of an acceptable estimate, by design {#sec-fig6}
 
 ```{r fig-exist-designs, fig.width = FIG_W, fig.height = FIG_H_6, eval = has("existence_designs"), results = "asis"}
 for (.m in names(rd$plots$existence_designs)) {

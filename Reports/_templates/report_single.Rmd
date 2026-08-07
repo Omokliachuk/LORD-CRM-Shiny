@@ -179,7 +179,7 @@ kt(data.frame(
 kt(data.frame(
   Setting = c("Monte Carlo replicates", "Total sample sizes",
               "Estimation methods", "Random seed", "Worker cores",
-              "Stability limit (|target| cap)", "Existence rule",
+              "Stability limit (|target| cap)", "Acceptance rule",
               "R version"),
   Value = c(format(rd$inputs$N_sim, big.mark = ","),
             paste(rd$inputs$n_sizes, collapse = ", "),
@@ -195,7 +195,7 @@ kt(data.frame(
 # Results {#sec-results}
 
 Figures carry the paper's own numbering, so each can be read against
-`LORDs_Paper3_v1.1_Jul20`. The first two are analytic — they describe the design
+`LORDs_ContingentResponseModels - upd`. The first two are analytic — they describe the design
 and need no simulation; the rest summarise the Monte Carlo run. Where both
 estimation methods were run, both are shown regardless of the *Show outputs for*
 filter that was active on screen: the report documents the run, not the view.
@@ -219,7 +219,7 @@ The General Equivalence Theorem check. The curve must stay at or below zero
 across the restricted region, touching zero exactly at the support points; that
 holds if and only if the design is D-optimal.
 
-## Figure 3: Probability that an estimate exists {#sec-fig3}
+## Figure 3: Probability of an acceptable estimate {#sec-fig3}
 
 ```{r fig-exist, fig.width = FIG_W, fig.height = 5.5, eval = has("existence")}
 rd$plots$existence

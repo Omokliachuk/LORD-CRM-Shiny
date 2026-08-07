@@ -147,7 +147,7 @@ kt(do.call(rbind, lapply(rd$meta$models, function(mk) {
 kt(data.frame(
   Setting = c("Models swept", "Monte Carlo replicates", "Total sample sizes",
               "Estimation methods", "Random seed", "Worker cores",
-              "Stability limit (|target| cap)", "Existence rule",
+              "Stability limit (|target| cap)", "Acceptance rule",
               "R version"),
   Value = c(paste(rd$meta$models, collapse = ", "),
             format(rd$inputs$N_sim, big.mark = ","),
@@ -164,7 +164,7 @@ kt(data.frame(
 # Results {#sec-results}
 
 Figures carry the paper's own numbering, so each can be read against
-`LORDs_Paper3_v1.1_Jul20`. The first two are analytic — they describe the
+`LORDs_ContingentResponseModels - upd`. The first two are analytic — they describe the
 designs and need no simulation; the rest summarise the Monte Carlo run. Where
 both estimation methods were run, both are shown regardless of the *Show
 outputs for* filter that was active on screen: the report documents the run, not
@@ -189,7 +189,7 @@ The General Equivalence Theorem check, one panel per model. Each curve must stay
 at or below zero across that model's restricted region, touching zero exactly at
 its support points.
 
-## Figure 3: Probability that an estimate exists {#sec-fig3}
+## Figure 3: Probability of an acceptable estimate {#sec-fig3}
 
 ```{r fig-exist, fig.width = FIG_W, fig.height = 6.0, eval = has("existence")}
 rd$plots$existence

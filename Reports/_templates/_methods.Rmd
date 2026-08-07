@@ -129,11 +129,16 @@ maximum even under separation. That is why the two methods differ far more in
 
 ```{r methods-existence, echo = FALSE, results = "asis"}
 cat(
-  "**Pr(estimate exists)** follows one acceptance rule, applied identically to",
-  "both methods. A replicate is *ascertained* when the estimator returned a",
-  "finite $\\hat\\theta$, the slopes are monotone ($\\hat\\theta_2 > 0$,",
-  sprintf("$\\hat\\theta_4 > 0$), and all three plug-in target doses exist with every $|\\text{target}| \\le %s$.",
+  "**Pr(acceptable estimate)** follows one acceptance rule, applied identically",
+  "to both methods. An estimate is *acceptable* — and counted in",
+  "**N_Ascertained** — when the estimator returned a finite $\\hat\\theta$, the",
+  "slopes are monotone ($\\hat\\theta_2 > 0$,",
+  sprintf("$\\hat\\theta_4 > 0$), and all three plug-in target doses exist with every $|\\text{target}| \\le %s$ on the log-dose scale.",
           format(report_data$inputs$stability_lim)),
+  "\n\nThe paper words that last condition as *numerically stable* target doses",
+  "rather than naming the bound. The number is given here because this report is",
+  "the reproducibility record for one particular run, and the bound is one of its",
+  "settings.",
   "\n\nThe author's original scripts applied the target-dose test to MLE only;",
   "the equivalent block in the FMLE script is commented out and carries a",
   "different threshold. That asymmetry has been removed. It mattered: the same",

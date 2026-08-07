@@ -21,8 +21,8 @@
 #'   comparison template. Empty in the single-model one.
 exist_caption <- function(by = "") {
   paste0(
-    "The numbers behind Figure 3: replicates yielding an estimate, by ", by,
-    "method and total sample size. N_ASCERTAINED counts replicates that",
+    "The numbers behind Figure 3: replicates yielding an acceptable estimate, by ",
+    by, "method and total sample size. N_ASCERTAINED counts replicates that",
     " returned a finite estimate, were monotone, and had every plug-in target",
     " present and within the stability limit — the same rule for both methods.",
     " It is the same count as N_ASCERTAINED in the operating-characteristics",
