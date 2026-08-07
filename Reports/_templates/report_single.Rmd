@@ -195,7 +195,7 @@ kt(data.frame(
 # Results {#sec-results}
 
 Figures carry the paper's own numbering, so each can be read against
-`LORDs_ContingentResponseModels - upd`. The first two are analytic — they describe the design
+the original paper. The first two are analytic — they describe the design
 and need no simulation; the rest summarise the Monte Carlo run. Where both
 estimation methods were run, both are shown regardless of the *Show outputs for*
 filter that was active on screen: the report documents the run, not the view.
