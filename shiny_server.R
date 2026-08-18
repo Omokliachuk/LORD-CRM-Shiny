@@ -1339,6 +1339,7 @@ server <- function(input, output, session) {
 
   .cache_enc_df <- function(d) {
     if (is.null(d)) return(NULL)
+    orig <- d
     d <- as.data.frame(d, stringsAsFactors = FALSE)
     # Factors go out as character. Every plotter re-levels its own columns
     # (factor(method, levels = METHOD_LEVELS) and friends), so storing the levels
@@ -1346,6 +1347,12 @@ server <- function(input, output, session) {
     for (j in seq_along(d)) if (is.factor(d[[j]])) d[[j]] <- as.character(d[[j]])
     list(cols  = names(d),
          types = unname(vapply(d, function(cl) class(cl)[1], character(1))),
+         # compute_oc() returns a tibble while compute_existence() returns a
+         # plain data.frame. Recorded so a restored results_rv is shaped exactly
+         # like a live one: everything downstream is dplyr and does not care,
+         # but a field that silently changes class between the two paths is a
+         # difference waiting to be discovered the hard way.
+         tbl   = inherits(orig, "tbl_df"),
          rows  = d)
   }
 
@@ -1354,10 +1361,12 @@ server <- function(input, output, session) {
     cols  <- as.character(unlist(x$cols))
     types <- as.character(unlist(x$types))
     r     <- x$rows
+    as_written <- function(d)
+      if (isTRUE(as.logical(x$tbl)[1])) tibble::as_tibble(d) else d
     if (is.null(r) || length(r) == 0 || (is.data.frame(r) && nrow(r) == 0)) {
       d <- as.data.frame(setNames(lapply(types, .cache_na_of), cols),
                          stringsAsFactors = FALSE)
-      return(d[0, , drop = FALSE])
+      return(as_written(d[0, , drop = FALSE]))
     }
     d <- as.data.frame(r, stringsAsFactors = FALSE)
     for (i in seq_along(cols)) {
@@ -1367,7 +1376,7 @@ server <- function(input, output, session) {
       if (!nm %in% names(d)) d[[nm]] <- rep(.cache_na_of(types[i]), nrow(d))
       d[[nm]] <- .cache_cast(d[[nm]], types[i])
     }
-    d[, cols, drop = FALSE]
+    as_written(d[, cols, drop = FALSE])
   }
 
   .cache_enc_nv <- function(v) {
@@ -1448,18 +1457,25 @@ server <- function(input, output, session) {
 
   # ---- File I/O ---------------------------------------------------------
   out_write <- function(path, payload) {
-    # digits = NA for the same reason scen_encode() uses as.character(): the
-    # numbers must reparse to the bits they were written from, or a restored
-    # figure is not the figure that was produced.
+    # digits = I(17), i.e. SEVENTEEN SIGNIFICANT digits — the IEEE 754 round-trip
+    # guarantee for a double. Not digits = NA: despite what "maximum precision"
+    # suggests, that writes 15 significant digits and silently loses the last
+    # bits, so a restored figure would not be quite the figure that was produced.
+    # _cache_check.R asserts the round-trip is exact over 4,000 random doubles;
+    # I(16) already fails it.
     #
     # auto_unbox = FALSE because it is VALUE-dependent — it would silently turn a
     # one-element n_sizes into a scalar and a named numeric into an object. The
     # genuine scalars are wrapped in unbox() individually, above.
-    txt <- jsonlite::toJSON(payload, dataframe = "rows", digits = NA,
+    #
+    # NaN and Inf have no JSON spelling and travel as null, returning as NA.
+    # RMSE2 is det(Mhat)^(1/8) and is NaN when det(Mhat) < 0, so this is a real
+    # case — but every plotter and summary already treats NA and NaN alike.
+    txt <- jsonlite::toJSON(payload, dataframe = "rows", digits = I(17),
                             na = "null", null = "null", auto_unbox = FALSE,
                             pretty = TRUE)
     writeLines(txt, path, useBytes = TRUE)
-    path
+    invisible(path)
   }
 
   out_read <- function(path) {
