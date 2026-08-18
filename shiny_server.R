@@ -3515,15 +3515,25 @@ server <- function(input, output, session) {
   # nothing else.
   report_generate <- function(run) {
     tryCatch({
-      missing <- c("rmarkdown", "pagedown", "knitr")[
-        !vapply(c("rmarkdown", "pagedown", "knitr"),
-                function(p) requireNamespace(p, quietly = TRUE), logical(1))]
+      # servr and websocket are pagedown's dependencies, not this app's, and are
+      # checked here anyway because requireNamespace("pagedown") does NOT reach
+      # them: chrome_print() calls servr::random_port() at PRINT time, so a servr
+      # that cannot load — its xfun floor above the installed xfun is a routine
+      # CRAN-lag state — surfaces only after a full render, as a message naming
+      # a package nothing here mentions. Checking loadability up front turns
+      # that into one sentence the user can act on.
+      pkgs    <- c("rmarkdown", "pagedown", "knitr", "servr", "websocket")
+      missing <- pkgs[!vapply(pkgs, function(p) requireNamespace(p, quietly = TRUE),
+                              logical(1))]
       if (length(missing) > 0) {
         showNotification(
-          sprintf("Report skipped — missing package(s): %s. Install with install.packages(c(%s)).",
+          sprintf(paste0("Report skipped — package(s) unavailable: %s. If they ",
+                         "ARE installed this is a version conflict: run ",
+                         "update.packages(ask = FALSE), close other R sessions, ",
+                         "and restart. Otherwise install.packages(c(%s))."),
                   paste(missing, collapse = ", "),
                   paste(sprintf('"%s"', missing), collapse = ", ")),
-          type = "error", duration = 15)
+          type = "error", duration = 20)
         return(invisible(NULL))
       }
       if (!report_pandoc_ok()) {
@@ -3564,6 +3574,11 @@ server <- function(input, output, session) {
       # there: withProgress() forces its expression inside its own function, so
       # a return() would unwind that rather than this one.
       fallback_html <- NULL
+      # Set when the PRINT step specifically is what failed, so the notification
+      # can name that step and the browser it used. Same scoping rule as
+      # fallback_html above: assigned inside withProgress with <<-, read after.
+      print_err     <- NULL
+      print_browser <- NULL
 
       withProgress(message = "Generating report", value = 0, {
         incProgress(0.1, detail = "collecting figures")
@@ -3615,8 +3630,23 @@ server <- function(input, output, session) {
           fallback_html <- file.path(report_dir(), paste0(stem, ".html"))
           file.copy(html, fallback_html, overwrite = TRUE)
         } else {
-          pagedown::chrome_print(input = html, output = out, browser = br,
-                                 timeout = 120, verbose = 0)
+          # Caught HERE rather than left to the outer handler. chrome_print()
+          # reaches servr, websocket and a separate browser process, and any of
+          # those can fail on a machine this app has not run on before — but the
+          # raw condition message names none of them ("namespace 'xfun' 0.56 is
+          # already loaded, but >= 0.58 is required" is a real example). Keeping
+          # the HTML and saying which step broke turns that into something the
+          # user can act on, and salvages a render that already succeeded.
+          e <- tryCatch({ pagedown::chrome_print(input = html, output = out,
+                                                 browser = br, timeout = 120,
+                                                 verbose = 0); NULL },
+                        error = function(e) conditionMessage(e))
+          if (!is.null(e)) {
+            print_err     <<- e
+            print_browser <<- br
+            fallback_html <<- file.path(report_dir(), paste0(stem, ".html"))
+            file.copy(html, fallback_html, overwrite = TRUE)
+          }
         }
         incProgress(0.2, detail = "done")
       })
@@ -3632,12 +3662,35 @@ server <- function(input, output, session) {
           sprintf("Report saved: %s%s", out,
                   if (opened) " — opening it now." else ""),
           type = "message", duration = 12)
-      } else {
+      } else if (is.null(print_err)) {
+        # report_browser() returns NULL for two different reasons, and saying
+        # "none found" when the user NAMED one that is not there sends them
+        # looking for the wrong problem — most likely a PAGEDOWN_CHROME carried
+        # over from another machine.
+        ovr <- Sys.getenv("PAGEDOWN_CHROME")
         showNotification(
-          sprintf(paste0("No Chrome or Edge found, so the PDF could not be ",
-                         "printed. Saved the HTML instead: %s%s"),
-                  fallback_html, if (opened) " — opening it now." else ""),
+          if (nzchar(ovr) && !file.exists(ovr))
+            sprintf(paste0("PAGEDOWN_CHROME points at a file that does not ",
+                           "exist (%s), so the PDF could not be printed. Unset ",
+                           "it to auto-detect a browser. Saved the HTML ",
+                           "instead: %s%s"),
+                    ovr, fallback_html, if (opened) " — opening it now." else "")
+          else
+            sprintf(paste0("No Chrome or Edge found, so the PDF could not be ",
+                           "printed. Saved the HTML instead: %s%s"),
+                    fallback_html, if (opened) " — opening it now." else ""),
           type = "warning", duration = 15)
+      } else {
+        # The render worked and the PDF step did not. Name the step and the
+        # browser: without them this reads as a mystery, because the message
+        # comes from inside pagedown's dependencies and mentions nothing the
+        # user has heard of.
+        showNotification(
+          sprintf(paste0("The report rendered, but printing it to PDF failed ",
+                         "using %s: %s. Saved the HTML instead: %s%s"),
+                  print_browser, print_err, fallback_html,
+                  if (opened) " — opening it now." else ""),
+          type = "warning", duration = 20)
       }
     },
     error = function(e) {
