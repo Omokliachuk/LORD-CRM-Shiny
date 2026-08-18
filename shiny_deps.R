@@ -256,6 +256,12 @@ local({
     library(doParallel)
     library(foreach)
     library(detectseparation)
-    library(jsonlite)
+    # jsonlite is DELIBERATELY NOT ATTACHED, though it is required and installed
+    # above. It exports validate(), which masks shiny::validate() when attached
+    # after shiny — and every validate(need(...)) in the app then throws
+    # "is.character(txt) is not TRUE" or "unused argument (need(...))", taking
+    # out the two analytic figures that need no run at all. The app only ever
+    # calls jsonlite:: namespaced (the Outputs cache codec), so attaching it buys
+    # nothing. If it ever must be attached, attach it BEFORE shiny.
   })
 })
