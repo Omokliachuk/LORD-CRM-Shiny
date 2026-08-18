@@ -930,25 +930,27 @@ server <- function(input, output, session) {
     data.frame(dose_mg = exp(d), dose = d, rho = r)
   }
 
-  # ---- Load ------------------------------------------------------------
-  # Applies as one history entry: `hist_now` is set to the target BEFORE any
-  # widget is touched, exactly as hist_go() does, so the input events echoing
-  # back from the browser compare equal and the recorder ignores them. That is
-  # what makes a 24-parameter load cost exactly one Ctrl+Z — and it is immune
-  # to the recorder's 350 ms window, which a flag-based approach would not be.
-  scen_load <- function(name) {
+  # ---- Read and parse --------------------------------------------------
+  # The read-and-parse half of a load, with no side effects on the app's state.
+  # Split out from scen_load() so the Outputs cache can ask "what state would
+  # this file produce?" without applying anything — see out_fp_of_file().
+  #
+  # Returns NULL when the file cannot be read at all, otherwise the four things
+  # scen_load() needs: the parsed values and the three report categories.
+  # `quiet` suppresses the notifications, for the cache's silent probes.
+  scen_file_parse <- function(name, quiet = FALSE) {
+    say <- function(fmt, ...) if (!quiet)
+      showNotification(sprintf(fmt, ...), type = "error")
     path <- scen_path(name)
     if (!file.exists(path)) {
-      showNotification(sprintf("Scenario file '%s.csv' not found.", name),
-                       type = "error"); return(invisible(NULL))
+      say("Scenario file '%s.csv' not found.", name); return(NULL)
     }
     raw <- tryCatch(read.csv(path, stringsAsFactors = FALSE,
                              colClasses = "character"),
                     error = function(e) NULL)
     if (is.null(raw) || !all(c("parameter", "value") %in% names(raw))) {
-      showNotification(sprintf(
-        "'%s.csv' is not a scenario file (needs 'parameter' and 'value' columns).",
-        name), type = "error"); return(invisible(NULL))
+      say("'%s.csv' is not a scenario file (needs 'parameter' and 'value' columns).",
+          name); return(NULL)
     }
     tab <- as.character(raw$value)
     tab[is.na(tab)] <- ""
@@ -996,6 +998,23 @@ server <- function(input, output, session) {
     missing <- setdiff(missing[nzchar(missing)], bad)
     unknown <- setdiff(names(tab), c(names(SCEN_SPEC), SCEN_LEGACY))
 
+    list(vals = vals, bad = bad, missing = missing, unknown = unknown)
+  }
+
+  # ---- Load ------------------------------------------------------------
+  # Applies as one history entry: `hist_now` is set to the target BEFORE any
+  # widget is touched, exactly as hist_go() does, so the input events echoing
+  # back from the browser compare equal and the recorder ignores them. That is
+  # what makes a 24-parameter load cost exactly one Ctrl+Z — and it is immune
+  # to the recorder's 350 ms window, which a flag-based approach would not be.
+  scen_load <- function(name) {
+    pr <- scen_file_parse(name)
+    if (is.null(pr)) return(invisible(NULL))
+    vals    <- pr$vals
+    bad     <- pr$bad
+    missing <- pr$missing
+    unknown <- pr$unknown
+
     if (length(vals) == 0) {
       showNotification(sprintf("Nothing usable in '%s.csv'.", name),
                        type = "error"); return(invisible(NULL))
@@ -1005,8 +1024,15 @@ server <- function(input, output, session) {
     s_to   <- s_from
     for (nm in names(vals)) s_to[nm] <- list(vals[[nm]])
     if (states_equal(s_from, s_to)) {
-      showNotification(sprintf("Scenario '%s' is already loaded.", name),
-                       duration = 3); return(invisible(NULL))
+      # The inputs are already these, but the OUTPUTS may not be — re-selecting a
+      # scenario to get its cached figures back has to work, so the cache is
+      # tried here too and not only on the applying path below.
+      got <- scen_cache_load(name, s_to)
+      showNotification(
+        sprintf("Scenario '%s' is already loaded.%s", name,
+                if (got) " Pre-simulated outputs loaded." else ""),
+        duration = 3)
+      return(invisible(NULL))
     }
     p <- c(list(s_from), hist_past())
     if (length(p) > HIST_MAX) p <- p[seq_len(HIST_MAX)]
@@ -1014,9 +1040,16 @@ server <- function(input, output, session) {
     hist_future(list())                    # a load forks history
     hist_now(s_to)                         # BEFORE restore -> echoes ignored
     restore_state(s_to)
+    # Outputs after inputs. Both land in the same reactive flush, so the status
+    # note under the dropdown renders once against a consistent pair rather than
+    # flashing "not yet simulated" in between. This writes only results_rv, which
+    # capture_state() does not read, so it cannot add a history entry of its own
+    # or disturb the hist_settle countdown restore_state() just armed.
+    got <- scen_cache_load(name, s_to)
 
-    note <- sprintf("Loaded '%s' — %d parameter%s applied.",
-                    name, length(vals), if (length(vals) == 1) "" else "s")
+    note <- sprintf("Loaded '%s' — %d parameter%s applied.%s",
+                    name, length(vals), if (length(vals) == 1) "" else "s",
+                    if (got) " Pre-simulated outputs loaded." else "")
     # A heavily partial file can omit ~20 parameters; list a few and count the
     # rest rather than filling the screen with a notification.
     brief <- function(x, k = 6) {
@@ -1116,6 +1149,12 @@ server <- function(input, output, session) {
                    })
     if (!ok) return(invisible(NULL))
     removeModal()
+    # The saved file now owns whatever outputs are on screen, if they belong to
+    # the inputs just written — a scratch cache is re-serialised under this name
+    # and the scratch file dropped. If they do NOT belong to it, out_promote()
+    # deletes any cache standing against this name, so the status note can never
+    # claim outputs produced from different inputs.
+    out_promote(name)
     # Arm the guard only when the selection is actually about to change —
     # overwriting the already-selected file fires no event, so an unconditional
     # arm would never be consumed.
@@ -1164,6 +1203,438 @@ server <- function(input, output, session) {
     nm <- scen_pending()
     scen_pending(NULL)
     if (!is.null(nm) && nzchar(nm)) scen_do_save(nm)
+  })
+
+  # ===========================================================================
+  # Outputs cache — one JSON per scenario in ./Outputs
+  # ===========================================================================
+  # A run is minutes of work (a full Model Comparison is 320,000 replicate-
+  # estimations) and a scenario CSV stores only the INPUTS, so selecting a saved
+  # scenario used to mean re-running it to see its figures. Every completed run
+  # therefore also writes the numbers behind the simulation-dependent figures to
+  # Outputs/<scenario>.json, and selecting that scenario again restores them.
+  #
+  # SUMMARY tables only, never results_rv$combined: that frame is
+  # N_sim x n_sizes x methods x models rows — 160,000 for Scenario A — and is the
+  # difference between a 200 KB file and a 30 MB one. Figures 3-8 and the OC
+  # table are all driven from summaries; see .by_model_of() and results_rv$summ.
+  # The consequence is that the per-replicate panels (theta / target histograms,
+  # empirical pi — EXTRA_OUTPUTS only) cannot be drawn from a cache, and say so
+  # rather than rendering empty.
+  #
+  # This section reads results_rv, which is declared further down. Everything
+  # here is a closure called from an observer, so definition order is irrelevant;
+  # it lives here because the feature is scenario-facing and belongs beside the
+  # code that saves and loads scenarios.
+  OUT_DIR <- "Outputs"
+  # Bumped whenever the payload shape changes. A file from another version is
+  # refused rather than half-read: a silently-misread cache would put figures on
+  # screen that correspond to nothing.
+  OUT_FORMAT <- 1L
+
+  out_dir <- function() {
+    if (!dir.exists(OUT_DIR)) dir.create(OUT_DIR, showWarnings = FALSE)
+    OUT_DIR
+  }
+  out_path <- function(name) file.path(out_dir(), paste0(name, ".json"))
+
+  # Scratch caches, for a run whose inputs are not (yet) a saved scenario.
+  # Tracked in a PLAIN ENVIRONMENT rather than a reactiveVal because
+  # onSessionEnded runs outside the reactive domain, where reading a reactiveVal
+  # throws — and that throw would be unhandled. try() on every unlink: on Windows
+  # it fails on a file the user still has open, and a leftover scratch file is
+  # not worth ending a session over.
+  out_tmp <- new.env(parent = emptyenv())
+  out_tmp$paths <- character(0)
+  out_tmp_add  <- function(p) out_tmp$paths <- union(out_tmp$paths, p)
+  out_tmp_drop <- function(p) {
+    try(unlink(p), silent = TRUE)
+    out_tmp$paths <- setdiff(out_tmp$paths, p)
+  }
+  session$onSessionEnded(function() {
+    for (p in out_tmp$paths) try(unlink(p), silent = TRUE)
+  })
+
+  # ---- Fingerprint ------------------------------------------------------
+  # The inputs a cache is valid for, as one string. scen_encode_state() is reused
+  # verbatim rather than re-listing the inputs here: it already yields exactly
+  # the results-relevant set, canonically formatted, and it is the definition the
+  # scenario files themselves are written from — so the two cannot drift.
+  #
+  # Excluded, deliberately: n_cores (results are worker-count independent, see
+  # the note above SCEN_DIR) and the display / report options, which change what
+  # is shown rather than what is computed.
+  #
+  # MODE-SCOPED, and that is correct rather than an oversight: scen_rows_for()
+  # means editing the single-model dose table while in Model Comparison mode
+  # leaves the key unchanged, because those inputs cannot affect a sweep result.
+  #
+  # Rows are sorted by name because a hand-edited CSV may reorder them, and row
+  # order is not part of what the key is meant to capture.
+  FP_SEP_UNIT <- rawToChar(as.raw(31L))
+  FP_SEP_REC  <- rawToChar(as.raw(30L))
+  fp_key <- function(s) {
+    r <- scen_encode_state(s)
+    r <- r[order(r$parameter), , drop = FALSE]
+    # ASCII unit / record separators, which no parameter name or encoded value
+    # can contain. Without them "theta1" + "0.85" and "theta10" + ".85" would
+    # collapse onto the same key. Built with as.raw() rather than written
+    # literally: a control byte in a source file is one careless editor away
+    # from vanishing, and it would vanish silently.
+    paste0(r$parameter, FP_SEP_UNIT, r$value, collapse = FP_SEP_REC)
+  }
+
+  # The key the current state WOULD have if `name` were loaded over it. Equal to
+  # the current key exactly when the file already accounts for everything in the
+  # state that it specifies — which is the test for "these outputs belong to that
+  # scenario", and therefore for whether the cache gets the scenario's name.
+  #
+  # Comparing PARSED values rather than raw CSV text is what makes this immune to
+  # formatting drift: "0.20" and "0.2" parse to the same number and re-encode
+  # identically. A row the file does not carry is left as it stands, matching
+  # scen_load()'s own "kept current" behaviour.
+  out_fp_of_file <- function(name) {
+    if (is.null(name) || !nzchar(name) || identical(name, SCEN_NONE))
+      return(NA_character_)
+    pr <- scen_file_parse(name, quiet = TRUE)
+    if (is.null(pr) || length(pr$vals) == 0) return(NA_character_)
+    s <- capture_state()
+    for (nm in names(pr$vals)) s[nm] <- list(pr$vals[[nm]])
+    fp_key(s)
+  }
+
+  # ---- JSON codec -------------------------------------------------------
+  # JSON is lossier than it looks for these structures, and each helper below
+  # exists for a specific way the naive round-trip loses data:
+  #
+  #   * a 0-row data.frame serialises to [] and returns with NO column names;
+  #   * a column that is entirely NA/NaN is DROPPED — and RMSE2 is
+  #     det(Mhat)^(1/8), which is NaN whenever det(Mhat) < 0, so an all-NaN
+  #     column is reachable, not hypothetical;
+  #   * a named numeric (true_targets) returns as a plain list, which breaks
+  #     every arithmetic consumer downstream;
+  #   * character(0) returns as list();
+  #   * toJSON DROPS NULL members outright, so key presence cannot distinguish
+  #     "absent" from "null" — hence the has_design_cmp sibling boolean.
+  #
+  # So every frame travels with its column names and types beside it, and is
+  # rebuilt against them on the way back.
+  .u <- jsonlite::unbox
+
+  .cache_na_of <- function(type) switch(type,
+    integer = NA_integer_, numeric = NA_real_, double = NA_real_,
+    logical = NA, NA_character_)
+
+  .cache_cast <- function(v, type) {
+    na <- .cache_na_of(type)
+    # A column carrying nulls arrives as a list; flatten it to the typed vector
+    # first, or as.numeric() would silently change its length.
+    if (is.list(v)) v <- vapply(v, function(e)
+      if (is.null(e) || length(e) == 0) na else e[[1]], na)
+    switch(type,
+           integer = as.integer(v), numeric = as.numeric(v),
+           double  = as.numeric(v), logical = as.logical(v),
+           as.character(v))
+  }
+
+  .cache_enc_df <- function(d) {
+    if (is.null(d)) return(NULL)
+    d <- as.data.frame(d, stringsAsFactors = FALSE)
+    # Factors go out as character. Every plotter re-levels its own columns
+    # (factor(method, levels = METHOD_LEVELS) and friends), so storing the levels
+    # here would be preserving a detail nothing reads back.
+    for (j in seq_along(d)) if (is.factor(d[[j]])) d[[j]] <- as.character(d[[j]])
+    list(cols  = names(d),
+         types = unname(vapply(d, function(cl) class(cl)[1], character(1))),
+         rows  = d)
+  }
+
+  .cache_dec_df <- function(x) {
+    if (is.null(x)) return(NULL)
+    cols  <- as.character(unlist(x$cols))
+    types <- as.character(unlist(x$types))
+    r     <- x$rows
+    if (is.null(r) || length(r) == 0 || (is.data.frame(r) && nrow(r) == 0)) {
+      d <- as.data.frame(setNames(lapply(types, .cache_na_of), cols),
+                         stringsAsFactors = FALSE)
+      return(d[0, , drop = FALSE])
+    }
+    d <- as.data.frame(r, stringsAsFactors = FALSE)
+    for (i in seq_along(cols)) {
+      nm <- cols[i]
+      # Rebuilds a column that was dropped for being entirely null — the case
+      # the `cols` sidecar exists for.
+      if (!nm %in% names(d)) d[[nm]] <- rep(.cache_na_of(types[i]), nrow(d))
+      d[[nm]] <- .cache_cast(d[[nm]], types[i])
+    }
+    d[, cols, drop = FALSE]
+  }
+
+  .cache_enc_nv <- function(v) {
+    if (is.null(v)) return(NULL)
+    list(nm = names(v) %||% character(0), v = unname(as.numeric(v)))
+  }
+  .cache_dec_nv <- function(x) {
+    if (is.null(x)) return(NULL)
+    nm <- as.character(unlist(x$nm))
+    v  <- as.numeric(unlist(x$v))
+    if (length(nm) == length(v) && length(nm) > 0) setNames(v, nm) else v
+  }
+  .cache_dec_chr <- function(x)
+    if (is.null(x)) character(0) else as.character(unlist(x))
+
+  # ---- Payload ----------------------------------------------------------
+  # Reads the production timestamp off results_rv rather than taking one, so that
+  # promoting a scratch cache to a scenario name (out_promote) preserves when the
+  # outputs were actually produced — which is the whole content of the note.
+  out_payload <- function(fp, scenario) {
+    dc <- results_rv$design_cmp
+    list(
+      format         = .u(OUT_FORMAT),
+      created_iso    = .u(results_rv$created_iso %||% ""),
+      created_disp   = .u(results_rv$created %||% ""),
+      scenario       = .u(scenario %||% ""),
+      fingerprint    = .u(fp),
+      model          = .u(as.character(results_rv$model)),
+      stability_lim  = .u(as.numeric(results_rv$stability_lim)),
+      methods        = results_rv$methods,
+      theta_true     = as.numeric(results_rv$theta_true),
+      true_targets   = .cache_enc_nv(results_rv$true_targets),
+      has_design_cmp = .u(!is.null(dc)),
+      tables = list(
+        existence  = .cache_enc_df(results_rv$summ$existence),
+        rmse       = .cache_enc_df(results_rv$summ$rmse),
+        oc         = .cache_enc_df(results_rv$oc),
+        design_cmp = if (is.null(dc)) NULL else list(
+          exist_all = .cache_enc_df(dc$exist_all),
+          rmse_all  = .cache_enc_df(dc$rmse_all),
+          oc_all    = .cache_enc_df(dc$oc_all),
+          uniform   = lapply(dc$uniform, .cache_enc_nv))
+      )
+    )
+  }
+
+  out_restore <- function(p, path, named) {
+    # NULLed explicitly, not left as they were: a cache carries no replicate-level
+    # data, and a previous run's `combined` sitting behind a restored summary
+    # would feed the per-replicate panels rows belonging to different inputs.
+    results_rv$combined      <- NULL
+    results_rv$cmp           <- NULL
+    results_rv$log           <- ""
+    results_rv$model         <- as.character(p$model)[1]
+    results_rv$stability_lim <- as.numeric(p$stability_lim)[1]
+    results_rv$theta_true    <- as.numeric(unlist(p$theta_true))
+    results_rv$true_targets  <- .cache_dec_nv(p$true_targets)
+    results_rv$methods       <- .cache_dec_chr(p$methods)
+    results_rv$oc            <- .cache_dec_df(p$tables$oc)
+    results_rv$summ          <- list(
+      existence = .cache_dec_df(p$tables$existence),
+      rmse      = .cache_dec_df(p$tables$rmse))
+    results_rv$design_cmp <-
+      if (!isTRUE(as.logical(p$has_design_cmp)[1])) NULL else {
+        d <- p$tables$design_cmp
+        list(exist_all = .cache_dec_df(d$exist_all),
+             rmse_all  = .cache_dec_df(d$rmse_all),
+             oc_all    = .cache_dec_df(d$oc_all),
+             uniform   = lapply(d$uniform, .cache_dec_nv))
+      }
+    results_rv$fingerprint <- as.character(p$fingerprint)[1]
+    results_rv$created     <- as.character(p$created_disp)[1]
+    results_rv$created_iso <- as.character(p$created_iso)[1]
+    results_rv$cache_path  <- path
+    results_rv$cache_named <- named
+    invisible(TRUE)
+  }
+
+  # ---- File I/O ---------------------------------------------------------
+  out_write <- function(path, payload) {
+    # digits = NA for the same reason scen_encode() uses as.character(): the
+    # numbers must reparse to the bits they were written from, or a restored
+    # figure is not the figure that was produced.
+    #
+    # auto_unbox = FALSE because it is VALUE-dependent — it would silently turn a
+    # one-element n_sizes into a scalar and a named numeric into an object. The
+    # genuine scalars are wrapped in unbox() individually, above.
+    txt <- jsonlite::toJSON(payload, dataframe = "rows", digits = NA,
+                            na = "null", null = "null", auto_unbox = FALSE,
+                            pretty = TRUE)
+    writeLines(txt, path, useBytes = TRUE)
+    path
+  }
+
+  out_read <- function(path) {
+    if (!file.exists(path)) return(NULL)
+    p <- tryCatch(jsonlite::fromJSON(path, simplifyVector = TRUE,
+                                     simplifyDataFrame = TRUE),
+                  error = function(e) NULL)
+    if (is.null(p)) return(NULL)
+    if (!identical(as.integer(p$format)[1], OUT_FORMAT)) {
+      showNotification(sprintf(
+        "Ignoring '%s': it is cache format %s and this build writes %d.",
+        basename(path), as.character(p$format)[1], OUT_FORMAT),
+        type = "warning", duration = 8)
+      return(NULL)
+    }
+    p
+  }
+
+  # ---- Write at the end of a run ----------------------------------------
+  # Names the file after the selected scenario when the run's inputs ARE that
+  # scenario's, and otherwise writes a session-scoped scratch file: a run the
+  # user has not saved anywhere still gets its outputs back across undo/redo, it
+  # just does not outlive the session.
+  out_save_run <- function() {
+    when <- Sys.time()
+    fp   <- fp_key(capture_state())
+    sel  <- input$scenario_sel %||% ""
+    named <- nzchar(sel) && !identical(sel, SCEN_NONE) &&
+             identical(fp, out_fp_of_file(sel))
+    path  <- if (named) out_path(sel)
+             else file.path(out_dir(), format(when, "Output_%d%m%y_%H%M%S.json"))
+
+    results_rv$fingerprint <- fp
+    results_rv$created     <- format(when, "%d%m%y %H:%M")
+    results_rv$created_iso <- format(when, "%Y-%m-%dT%H:%M:%S%z")
+    results_rv$cache_path  <- path
+    results_rv$cache_named <- named
+
+    out_write(path, out_payload(fp, if (named) sel else NULL))
+    if (!named) out_tmp_add(path)
+    invisible(path)
+  }
+
+  # ---- Restore on scenario load -----------------------------------------
+  # `s` is the state the load produced — or the live state, when the scenario was
+  # already loaded — so the check is against what is actually on screen.
+  #
+  # Silent on mismatch, by design: a cache whose scenario has since been edited
+  # is simply not a cache for this scenario, and saying so on every load would be
+  # noise. It stays on disk and the next run overwrites it.
+  scen_cache_load <- function(name, s) {
+    p <- out_read(out_path(name))
+    if (is.null(p)) return(FALSE)
+    if (!identical(as.character(p$fingerprint)[1], fp_key(s))) return(FALSE)
+    isTRUE(tryCatch({ out_restore(p, out_path(name), TRUE); TRUE },
+                    error = function(e) {
+                      showNotification(
+                        sprintf("Could not read cached outputs for '%s': %s",
+                                name, conditionMessage(e)),
+                        type = "warning", duration = 8)
+                      FALSE
+                    }))
+  }
+
+  # ---- Take ownership when a scenario is saved --------------------------
+  # A scenario saved under `name` adopts the outputs on screen, if those outputs
+  # belong to the inputs that were just saved. Re-serialised rather than renamed:
+  # one code path, and it still works when the scratch write had failed.
+  #
+  # The else branch is the one that is easy to forget — overwriting a scenario
+  # whose cache is stale must DELETE that cache, or the status note will
+  # confidently claim outputs belonging to different inputs.
+  out_promote <- function(name) {
+    fp <- fp_key(capture_state())
+    if (identical(results_rv$fingerprint, fp)) {
+      old  <- results_rv$cache_path
+      path <- out_path(name)
+      ok <- isTRUE(tryCatch({ out_write(path, out_payload(fp, name)); TRUE },
+                            error = function(e) FALSE))
+      if (ok) {
+        if (!is.null(old) && !identical(old, path)) out_tmp_drop(old)
+        results_rv$cache_path  <- path
+        results_rv$cache_named <- TRUE
+      }
+    } else {
+      try(unlink(out_path(name)), silent = TRUE)
+    }
+    invisible(NULL)
+  }
+
+  # ---- Status note under the scenario dropdown --------------------------
+  # Keyed off hist_now() rather than capture_state(): it is the last SETTLED
+  # state and it is set explicitly before every restore, which is what makes
+  # Ctrl+Z flip the note back with no extra machinery. `%||%` is lazy, so the
+  # capture_state() fallback — needed only for the first ~350 ms of a session,
+  # before the recorder has taken its baseline — costs no per-keystroke
+  # dependency once hist_now() is non-NULL.
+  fp_now <- reactive(fp_key(hist_now() %||% capture_state()))
+
+  # One base line and two INDEPENDENT qualifiers, rather than a flat list of
+  # states: "not yet saved" and "inputs changed" can hold at once (a run whose
+  # inputs were never saved, then edited), and modelling them as booleans makes
+  # that case fall out instead of needing a branch of its own.
+  #
+  # Three separate comparisons, and conflating any two is a bug: whether there is
+  # a fingerprint at all decides simulated-or-not; fp_now() against it decides
+  # `changed`; and fp_now() against the selected CSV decided `cache_named` back
+  # when the file was written, which is what `unsaved` reads.
+  scen_status <- reactive({
+    if (is.null(results_rv$fingerprint)) return(list(kind = "none"))
+    list(kind    = "produced",
+         when    = results_rv$created %||% "",
+         unsaved = !isTRUE(results_rv$cache_named),
+         changed = !identical(fp_now(), results_rv$fingerprint))
+  })
+
+  # TRUE exactly when the figures on screen belong to the inputs on screen. The
+  # note, the blink and the Run button's label all read this one predicate, so
+  # they cannot drift apart.
+  scen_current <- reactive({
+    st <- scen_status()
+    identical(st$kind, "produced") && !isTRUE(st$changed)
+  })
+
+  scen_st_prev <- reactiveVal(NULL)
+  scen_blink   <- reactiveVal(0L)
+  run_btn_lab  <- reactiveVal("Run simulation")
+
+  # Blink on ENTRY to a matching state, which covers all three cases: a run
+  # finishing, a cache being loaded, and Ctrl+Z landing back on a state that was
+  # already run. Never while `changed`, and never on "not yet simulated".
+  #
+  # observe/observeEvent fire on INVALIDATION, not on a change of value, so the
+  # previous-value check is what stops the note blinking on every reactive tick.
+  # isolate() around the writes, or the observer would invalidate itself.
+  observe({
+    st  <- scen_status()
+    sig <- paste(st$kind, isTRUE(st$unsaved), isTRUE(st$changed),
+                 st$when %||% "")
+    fresh <- identical(st$kind, "produced") && !isTRUE(st$changed)
+    isolate({
+      if (identical(scen_st_prev(), sig)) return()
+      scen_st_prev(sig)
+      if (fresh) scen_blink(scen_blink() + 1L)
+    })
+  })
+
+  output$scen_status <- renderUI({
+    st <- scen_status()
+    # The blink counter goes in the ID so the emitted markup provably differs and
+    # the browser is guaranteed a NEW node — that is what restarts the CSS
+    # animation. Trusting renderUI to replace an identical node is not.
+    span(
+      id    = paste0("scen_status_i", scen_blink()),
+      class = paste("scen-note", if (isTRUE(scen_current())) "scen-fresh"),
+      if (identical(st$kind, "none")) "Scenario was not yet simulated"
+      else tagList(
+        sprintf("Outputs produced on %s", st$when),
+        if (isTRUE(st$unsaved))
+          span(class = "scen-qual scen-unsaved", "not yet saved"),
+        if (isTRUE(st$changed))
+          span(class = "scen-qual scen-changed", "inputs changed"))
+    )
+  })
+
+  # "Re-run simulation" only when a re-run is what the button would actually do.
+  # The icon MUST be re-passed: updateActionButton() replaces the button's inner
+  # HTML, so omitting it silently drops the play glyph.
+  observe({
+    lab <- if (isTRUE(scen_current())) "Re-run simulation" else "Run simulation"
+    isolate({
+      if (identical(run_btn_lab(), lab)) return()
+      run_btn_lab(lab)
+      updateActionButton(session, "run", label = lab, icon = icon("play"))
+    })
   })
 
   # ---- Reactive: parsed inputs (validated) ----
@@ -1695,7 +2166,29 @@ server <- function(input, output, session) {
     # model-tagged frames the grid plots consume. NULL in single-model mode,
     # which is how the renderers below tell the two apart.
     cmp          = NULL,
-    log          = ""
+    log          = "",
+    # The (method, n) summaries Figures 3 and 4 are drawn from, computed once at
+    # the end of a run instead of re-derived from `combined` on every method
+    # toggle. This is what lets the Outputs cache exist at all: `combined` is
+    # replicate-level and far too large to store, while these are tens of rows.
+    summ         = NULL,
+    # The methods the run actually covered. Kept separately because the display
+    # radio below used to read them off `combined`, which a cache restore leaves
+    # NULL — the radio would then vanish while Shiny held on to its last value.
+    methods      = NULL,
+    # Outputs-cache bookkeeping: the input fingerprint these results were
+    # produced under, when they were produced (display string and ISO), and
+    # where they are cached. Declared here rather than created on the fly so
+    # every consumer can read them without an existence check.
+    fingerprint  = NULL,
+    created      = NULL,
+    created_iso  = NULL,
+    cache_path   = NULL,
+    cache_named  = FALSE,
+    # Populated by a run that included the Uniform arm; NULL otherwise. Assigned
+    # further down rather than only here, but listed so the field is never a
+    # surprise.
+    design_cmp   = NULL
   )
   
   # ---- Main run handler ----
@@ -2168,6 +2661,30 @@ server <- function(input, output, session) {
     })
 
     results_rv$log <- paste(log_buffer, collapse = "")
+
+    # ---- Figure 3/4 summaries, and the Outputs cache ----------------------
+    # BEFORE the optional report, which is slow and opt-in: the cache must not
+    # be hostage to it. .by_model_of() rather than .by_model() so this does not
+    # depend on results_rv$model having been assigned in a particular order.
+    #
+    # NOTHING here may throw. This is inside observeEvent(input$run), and an
+    # unhandled observer error ENDS THE SHINY SESSION — see report_generate()'s
+    # own comment on the same rule. The results are already in results_rv, so
+    # every failure below costs the cache and nothing else.
+    if (!is.null(results_rv$combined)) {
+      results_rv$methods <- sort(unique(as.character(results_rv$combined$method)))
+      results_rv$summ <- list(
+        existence = .by_model_of(results_rv$combined, compute_existence,
+                                 results_rv$model),
+        rmse      = .by_model_of(results_rv$combined,
+                                 function(d) compute_rmse_theta(d, inp$theta_true),
+                                 results_rv$model)
+      )
+      tryCatch(out_save_run(), error = function(e)
+        showNotification(paste("Outputs not cached:", conditionMessage(e)),
+                         type = "warning", duration = 8))
+    }
+
     showNotification("Simulation complete.", type = "message")
 
     # ---- Optional PDF report (Simulation tab checkbox) --------------------
@@ -2197,10 +2714,15 @@ server <- function(input, output, session) {
   })
   
   # ---- Display-method selector (only meaningful when BOTH were run) ----
+  # Reads results_rv$methods, NOT unique(results_rv$combined$method): outputs
+  # restored from the Outputs cache carry no replicate-level frame, and gating on
+  # `combined` made the radio DISAPPEAR after a cache load while Shiny kept
+  # input$display_method at its last value — so a run of both methods could come
+  # back showing MLE only, with no control on screen to change it. That is the
+  # same stale-selection trap filter_methods() guards against below.
   output$display_method_ui <- renderUI({
-    req(results_rv$combined)
-    methods_present <- unique(results_rv$combined$method)
-    if (length(methods_present) < 2) return(NULL)
+    req(results_rv$methods)
+    if (length(results_rv$methods) < 2) return(NULL)
     
     radioButtons(
       "display_method",
@@ -2405,22 +2927,36 @@ server <- function(input, output, session) {
   # comparison mode they must be applied PER MODEL and re-tagged — otherwise all
   # four links get pooled into one MSE matrix, which is silently meaningless.
   # Gated on cmp_results(), not on the column, for the reason noted above.
-  .by_model <- function(df, f) {
-    if (!cmp_results() || !("model" %in% names(df))) return(f(df))
+  #
+  # Two forms of the same thing. The `_of` one takes the mode explicitly and
+  # reads no reactive, so it can be called at the end of a run — where the
+  # summaries are computed once — without depending on the assignment order of
+  # results_rv$model. The reactive form is the one the renderers use.
+  .by_model_of <- function(df, f, mdl) {
+    if (!isTRUE(is_cmp(mdl)) || !("model" %in% names(df))) return(f(df))
     bind_rows(lapply(split(df, df$model), function(d) {
       out <- f(d); out$model <- d$model[1]; out
     }))
   }
+  .by_model <- function(df, f) .by_model_of(df, f, results_rv$model)
 
+  # Figures 3 and 4 read the SUMMARIES computed at the end of the run, not the
+  # replicate-level frame. Filtering by method and then summarising is identical
+  # to summarising and then filtering, because compute_existence() and
+  # compute_rmse_theta() both group by (method, n) and `model` is orthogonal to
+  # both — so this changes nothing about the numbers, and _regress.R asserts it.
+  #
+  # What it buys: the two frames survive in results_rv without `combined`, which
+  # is what the Outputs cache stores. It also stops re-summarising 160,000 rows
+  # every time the Both / MLE / FMLE radio moves.
   rmse_theta_df <- reactive({
-    req(results_display())
-    .by_model(results_display(), function(d)
-      compute_rmse_theta(d, results_rv$theta_true))
+    req(results_rv$summ$rmse)
+    filter_methods(results_rv$summ$rmse)
   })
 
   existence_df <- reactive({
-    req(results_display())
-    .by_model(results_display(), compute_existence)
+    req(results_rv$summ$existence)
+    filter_methods(results_rv$summ$existence)
   })
 
   output$rmse_theta_plot <- renderPlotZ({
@@ -2856,9 +3392,11 @@ server <- function(input, output, session) {
       setNames(lapply(ms, function(m) f(d, m)), ms)
     }
 
-    exist_df <- .by_model(results_rv$combined, compute_existence)
-    rmse_df  <- .by_model(results_rv$combined,
-                          function(d) compute_rmse_theta(d, results_rv$theta_true))
+    # The same frames the screen draws, read rather than recomputed: report,
+    # screen and Outputs cache are then the same numbers by construction instead
+    # of by three copies of the same two calls agreeing.
+    exist_df <- results_rv$summ$existence
+    rmse_df  <- results_rv$summ$rmse
     oc_df    <- results_rv$oc
     dc       <- results_rv$design_cmp
     # The cap the run used, for the figure subtitles. report_payload() reads

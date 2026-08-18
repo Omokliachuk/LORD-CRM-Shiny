@@ -22,7 +22,12 @@ local({
     "shiny", "DT", "rhandsontable", "shinybusy",   # app shell
     "tidyverse", "ggplot2", "dplyr",               # wrangling and plots
     "doParallel", "foreach",                       # parallel backend
-    "detectseparation"                             # MLE existence oracle
+    "detectseparation",                            # MLE existence oracle
+    # Reads and writes the per-scenario output cache in Outputs/. shiny already
+    # imports it, so this is never the package that triggers an install - it is
+    # declared because the app calls jsonlite:: directly, and a dependency you
+    # rely on but do not name is one upstream change away from breaking.
+    "jsonlite"
   )
   # Not required to simulate, only to produce extras: cowplot improves the
   # multi-panel PNG downloads, and rmarkdown/knitr/pagedown render the per-run
@@ -108,5 +113,6 @@ local({
     library(doParallel)
     library(foreach)
     library(detectseparation)
+    library(jsonlite)
   })
 })

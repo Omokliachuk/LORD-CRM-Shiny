@@ -70,6 +70,26 @@ ui <- fluidPage(
       left: auto;
     }
     #scenario_bar .selectize-dropdown .option { white-space: nowrap; }
+
+    /* Outputs-cache status note, under the select. Two qualifier chips rather
+       than one grey tail on the end of the line: they are the part the reader
+       has to notice, and they can appear together (a run whose inputs were
+       never saved, then edited). Red outranks amber — 'inputs changed' means
+       the figures below do not correspond to the boxes above, while 'not yet
+       saved' is only a note about durability. */
+    #scenario_bar .scen-note { display: block; margin-top: 4px;
+                               font-size: 12px; font-weight: 700; }
+    #scenario_bar .scen-qual { margin-left: 6px; padding: 1px 6px;
+                               border-radius: 8px; font-size: 11px;
+                               font-weight: 700; }
+    #scenario_bar .scen-qual + .scen-qual { margin-left: 4px; }
+    #scenario_bar .scen-unsaved { color: #92400e; background: #fef3c7; }
+    #scenario_bar .scen-changed { color: #991b1b; background: #fee2e2; }
+    /* steps(1,end) gives three hard blinks rather than a fade. The bold is
+       permanent on .scen-note: animating font-weight is unreliable across
+       engines, and there is no shinyjs here to strip a transient class. */
+    #scenario_bar .scen-fresh { animation: scenBlink .45s steps(1,end) 3; }
+    @keyframes scenBlink { 0%, 100% { opacity: 1 } 50% { opacity: .15 } }
   "))),
 
   # The output tabset is two levels deep, and Bootstrap 3 styles a nested
@@ -122,7 +142,12 @@ ui <- fluidPage(
                          title = "Save the current parameters as a scenario"),
             actionButton("scenario_refresh", label = NULL, class = "btn-sm",
                          icon = icon("arrows-rotate"),
-                         title = "Re-read the Scenarios folder"))
+                         title = "Re-read the Scenarios folder")),
+        # Whether the figures on screen were produced from the inputs on screen,
+        # and when. A block element inside a text-align:right container, so it
+        # falls onto its own line under the select and stays right-aligned.
+        # Rendered in shiny_server.R; see out_save_run() and scen_status().
+        uiOutput("scen_status")
       )
     )
   ),

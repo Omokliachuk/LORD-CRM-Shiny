@@ -7,8 +7,17 @@
 !Datasets/
 
 # 3. Un-ignore all files inside those allowed directories
-!Outputs/**
 !Datasets/**
+
+# Outputs/ holds the per-scenario simulation cache written by a completed run
+# (see the "Outputs cache" section in shiny_server.R). Same rule as Scenarios/:
+# only the shipped Scenario A caches are tracked, so a clone can open them
+# without re-running a 320,000-replicate study. Everything else is local — the
+# caches are regenerable from their scenario, and the scratch
+# Output_<ddmmyy>_<hhmmss>.json files are session-scoped and deleted on exit,
+# so they must never be committable.
+Outputs/*
+!Outputs/Scenario\ A*.json
 
 # Scenarios/: only Scenario A CSVs are tracked; all other shipped scenarios
 # (B--F) are local reference copies and stay out of the repository.
@@ -55,3 +64,4 @@ Scenarios/*
 !.gitignore
 # Manual PDF output
 !Manual.pdf
+.Rproj.user
