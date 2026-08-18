@@ -1483,7 +1483,14 @@ server <- function(input, output, session) {
     p <- tryCatch(jsonlite::fromJSON(path, simplifyVector = TRUE,
                                      simplifyDataFrame = TRUE),
                   error = function(e) NULL)
-    if (is.null(p)) return(NULL)
+    # is.list(), not is.null(). A file that is VALID JSON but not an object —
+    # `[1,2,3]`, `42`, `"str"` — parses without error into an atomic vector, and
+    # `p$format` on one of those is an ERROR, not NULL. That threw straight out
+    # of scen_cache_load() and up through the scenario observer, which ENDS THE
+    # SHINY SESSION; and because the cache is loaded after restore_state(), it
+    # did so having already applied the inputs. is.list(NULL) is FALSE, so this
+    # subsumes the null check it replaces.
+    if (!is.list(p)) return(NULL)
     if (!identical(as.integer(p$format)[1], OUT_FORMAT)) {
       showNotification(sprintf(
         "Ignoring '%s': it is cache format %s and this build writes %d.",
@@ -1526,18 +1533,28 @@ server <- function(input, output, session) {
   # Silent on mismatch, by design: a cache whose scenario has since been edited
   # is simply not a cache for this scenario, and saying so on every load would be
   # noise. It stays on disk and the next run overwrites it.
+  # The tryCatch covers the READ as well as the restore. Everything in here is
+  # driven by a file on disk that the app did not necessarily write — a truncated
+  # write, a hand-edit, a stray file dropped into Outputs/ — and this runs from
+  # the scenario observer, where an unhandled error ENDS THE SESSION. Losing the
+  # cache is the correct cost of a bad cache file; losing the session is not.
   scen_cache_load <- function(name, s) {
-    p <- out_read(out_path(name))
-    if (is.null(p)) return(FALSE)
-    if (!identical(as.character(p$fingerprint)[1], fp_key(s))) return(FALSE)
-    isTRUE(tryCatch({ out_restore(p, out_path(name), TRUE); TRUE },
-                    error = function(e) {
-                      showNotification(
-                        sprintf("Could not read cached outputs for '%s': %s",
-                                name, conditionMessage(e)),
-                        type = "warning", duration = 8)
-                      FALSE
-                    }))
+    # Branches to a VALUE rather than return()ing out of the block: tryCatch
+    # forces its expression inside its own frame, so a return() in there unwinds
+    # something other than what it looks like it unwinds (the same trap the
+    # withProgress() call in the run handler documents).
+    isTRUE(tryCatch({
+      p <- out_read(out_path(name))
+      if (is.null(p)) FALSE
+      else if (!identical(as.character(p$fingerprint)[1], fp_key(s))) FALSE
+      else { out_restore(p, out_path(name), TRUE); TRUE }
+    }, error = function(e) {
+      showNotification(
+        sprintf("Could not read cached outputs for '%s': %s",
+                name, conditionMessage(e)),
+        type = "warning", duration = 8)
+      FALSE
+    }))
   }
 
   # ---- Take ownership when a scenario is saved --------------------------
