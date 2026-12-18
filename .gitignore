@@ -55,3 +55,9 @@ Scenarios/*
 !.gitignore
 # Manual PDF output
 !Manual.pdf
+
+# Test suite (testthat). `*.bak` is re-ignored afterwards because the
+# tests/** rule would otherwise make local backup files trackable.
+!tests/
+!tests/**
+*.bak
