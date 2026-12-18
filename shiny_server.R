@@ -2013,7 +2013,7 @@ server <- function(input, output, session) {
               incProgress(0, detail = sprintf("%s - %s", what, m))
               run_simulation(
                 method = m, sim_data = sd_mk, x_k = d$x,
-                theta_true = inp$theta_true, Gamma = input$Gamma,
+                theta_start = inp$theta_true, Gamma = input$Gamma,
                 Delta = input$Delta, stability_lim = input$stability_lim,
                 n_cores = n_cores_val, model = mk,
                 progress_callback = function(n_done) {

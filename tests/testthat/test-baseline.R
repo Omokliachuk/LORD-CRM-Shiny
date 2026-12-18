@@ -3,6 +3,8 @@ base <- readRDS(test_path("fixtures", "baseline.rds"))
 
 test_that("engine reproduces main bit-for-bit", {
   for (mk in c("M1", "M3", "M4")) {
-    expect_identical(baseline_pipeline(mk), base[[mk]], label = mk)
+    new <- baseline_pipeline(mk)
+    # `fail` was added after main; everything main produced must be unchanged.
+    expect_identical(dplyr::select(new, -fail), base[[mk]], label = mk)
   }
 })

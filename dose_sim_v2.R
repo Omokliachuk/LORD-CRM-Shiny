@@ -229,11 +229,22 @@ generate_data <- function(theta_true, x_k, n_k, model = "M1", truth = NULL) {
 #'   estimands.
 #' @return TRUE if the replicate is ascertained
 passes_filter <- function(theta_est, targets, stability_limit = Inf) {
-  if (theta_est[2] <= 0 || theta_est[4] <= 0)            return(FALSE)
-  if (any(is.na(targets)))                               return(FALSE)
+  filter_reason(theta_est, targets, stability_limit) == 0L
+}
+
+#' Which test of the acceptance rule a replicate failed
+#'
+#' Same arguments as passes_filter(). Code 1 (no finite estimate, or FMLE not
+#' converged) is decided by the estimator, so it is never returned here.
+#'
+#' @return integer: 0 accepted, 2 a slope <= 0, 3 a target missing or beyond
+#'   the stability limit. Slopes are tested first.
+filter_reason <- function(theta_est, targets, stability_limit = Inf) {
+  if (theta_est[2] <= 0 || theta_est[4] <= 0)            return(2L)
+  if (any(is.na(targets)))                               return(3L)
   if (is.finite(stability_limit) &&
-      any(abs(targets) > stability_limit))               return(FALSE)
-  TRUE
+      any(abs(targets) > stability_limit))               return(3L)
+  0L
 }
 
 
@@ -592,14 +603,18 @@ default_worker_cores <- function() {
 #' @param method         "MLE" or "FMLE"
 #' @param sim_data       Output of pregenerate_datasets()
 #' @param x_k            Dose levels (must match those used to build sim_data)
-#' @param theta_true     True parameter vector length-4 (used as the FMLE optimizer start)
+#' @param theta_start    Numeric(4): where the FMLE optimiser starts, and nothing
+#'   else. It is what the analyst assumes (the design's nominal theta), which
+#'   need not be the theta that generated sim_data. MLE ignores it.
 #' @param Gamma          Toxicity threshold (default 0.2)
 #' @param Delta          Efficacy/neutrality threshold (default 0.2)
 #' @param stability_lim  Discard replicates where |target| > this (default Inf)
 #' @param n_cores        Worker cores; NULL = default_worker_cores() (logical)
 #' @param model          CR efficacy model: "M1".."M4" (default "M1" logistic)
 #' @return data.frame with columns:
-#'         method, model, n, exists, theta1-4, MinED, OBD, MTD
+#'         exists, fail, theta1-4, MinED, OBD, MTD, n, method, model
+#'         `fail` is 0 for an accepted replicate, 1 if no finite estimate came
+#'         back, otherwise filter_reason()'s 2 or 3; exists == (fail == 0).
 #' @param progress_callback Optional function(n_done); called after every
 #'   `progress_chunk` replicates complete (across all n_sizes), with the
 #'   count just finished, so a caller can drive a progress bar smoothly
@@ -613,7 +628,7 @@ run_simulation <- function(
     method,
     sim_data,
     x_k,
-    theta_true,
+    theta_start,
     Gamma          = 0.2,
     Delta          = 0.2,
     stability_lim  = Inf,
@@ -648,7 +663,7 @@ run_simulation <- function(
   # (fit_eff_optim, CR_MODELS, F_tox, ...) ride along inside the packed
   # environment, so no .export argument is required.
   exports <- c(
-    "get_target_doses", "passes_filter",
+    "get_target_doses", "filter_reason",
     "estimate_mle", "estimate_fmle", "fit_eff_optim", ".is_separated",
     "calc_firth_penalty", "neg_penalized_ll",
     "resolve_model", "CR_MODELS", "F_tox", "f_tox"
@@ -693,12 +708,12 @@ run_simulation <- function(
         est <- if (method == "MLE") {
           estimate_mle(d, x_k, n_k, model = model)
         } else {
-          estimate_fmle(d, x_k, n_k, theta_init = theta_true, model = model)
+          estimate_fmle(d, x_k, n_k, theta_init = theta_start, model = model)
         }
 
         # Test 1 of the acceptance rule: a finite theta-hat came back.
         if (!est$valid)
-          return(c(exists = 0L, rep(NA_real_, 7)))
+          return(c(exists = 0L, fail = 1L, rep(NA_real_, 7)))
 
         # --- Shared post-estimation steps ---
         targets <- get_target_doses(est$theta_est, Gamma = Gamma, Delta = Delta,
@@ -706,17 +721,18 @@ run_simulation <- function(
 
         # Tests 2 and 3: monotone slopes, and every target present and within
         # the stability limit. One rule, both methods, one flag.
-        if (!passes_filter(est$theta_est, targets, stability_lim))
-          return(c(exists = 0L, rep(NA_real_, 7)))
+        why <- filter_reason(est$theta_est, targets, stability_lim)
+        if (why != 0L)
+          return(c(exists = 0L, fail = why, rep(NA_real_, 7)))
 
-        c(exists = 1L, est$theta_est, targets)
+        c(exists = 1L, fail = 0L, est$theta_est, targets)
       }
       if (!is.null(progress_callback)) progress_callback(hi - lo + 1)
     }
     sim_mat <- do.call(rbind, chunk_results)
     rownames(sim_mat) <- NULL   # match the un-chunked single-rbind convention
 
-    colnames(sim_mat) <- c("exists", paste0("theta", 1:4),
+    colnames(sim_mat) <- c("exists", "fail", paste0("theta", 1:4),
                            "MinED", "OBD", "MTD")
     results_list[[idx]] <- as.data.frame(sim_mat) |>
       mutate(n = n_val, method = method, model = m_code)
@@ -2774,11 +2790,11 @@ if (FALSE){
   # out in original). Adjust as needed.
 
   results_mle  <- run_simulation("MLE",  sim_data = sim_data,
-                                 x_k = x_design, theta_true = theta_true,
+                                 x_k = x_design, theta_start = theta_true,
                                  stability_lim = 30, model = cr_model)
 
   results_fmle <- run_simulation("FMLE", sim_data = sim_data,
-                                 x_k = x_design, theta_true = theta_true,
+                                 x_k = x_design, theta_start = theta_true,
                                  stability_lim = Inf, model = cr_model)
 
   # Optionally combine for joint analysis

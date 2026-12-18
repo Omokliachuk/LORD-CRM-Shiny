@@ -24,7 +24,7 @@ baseline_pipeline <- function(mk) {
                               rho_k = d$rho, theta_true = TH0, model = mk,
                               seed = 42)
   bind_rows(lapply(c("MLE", "FMLE"), function(m) {
-    sim_quiet(m, sim_data = sim, x_k = d$x, theta_true = TH0,
+    sim_quiet(m, sim_data = sim, x_k = d$x, theta_start = TH0,
               Gamma = 0.2, Delta = 0.2, stability_lim = 30, n_cores = 2,
               model = mk)
   }))
