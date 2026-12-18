@@ -49,6 +49,7 @@ Scenarios/*
 !shiny_ui.R
 !shiny_server.R
 !dose_sim_v2.R
+!robustness.R
 !LICENSE
 
 # 5. Keep .gitignore tracked

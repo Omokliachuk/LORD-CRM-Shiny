@@ -40,6 +40,7 @@ EXTRA_OUTPUTS <- FALSE
 # source() calls rather than Shiny's auto-sourced R/ directory:
 #   shiny_deps.R   -> packages (already sourced at the top; must precede all)
 #   dose_sim_v2.R  -> engine (CR_MODELS, default_worker_cores, solvers, plots)
+#   robustness.R   -> the true mechanism, when it differs from the design model
 #   shiny_const.R  -> defaults + model_choices, built FROM CR_MODELS
 #   shiny_ui.R     -> `ui`, evaluated at load time, reads those constants
 #   shiny_server.R -> `server`, a function definition only
@@ -51,6 +52,7 @@ EXTRA_OUTPUTS <- FALSE
 # Source the simulation engine (execution block is gated by `if (FALSE)`,
 # so this only defines functions).
 source("dose_sim_v2.R", local = TRUE, echo = FALSE, print.eval = TRUE, keep.source = TRUE)
+source("robustness.R",  local = TRUE, echo = FALSE)
 source("shiny_const.R",  local = TRUE, echo = FALSE)
 source("shiny_ui.R",     local = TRUE, echo = FALSE)
 source("shiny_server.R", local = TRUE, echo = FALSE)

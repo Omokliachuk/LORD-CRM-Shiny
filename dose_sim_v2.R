@@ -192,8 +192,15 @@ get_target_doses <- function(theta, Gamma = 0.2, Delta = 0.2, model = "M1") {
 #' @param x_k         Dose levels
 #' @param n_k         Per-dose sample sizes
 #' @param model       CR efficacy model: "M1".."M4", a label, or a registry entry
+#' @param truth       Optional "cr_truth" (robustness.R). When given, the data
+#'   are drawn from truth$probs(x_k) and theta_true and model are ignored.
 #' @return data.frame with columns x, n1, n2, n3
-generate_data <- function(theta_true, x_k, n_k, model = "M1") {
+generate_data <- function(theta_true, x_k, n_k, model = "M1", truth = NULL) {
+  if (!is.null(truth)) {
+    P      <- unname(truth$probs(x_k))
+    counts <- mapply(function(i, n) rmultinom(1, n, P[i, ]), seq_along(x_k), n_k)
+    return(data.frame(x = x_k, n1 = counts[1,], n2 = counts[2,], n3 = counts[3,]))
+  }
   m  <- resolve_model(model)
   z1 <- theta_true[1] + theta_true[2] * x_k
   z2 <- theta_true[3] + theta_true[4] * x_k
@@ -437,6 +444,8 @@ estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1") {
 #'   master process, so without it a large N_sim looks like a hang.
 #' @param progress_chunk Replicates per callback (default 100). Does not affect
 #'   results — only how often progress is reported.
+#' @param truth Optional "cr_truth"; passed to generate_data(), where it
+#'   replaces theta_true and model as the data-generating mechanism.
 #' @return A list, one element per n_sizes value (named by n as character),
 #'         each a list of N_sim data.frames as returned by generate_data();
 #'         each element carries an "n_k" attribute (the per-dose sample sizes
@@ -444,7 +453,7 @@ estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1") {
 pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
                                  model = "M1", seed = NULL,
                                  progress_callback = NULL,
-                                 progress_chunk = 100) {
+                                 progress_chunk = 100, truth = NULL) {
   if (!is.null(seed)) set.seed(seed)
 
   out <- vector("list", length(n_sizes))
@@ -466,7 +475,7 @@ pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
     for (lo in seq(1, N_sim, by = progress_chunk)) {
       hi <- min(lo + progress_chunk - 1, N_sim)
       datasets[lo:hi] <- lapply(lo:hi, function(s) {
-        generate_data(theta_true, x_k, n_k, model = model)
+        generate_data(theta_true, x_k, n_k, model = model, truth = truth)
       })
       if (!is.null(progress_callback)) progress_callback(hi - lo + 1, n_val)
     }
