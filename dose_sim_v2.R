@@ -1075,10 +1075,18 @@ sensitivity_function <- function(d_grid, design, theta, model = "M1") {
 #' per-cell one in every row. Carrying both would reintroduce exactly the
 #' two-names-one-number confusion this rule exists to remove.
 compute_oc <- function(results, theta_true, Gamma = 0.2, Delta = 0.2,
-                       model = "M1") {
-  true_targets  <- get_target_doses(theta_true, Gamma, Delta, model = model)
+                       model = "M1", true_targets = NULL,
+                       theta_comparable = TRUE) {
+  # true_targets: c(MinED, OBD, MTD) from targets_from_truth(), for data that
+  #   did not come from `model` at theta_true. Default: the model's own.
+  # theta_comparable = FALSE: the estimates live in a different model from the
+  #   truth, so there is no true theta to score them against. Their Mean and SD
+  #   are still reported; Rel_Bias and RMSE are NA.
+  if (is.null(true_targets))
+    true_targets <- get_target_doses(theta_true, Gamma, Delta, model = model)
+  true_theta <- if (theta_comparable) theta_true else rep(NA_real_, 4)
   true_vals_all <- setNames(
-    c(theta_true, true_targets),
+    c(true_theta, true_targets[c("MinED", "OBD", "MTD")]),
     c(paste0("theta", 1:4), "MinED", "OBD", "MTD")
   )
 
@@ -1105,7 +1113,10 @@ compute_oc <- function(results, theta_true, Gamma = 0.2, Delta = 0.2,
       Mean     = mean(estimate, na.rm = TRUE),
       Rel_Bias = (mean(estimate, na.rm = TRUE) - first(true_val)) / abs(first(true_val)),
       SD       = sd(estimate, na.rm = TRUE),
-      RMSE     = sqrt(mean((estimate - first(true_val))^2, na.rm = TRUE)),
+      # No true value -> NA. Without the guard na.rm would empty the
+      # vector and report NaN.
+      RMSE     = if (is.na(first(true_val))) NA_real_ else
+                   sqrt(mean((estimate - first(true_val))^2, na.rm = TRUE)),
       .groups  = "drop"
     ) |>
     dplyr::left_join(existence, by = c("method", "n")) |>
