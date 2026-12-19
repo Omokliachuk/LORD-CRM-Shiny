@@ -115,3 +115,135 @@ targets_from_truth <- function(truth, Gamma = 0.2, Delta = 0.2,
 
   c(MinED = mined, OBD = obd, MTD = mtd)
 }
+
+
+# =============================================================================
+# Analytic efficiency and safety of a design built at the wrong theta
+# =============================================================================
+# No simulation here: these are properties of the design and the true theta.
+# They use solve_dlord() and dlord_logdet() from dose_sim_v2.R.
+
+# A design dose counts as above the MTD only beyond this margin: the solver's
+# top dose sits on the nominal MTD up to rounding.
+.MTD_EPS <- 1e-6
+
+#' D-efficiency of a design when theta_true holds
+#'
+#'   eff = (|M(design, theta_true)| / |M(oracle, theta_true)|)^(1/4)
+#'
+#' where the oracle is the D-LORD solved at theta_true. A design that doses
+#' above the true MTD can reach eff > 1, because it is not bound by the
+#' restriction the oracle obeys. eff_in_range removes that advantage: the doses
+#' above the true MTD are dropped and the weights of the rest renormalised.
+#' It therefore falls in one step as a dose crosses the true MTD.
+#' eff_capped instead moves those doses down to the true MTD and keeps their
+#' weights: it is continuous in theta_true. Which of the two a paper reports is
+#' the authors' choice.
+#'
+#' @param design list(x, rho)
+#' @return list(eff, eff_in_range, eff_capped, oracle). eff_in_range is 0 when a
+#'   single dose is left (singular information) and NA when none is.
+d_efficiency <- function(design, theta_true, x_L, Gamma = 0.2, model = "M1",
+                         oracle = NULL) {
+  if (is.null(oracle))
+    oracle <- solve_dlord(theta_true, x_L, Gamma, model)
+  eff_of <- function(x, rho) {
+    exp((dlord_logdet(x, rho, theta_true, model) - oracle$logdet) / 4)
+  }
+
+  keep <- design$x >= x_L - .MTD_EPS & design$x <= oracle$mtd + .MTD_EPS
+  in_range <- if (!any(keep)) {
+    NA_real_
+  } else if (sum(keep) < 2) {
+    0
+  } else {
+    eff_of(design$x[keep], design$rho[keep] / sum(design$rho[keep]))
+  }
+
+  capped_x <- pmin(design$x, oracle$mtd)
+  capped <- if (length(unique(capped_x)) < 2) 0 else eff_of(capped_x, design$rho)
+
+  list(eff = eff_of(design$x, design$rho), eff_in_range = in_range,
+       eff_capped = capped, oracle = oracle)
+}
+
+#' What a design does to patients under the true mechanism
+#'
+#' @param design list(x, rho)
+#' @param truth  "cr_truth" from make_truth()
+#' @param n      Trial size, for the expected number above the MTD
+#' @return list(true_mtd, share_above, exp_tox, max_ptox, n_above). true_mtd is
+#'   NA when toxicity does not cross Gamma inside the search range; share_above
+#'   is then the allocation whose toxicity probability exceeds Gamma.
+design_safety <- function(design, truth, Gamma = 0.2, n = NULL) {
+  true_mtd <- targets_from_truth(truth, Gamma = Gamma)[["MTD"]]
+  ptox     <- unname(truth$probs(design$x)[, "pi3"])
+  above    <- if (is.na(true_mtd)) ptox > Gamma else
+                design$x > true_mtd + .MTD_EPS
+  share    <- sum(design$rho[above])
+  list(true_mtd    = true_mtd,
+       share_above = share,
+       exp_tox     = sum(design$rho * ptox),
+       max_ptox    = max(ptox),
+       n_above     = if (is.null(n)) NULL else n * share)
+}
+
+#' Efficiency and safety as one component of the true theta moves
+#'
+#' The design is fixed at theta_nom. For each component j in `which` and each
+#' entry of `pct`, the truth is theta_nom with theta_j multiplied by (1 + pct).
+#' A truth for which no D-LORD exists (possible under M3) gives a row with NA
+#' efficiencies.
+#'
+#' @return data.frame(param, pct, true_mtd, eff, eff_in_range, share_above,
+#'   exp_tox, eff_capped)
+deff_profile <- function(theta_nom, x_L, Gamma = 0.2, model = "M1",
+                         pct = seq(-0.3, 0.3, by = 0.05), which = 1:4) {
+  design <- solve_dlord(theta_nom, x_L, Gamma, model)
+  grid   <- expand.grid(pct = pct, j = which)
+
+  rows <- Map(function(p, j) {
+    theta_t    <- theta_nom
+    theta_t[j] <- theta_t[j] * (1 + p)
+    safety <- design_safety(design, make_truth(theta_t, model), Gamma)
+    eff <- tryCatch(
+      d_efficiency(design, theta_t, x_L, Gamma, model),
+      error = function(e) list(eff = NA_real_, eff_in_range = NA_real_,
+                               eff_capped = NA_real_))
+    data.frame(param = paste0("theta", j), pct = p,
+               true_mtd = safety$true_mtd,
+               eff = eff$eff, eff_in_range = eff$eff_in_range,
+               share_above = safety$share_above, exp_tox = safety$exp_tox,
+               eff_capped = eff$eff_capped)
+  }, grid$pct, grid$j)
+
+  do.call(rbind, rows)
+}
+
+#' One panel per theta component: efficiency against its relative error
+#'
+#' Points are filled red where the design puts patients above the true MTD.
+plot_deff_profile <- function(df) {
+  measures <- c(eff = "As designed",
+                eff_capped = "Doses capped at the true MTD",
+                eff_in_range = "Doses above the true MTD removed")
+  long <- do.call(rbind, lapply(names(measures), function(m) {
+    data.frame(param = df$param, pct = df$pct, measure = measures[[m]],
+               value = df[[m]],
+               unsafe = factor(df$share_above > 0, levels = c(FALSE, TRUE),
+                               labels = c("No", "Yes")))
+  }))
+  long <- long[!is.na(long$value), ]
+
+  ggplot(long, aes(x = pct, y = value)) +
+    geom_line(aes(linetype = measure)) +
+    geom_point(aes(colour = unsafe), size = 2) +
+    facet_wrap(~ param) +
+    scale_x_continuous(labels = function(v) sprintf("%+.0f%%", 100 * v)) +
+    scale_colour_manual(values = c(No = "grey30", Yes = "#c0392b"),
+                        drop = FALSE) +
+    labs(x = "True value relative to nominal", y = "D-efficiency",
+         linetype = NULL, colour = "Patients above true MTD") +
+    theme_bw() +
+    theme(legend.position = "bottom", legend.box = "vertical")
+}
