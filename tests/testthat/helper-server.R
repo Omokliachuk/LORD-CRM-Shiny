@@ -25,9 +25,9 @@ app_inputs <- function(...) {
 }
 
 # Press "Run simulation" and return what the server stored.
-run_app <- function(inputs, srv = server) {
+run_app <- function(inputs, srv = server, dir = tempdir()) {
   # The server creates ./Scenarios wherever it runs; keep that out of the repo.
-  old <- setwd(tempdir()); on.exit(setwd(old))
+  old <- setwd(dir); on.exit(setwd(old))
   out <- NULL
   shiny::testServer(srv, {
     do.call(session$setInputs, inputs)

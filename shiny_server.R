@@ -395,13 +395,19 @@ server <- function(input, output, session) {
   # hist_now() to its target BEFORE touching any widget — so the input events
   # echoing back from the client compare equal and are ignored. That avoids the
   # usual "suppress flag + timer" race entirely.
+  # The Truth panel's inputs; also the rows a scenario carries only when the
+  # panel is on.
+  TRUTH_FIELDS <- c("truth_differs", paste0("theta_true", 1:4), "true_model",
+                    "kappa", "upsilon", "p_max", "tox_link")
+
   HIST_NUMERIC <- c("theta1", "theta2", "theta3", "theta4", "Gamma", "Delta",
+                    paste0("theta_true", 1:4), "kappa", "upsilon", "p_max",
                     "x_L", "x_U",
                     "N_sim", "stability_lim", "seed", "n_cores", "uniform_k")
   HIST_TEXT    <- "n_vals"
-  HIST_SELECT  <- "cr_model"
+  HIST_SELECT  <- c("cr_model", "true_model", "tox_link")
   HIST_CHKGRP  <- "method"
-  HIST_CHECK   <- "run_uniform"
+  HIST_CHECK   <- c("truth_differs", "run_uniform")
   # `band_range` lives on the "π curves - empirical" tab, which EXTRA_OUTPUTS
   # removes from the UI entirely. With no widget there is no input to read, so
   # tracking it would snapshot NULL on every undo entry and write an empty
@@ -416,9 +422,9 @@ server <- function(input, output, session) {
   # control it just changed. `band_range` is the odd one out: it is a view
   # control on an OUTPUT tab, so it drives the output tabset instead.
   HIST_TAB <- c(
-    setNames(rep("CR Model", 7),
+    setNames(rep("CR Model", 7 + length(TRUTH_FIELDS)),
              c("cr_model", "theta1", "theta2", "theta3", "theta4",
-               "Gamma", "Delta")),
+               "Gamma", "Delta", TRUTH_FIELDS)),
     setNames(rep("CR Model doses", 3 + length(DESIGN_SFX)),
              c("x_L", "x_U", "n_vals", vapply(DESIGN_SFX, design_field,
                                               character(1)))),
@@ -594,13 +600,13 @@ server <- function(input, output, session) {
     hist_settle(HIST_SETTLE)
     for (id in HIST_NUMERIC) updateNumericInput(session, id, value = s[[id]])
     for (id in HIST_TEXT)    updateTextInput(session, id, value = s[[id]])
-    updateSelectInput(session, HIST_SELECT, selected = s[[HIST_SELECT]])
+    for (id in HIST_SELECT)  updateSelectInput(session, id, selected = s[[id]])
     # selected = NULL means "leave alone", so an all-unchecked group needs
     # character(0) to actually clear.
     updateCheckboxGroupInput(session, HIST_CHKGRP,
                              selected = s[[HIST_CHKGRP]] %||% character(0))
-    updateCheckboxInput(session, HIST_CHECK,
-                        value = isTRUE(s[[HIST_CHECK]]))
+    for (id in HIST_CHECK)
+      updateCheckboxInput(session, id, value = isTRUE(s[[id]]))
     # character(0) when EXTRA_OUTPUTS is FALSE, so this loop simply does nothing.
     for (id in HIST_SLIDER) updateSliderInput(session, id, value = s[[id]])
     # All five tables in the same flush, so they add no new settling phase.
@@ -738,6 +744,12 @@ server <- function(input, output, session) {
     theta1        = "numeric", theta2 = "numeric",
     theta3        = "numeric", theta4 = "numeric",
     Gamma         = "numeric", Delta  = "numeric",
+    truth_differs = "logical",
+    theta_true1   = "numeric", theta_true2 = "numeric",
+    theta_true3   = "numeric", theta_true4 = "numeric",
+    true_model    = "truemodel",
+    kappa         = "numeric", upsilon = "numeric", p_max = "numeric",
+    tox_link      = "toxlink",
     x_L           = "numeric", x_U    = "numeric",
     dose          = "design",  rho    = "design",
     setNames(rep("design", 2 * length(MODEL_KEYS)),
@@ -860,6 +872,8 @@ server <- function(input, output, session) {
 
   scen_encode_state <- function(s) {
     rows <- scen_rows_for(s$cr_model)
+    # Panel off: no truth rows, so the file is what it was before the panel.
+    if (!isTRUE(s$truth_differs)) rows <- setdiff(rows, TRUTH_FIELDS)
     vals <- vapply(rows, function(nm) {
       if (identical(SCEN_SPEC[[nm]], "design")) {
         ref <- scen_design_ref(nm)
@@ -904,6 +918,8 @@ server <- function(input, output, session) {
       # row parsed to NULL, was reported unusable, and the mode was silently
       # lost on load.
       select  = if (txt %in% c(names(CR_MODELS), CMP_KEY)) txt else NULL,
+      truemodel = if (txt %in% c("SAME", MODEL_KEYS)) txt else NULL,
+      toxlink   = if (txt %in% tox_link_choices) txt else NULL,
       chkgrp  = if (all(parts %in% SCEN_METHODS))
                   intersect(SCEN_METHODS_ACTIVE, parts)
                 else NULL,
@@ -968,6 +984,19 @@ server <- function(input, output, session) {
       v <- scen_parse(tab[[nm]], SCEN_SPEC[[nm]])
       if (is.null(v)) bad <- c(bad, nm) else vals[nm] <- list(v)
     }
+    # The truth is the exception to "a missing row leaves the input alone": a
+    # file that says nothing about it must not inherit one from the session.
+    # Missing rows take the defaults, and the true theta the file's theta0.
+    n_from_file <- length(vals)
+    truth_default <- c(
+      list(truth_differs = FALSE, true_model = "SAME", kappa = 0, upsilon = 0,
+           p_max = 1, tox_link = "logit"),
+      setNames(lapply(1:4, function(i) {
+        nm <- paste0("theta", i)
+        vals[[nm]] %||% input[[nm]]
+      }), paste0("theta_true", 1:4)))
+    for (nm in setdiff(names(truth_default), names(vals)))
+      vals[nm] <- list(truth_default[[nm]])
     # Apply every design pair the file actually carries, whichever mode it
     # declares — a hand-edited file holding both shapes is honoured rather than
     # half-read. `want_pairs` governs only what counts as MISSING below.
@@ -987,7 +1016,7 @@ server <- function(input, output, session) {
     # every load would be noise, not information. A table is reported as one
     # name ("dose_M1/rho_M1") rather than two rows.
     missing <- c(
-      setdiff(setdiff(SCEN_PLAIN, names(tab)), bad),
+      setdiff(setdiff(setdiff(SCEN_PLAIN, TRUTH_FIELDS), names(tab)), bad),
       vapply(want_pairs, function(p) {
         if (any(c(p$dose, p$rho) %in% names(tab))) "" else
           paste0(p$dose, "/", p$rho)
@@ -996,7 +1025,7 @@ server <- function(input, output, session) {
     missing <- setdiff(missing[nzchar(missing)], bad)
     unknown <- setdiff(names(tab), c(names(SCEN_SPEC), SCEN_LEGACY))
 
-    if (length(vals) == 0) {
+    if (n_from_file == 0 && length(vals) == length(truth_default)) {
       showNotification(sprintf("Nothing usable in '%s.csv'.", name),
                        type = "error"); return(invisible(NULL))
     }
@@ -1015,8 +1044,10 @@ server <- function(input, output, session) {
     hist_now(s_to)                         # BEFORE restore -> echoes ignored
     restore_state(s_to)
 
+    n_applied <- length(intersect(names(vals), c(names(tab),
+                        vapply(SCEN_DESIGN_PAIRS, function(p) p$field, ""))))
     note <- sprintf("Loaded '%s' — %d parameter%s applied.",
-                    name, length(vals), if (length(vals) == 1) "" else "s")
+                    name, n_applied, if (n_applied == 1) "" else "s")
     # A heavily partial file can omit ~20 parameters; list a few and count the
     # rest rather than filling the screen with a notification.
     brief <- function(x, k = 6) {
@@ -3176,7 +3207,9 @@ server <- function(input, output, session) {
         # report the cap the run used, which is also what report_figures()
         # labelled the figures with.
         workers = run$workers, stability_lim = run_stability_lim(),
-        run_uniform = run$want_uniform, uniform_k = input$uniform_k
+        run_uniform = run$want_uniform, uniform_k = input$uniform_k,
+        # NULL with the panel off; the templates then read as they always did.
+        truth = describe_truth(results_rv$truth)
       ),
       designs = run$designs,
       uniform = run$uniform,

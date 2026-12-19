@@ -40,6 +40,10 @@ ticked for this run get a figure of their own here.
 
 ## Figure 7: RMSE of the θ estimates, by design {#sec-fig7}
 
+```{r no-rmse-theta-designs, eval = is.null(rd$tables$rmse), results = "asis"}
+cat("Not reported: the data come from a different model.\n")
+```
+
 ```{r fig-rmse-theta-designs, fig.width = FIG_W_D, fig.height = FIG_H_7, eval = has("rmse_theta_designs"), results = "asis"}
 for (.m in names(rd$plots$rmse_theta_designs)) {
   cat("\n\n**Method: ", .m, "**\n\n", sep = "")

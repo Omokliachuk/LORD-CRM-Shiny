@@ -309,3 +309,24 @@ safety_note <- function(design, truth, Gamma = 0.2, n, label) {
           label, 100 * s$share_above, as.integer(round(s$n_above)),
           as.integer(n), mtd, 100 * s$exp_tox)
 }
+
+#' One line describing the truths of a run, for the report; NULL without any
+#'
+#' @param truths named list of "cr_truth", one per working model
+describe_truth <- function(truths) {
+  if (is.null(truths)) return(NULL)
+  first <- truths[[1]]
+  links <- vapply(truths, function(t) t$model, character(1))
+  link  <- if (length(truths) > 1 && identical(unname(links), names(truths))) {
+    "efficacy link: the fitted model's"
+  } else paste("efficacy link", paste(unique(links), collapse = ", "))
+  num <- function(x) paste(vapply(x, format, character(1)), collapse = ", ")
+  paste0(c(
+    sprintf("θ = (%s)", num(first$theta)),
+    link,
+    paste("toxicity link", first$tox_link),
+    if (first$kappa != 0)   paste("κ =", format(first$kappa)),
+    if (first$upsilon != 0) paste("υ =", format(first$upsilon)),
+    if (first$p_max != 1)   paste("plateau p_max =", format(first$p_max))
+  ), collapse = "; ")
+}

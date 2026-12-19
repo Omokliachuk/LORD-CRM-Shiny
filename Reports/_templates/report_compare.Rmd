@@ -88,6 +88,12 @@ glance <- c(
   "Sample sizes"                = paste(rd$inputs$n_sizes, collapse = ", "),
   "Monte Carlo replicates"      = format(rd$inputs$N_sim, big.mark = ",")
 )
+# With the Truth panel on, theta above is only what the design and the analysis
+# assumed; say so, and name the mechanism that produced the data.
+if (!is.null(rd$inputs$truth)) {
+  names(glance)[2] <- "Nominal θ₀ (design and analysis)"
+  glance <- append(glance, c("True mechanism" = rd$inputs$truth), after = 2)
+}
 if (isTRUE(rd$inputs$run_uniform))
   glance["Comparator"] <- sprintf("Uniform design, %d dose levels",
                                   rd$inputs$uniform_k)
@@ -105,7 +111,8 @@ kt(data.frame(
                "dmin (lower bound of X)", "dmax (upper plot bound)"),
   Value = c(rd$inputs$theta, rd$inputs$Gamma, rd$inputs$Delta,
             rd$inputs$x_L, rd$inputs$x_U)
-), "True parameter vector and design region, shared by all four models. Doses are on the log scale throughout.")
+), if (is.null(rd$inputs$truth)) "True parameter vector and design region, shared by all four models. Doses are on the log scale throughout."
+   else "Nominal parameter vector θ₀ (design and analysis) and design region. Doses are on the log scale throughout.")
 ```
 
 ## Designs {#sec-designs}
@@ -209,8 +216,13 @@ kt(rd$tables$existence, exist_caption("model, "))
 rd$plots$rmse_theta
 ```
 
-```{r tab-rmse-theta}
+```{r tab-rmse-theta, eval = !is.null(rd$tables$rmse)}
 kt(rd$tables$rmse, "RMSE₁ and RMSE₂ of $\\hat\\theta$ by model, method and sample size.")
+```
+
+```{r no-rmse-theta, eval = is.null(rd$tables$rmse), results = "asis"}
+cat("θ-level RMSE is not reported: the data come from a different model, so",
+    "there is no true θ to compare the estimates with.\n")
 ```
 
 ## Figure 5: RMSE of the target doses {#sec-fig5}

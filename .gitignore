@@ -16,6 +16,7 @@
 Scenarios/*
 !Scenarios/Scenario\ A*
 !Scenarios/Scenario\ A/**
+!Scenarios/Scenario\ R\ *.csv
 
 # Reports/ is the exception: it holds GENERATED output. The templates are
 # source and are tracked; so are two demonstration reports, one per mode, named

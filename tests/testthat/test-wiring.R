@@ -73,3 +73,18 @@ test_that("a different truth per model is drawn in each facet", {
                             truth = tr)
   expect_silent(suppressWarnings(ggplot2::ggplot_build(on)))
 })
+
+test_that("a truth is described in one line for the report", {
+  expect_null(describe_truth(NULL))
+  one <- describe_truth(list(M1 = make_truth(th * c(1, 1, 1, 1.2), "M1")))
+  expect_identical(one, paste0("θ = (0.855, 0.566, -5.768, 1.2); ",
+                               "efficacy link M1; toxicity link logit"))
+  same <- describe_truth(list(M1 = make_truth(th, "M1"),
+                              M2 = make_truth(th, "M2")))
+  expect_match(same, "efficacy link: the fitted model's")
+  adv <- describe_truth(list(M1 = make_truth(th, "M4", kappa = -0.05,
+                                             p_max = 0.7)))
+  expect_match(adv, "efficacy link M4")
+  expect_match(adv, "κ = -0.05")
+  expect_match(adv, "plateau p_max = 0.7")
+})
