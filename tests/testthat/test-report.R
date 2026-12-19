@@ -1,5 +1,5 @@
-# Renders the real report through the real templates. Slow; needs a Chromium
-# browser and pandoc, and is skipped without them.
+# Renders the real report through the real templates. Slow. Needs pandoc and a
+# Chromium browser; skipped when no browser is found.
 report_html <- function(inputs, envir = parent.frame()) {
   d <- withr::local_tempdir(.local_envir = envir)
   dir.create(file.path(d, "Reports"))
