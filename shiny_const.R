@@ -118,6 +118,12 @@ model_choices <- c(
 )
 
 
+# Choices for the Truth panel. "SAME": the truth uses whichever efficacy link is
+# being fitted, so only theta (and the advanced terms) differ.
+true_model_choices <- c("Same as working model" = "SAME", head(model_choices, -1))
+tox_link_choices   <- c("Logistic (as fitted)" = "logit", "Probit" = "probit",
+                        "Complementary log-log" = "cloglog")
+
 # Small null-coalescing helper (Shiny ships one but keep self-contained)
 `%||%` <- function(a, b) if (is.null(a)) b else a
 

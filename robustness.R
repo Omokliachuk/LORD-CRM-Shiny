@@ -247,3 +247,65 @@ plot_deff_profile <- function(df) {
     theme_bw() +
     theme(legend.position = "bottom", legend.box = "vertical")
 }
+
+
+# =============================================================================
+# Wiring helpers: which truth, what it is scored against, what to say about it
+# =============================================================================
+# The server calls these; they take plain values so they can be tested without
+# a session.
+
+#' The mechanism that generates the data for working model mk
+#'
+#' With differs = FALSE the other arguments are ignored: the truth is theta_nom
+#' under mk, which is what the app simulated before there was a choice.
+#' true_model = "SAME" means the truth uses whichever link is being fitted.
+build_truth <- function(theta_nom, mk, differs = FALSE, theta_true = theta_nom,
+                        true_model = "SAME", kappa = 0, upsilon = 0,
+                        p_max = 1, tox_link = "logit") {
+  if (!isTRUE(differs)) return(make_truth(theta_nom, mk))
+  make_truth(theta_true,
+             if (identical(true_model, "SAME")) mk else true_model,
+             kappa = kappa, upsilon = upsilon, p_max = p_max,
+             tox_link = tox_link)
+}
+
+#' What the estimates of working model mk are scored against
+#'
+#' @return list(theta, targets, true_targets, comparable). `targets` is always
+#'   the true c(MinED, OBD, MTD). `true_targets` is what to hand compute_oc():
+#'   NULL with the panel off, so that call stays exactly main's. `comparable`
+#'   says whether the fitted theta and the true theta mean the same thing.
+truth_reference <- function(truth, differs, theta_nom, mk, Gamma, Delta) {
+  if (!isTRUE(differs)) {
+    return(list(theta = theta_nom,
+                targets = get_target_doses(theta_nom, Gamma, Delta, model = mk),
+                true_targets = NULL, comparable = TRUE))
+  }
+  tt <- targets_from_truth(truth, Gamma = Gamma, Delta = Delta)
+  list(theta = truth$theta, targets = tt, true_targets = tt,
+       comparable = truth$in_class && identical(truth$model, mk))
+}
+
+# The paper's names for the three doses; the engine says MinED.
+.target_names <- c(MinED = "MED", OBD = "OBD", MTD = "MTD")
+
+#' NULL, or a message naming the true target doses that could not be solved
+unsolved_targets_message <- function(targets, mk) {
+  missing <- names(targets)[is.na(targets)]
+  if (!length(missing)) return(NULL)
+  sprintf(paste0("%s: true %s could not be solved between ln dose -15 and 20. ",
+                 "Change the truth (CR Model tab)."),
+          mk, paste(.target_names[missing], collapse = " and "))
+}
+
+#' One sentence on what a design does to patients under the truth
+safety_note <- function(design, truth, Gamma = 0.2, n, label) {
+  s <- design_safety(design, truth, Gamma = Gamma, n = n)
+  mtd <- if (is.na(s$true_mtd)) "no true MTD in range" else
+           sprintf("true MTD (%.2f)", s$true_mtd)
+  sprintf(paste0("%s: under the true mechanism %.1f%% of patients (about %d of ",
+                 "%d) are at doses above the %s; expected toxicity rate %.1f%%."),
+          label, 100 * s$share_above, as.integer(round(s$n_above)),
+          as.integer(n), mtd, 100 * s$exp_tox)
+}

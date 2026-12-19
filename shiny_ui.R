@@ -147,7 +147,9 @@ ui <- fluidPage(
           helpText("Toxicity link is always logistic F(z) = eᶻ/(1+eᶻ). ",
                    "The efficacy link G(z) is model-specific (M1-M4)."),
           hr(),
-          helpText("True parameter vector: (theta1, theta2, theta3, theta4)"),
+          helpText(strong("Nominal θ₀"), " — builds the design and is where ",
+                   "FMLE starts: (theta1, theta2, theta3, theta4). With the ",
+                   "box below unticked it is also the truth."),
           fluidRow(
             column(6, numericInput("theta1", "theta1 (eff intercept)",
                                    value = default_theta[1], step = 0.1)),
@@ -170,8 +172,60 @@ ui <- fluidPage(
                                    step = 0.05))
           ),
           hr(),
-          helpText("Implied true target doses for current theta:"),
-          verbatimTextOutput("true_targets_preview")
+          helpText("Target doses implied by θ₀:"),
+          verbatimTextOutput("true_targets_preview"),
+
+          hr(),
+          checkboxInput("truth_differs", "Data come from a different truth",
+                        value = FALSE),
+          conditionalPanel(
+            "input.truth_differs == true",
+            helpText("The design and the analysis keep θ₀. Only the mechanism ",
+                     "that generates the data changes, and the results are ",
+                     "scored against it."),
+            actionButton("truth_copy", "Copy θ₀ into true θ", class = "btn-sm"),
+            br(), br(),
+            fluidRow(
+              column(6, numericInput("theta_true1", "true theta1",
+                                     value = default_theta[1], step = 0.1)),
+              column(6, numericInput("theta_true2", "true theta2",
+                                     value = default_theta[2], step = 0.1))
+            ),
+            fluidRow(
+              column(6, numericInput("theta_true3", "true theta3",
+                                     value = default_theta[3], step = 0.1)),
+              column(6, numericInput("theta_true4", "true theta4",
+                                     value = default_theta[4], step = 0.1))
+            ),
+            selectInput("true_model", "True efficacy model",
+                        choices = true_model_choices, selected = "SAME"),
+            tags$details(
+              # Bootstrap 3 sets summary to display:block, which drops the
+              # arrow and leaves nothing to say it can be opened.
+              tags$summary(style = "display:list-item; cursor:pointer;",
+                           "Advanced misspecification (click to open)"),
+              helpText("Quadratic terms in ln dose: efficacy predictor ",
+                       "θ₁ + θ₂x + κx², toxicity θ₃ + θ₄x + υx². The plateau ",
+                       "multiplies the efficacy probability."),
+              fluidRow(
+                column(6, numericInput("kappa", "κ (efficacy x²)",
+                                       value = 0, step = 0.01)),
+                column(6, numericInput("upsilon", "υ (toxicity x²)",
+                                       value = 0, step = 0.01))
+              ),
+              fluidRow(
+                column(6, numericInput("p_max", "Efficacy plateau p_max",
+                                       value = 1, min = 0.05, max = 1,
+                                       step = 0.05)),
+                column(6, selectInput("tox_link", "True toxicity link",
+                                      choices = tox_link_choices))
+              )
+            ),
+            br(),
+            helpText("True target doses, and what the current design does ",
+                     "to patients:"),
+            verbatimTextOutput("truth_preview")
+          )
         ),
 
         # ---- CR Model doses tab ----
@@ -250,7 +304,7 @@ ui <- fluidPage(
           hr(),
           checkboxInput("run_uniform",
                         "Also run the Uniform design",
-                        value = TRUE),
+                        value = FALSE),
           numericInput("uniform_k", "Uniform design dose levels",
                        value = UNIFORM_N_DOSES, min = 2, step = 1),
           helpText("Second arm on equally spaced doses from dmin to the MTD, ",
@@ -393,6 +447,29 @@ ui <- fluidPage(
                            class = "btn-sm"),
             br(), br(),
             plotOutput("sensitivity_plot", height = "550px")
+          ),
+
+          tabPanel(
+            "Robustness - design",
+            br(),
+            helpText("Analytic, no run required. ", strong("D-efficiency"),
+                     " compares a design with the D-LORD that would have been ",
+                     "built had the true θ been known. Above 1 means the ",
+                     "design gains information only by dosing above the true ",
+                     "MTD, so read it with the share of patients above it."),
+            uiOutput("robust_card"),
+            hr(),
+            helpText("Profile: the design is the D-LORD at θ₀ (not the dose ",
+                     "table); each panel moves one component of the truth."),
+            sliderInput("robust_pct_max",
+                        "Largest relative change in a θ component",
+                        min = 0.1, max = 0.5, value = 0.3, step = 0.05),
+            downloadButton("dl_deff_profile_plot", "Download as PNG",
+                           class = "btn-sm"),
+            downloadButton("dl_deff_profile_pdf", "Download as PDF",
+                           class = "btn-sm"),
+            br(), br(),
+            plotOutput("deff_profile_plot", height = "620px")
           ),
 
           tabPanel(

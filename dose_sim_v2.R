@@ -1205,7 +1205,9 @@ plot_theta <- function(results, oc, theta_true) {
     geom_histogram(bins = 30, fill = "steelblue", color = "white") +
     facet_grid(n ~ parameter, scales = "free_x") +
     geom_vline(
-      data = data.frame(parameter = paste0("theta", 1:4), true_val = theta_true),
+      # NA: no true value to draw (the data came from another model).
+      data = subset(data.frame(parameter = paste0("theta", 1:4),
+                               true_val = theta_true), is.finite(true_val)),
       aes(xintercept = true_val), color = "red", linetype = "dashed"
     ) +
     geom_text(
@@ -1610,7 +1612,16 @@ plot_pi_theoretical <- function(theta_true,
                                 x_U       = NULL,
                                 dose_grid = NULL,
                                 models    = names(CR_MODELS),
-                                designs   = NULL) {
+                                designs   = NULL,
+                                truth     = NULL) {
+  # truth: a "cr_truth" (robustness.R), or a list of them named by model when
+  #   the facets have different truths. Adds its curves dashed and its target
+  #   doses as hollow circles. NULL draws the figure exactly as before.
+  truth_of <- function(mk) {
+    if (is.null(truth)) NULL
+    else if (inherits(truth, "cr_truth")) truth
+    else truth[[mk]]
+  }
 
   comp_colors <- c(pi1 = "#2c7fb8",   # blue   - neutrality
                    pi2 = "#27ae60",   # green  - success
@@ -1629,6 +1640,24 @@ plot_pi_theoretical <- function(theta_true,
     )
   }))
 
+  # --- The truth's target doses, placed on the curve that defines each ------
+  truth_marks <- do.call(rbind, lapply(models, function(mk) {
+    tr <- truth_of(mk)
+    if (is.null(tr)) return(NULL)
+    tt <- targets_from_truth(tr, Gamma = Gamma, Delta = Delta)
+    d  <- as.numeric(tt[c("MinED", "OBD", "MTD")])
+    ok <- is.finite(d)
+    if (!any(ok)) return(NULL)
+    data.frame(
+      model_lab = paste0(mk, ": ", resolve_model(mk)$label),
+      d     = d[ok],
+      y     = vapply(which(ok), function(i)
+                     unname(tr$probs(d[i])[1, i]), numeric(1)),
+      color = unname(comp_colors[c("pi1", "pi2", "pi3")])[ok],
+      stringsAsFactors = FALSE
+    )
+  }))
+
   # --- Shared dose grid (same x-range in every facet) -----------------------
   has_bounds <- !is.null(x_L) && !is.null(x_U) && is.finite(x_L) && is.finite(x_U) && x_U > x_L
   # In comparison mode the doses come from the per-model designs, not x_k, so
@@ -1637,7 +1666,8 @@ plot_pi_theoretical <- function(theta_true,
     unlist(lapply(designs, function(d) if (is.null(d)) NULL else d$x), use.names = FALSE)
   } else x_k
   if (is.null(dose_grid)) {
-    anchors   <- c(anchor_doses, targets_all$d, if (has_bounds) c(x_L, x_U))
+    anchors   <- c(anchor_doses, targets_all$d, truth_marks$d,
+                   if (has_bounds) c(x_L, x_U))
     anchors   <- anchors[is.finite(anchors)]
     rng       <- if (length(anchors)) range(anchors) else c(-2, 6)
     pad       <- max(0.25 * diff(rng), 1)
@@ -1663,6 +1693,20 @@ plot_pi_theoretical <- function(theta_true,
     dplyr::mutate(color = unname(comp_colors[component]))
 
   model_labs <- unique(curves_all$model_lab)
+
+  truth_curves <- do.call(rbind, lapply(models, function(mk) {
+    tr <- truth_of(mk)
+    if (is.null(tr)) return(NULL)
+    P <- tr$probs(dose_grid)
+    data.frame(
+      model_lab = paste0(mk, ": ", resolve_model(mk)$label),
+      d         = rep(dose_grid, 3),
+      pi_val    = as.numeric(P),
+      component = rep(c("pi1", "pi2", "pi3"), each = length(dose_grid)),
+      color     = rep(unname(comp_colors), each = length(dose_grid)),
+      stringsAsFactors = FALSE
+    )
+  }))
 
   # --- Design doses (from the Doses tab) — same across all model facets ---
   # Drop blank / half-added rows (a freshly inserted table row has dose = NA
@@ -1871,6 +1915,21 @@ plot_pi_theoretical <- function(theta_true,
           # boxes as a stray rule under the "doses" key.
           legend.box.spacing = unit(2, "pt"),
           legend.box.margin  = margin(0, 0, 2, 0))
+
+  # Added as separate layers so that without a truth the figure is untouched.
+  if (!is.null(truth_curves)) {
+    p <- p +
+      geom_line(data = truth_curves,
+                aes(x = d, y = pi_val, color = color, group = component),
+                linewidth = 0.8, linetype = "dashed", show.legend = FALSE) +
+      labs(caption = paste("Solid: assumed at the nominal \u03b8.",
+                           "Dashed, and circles at MED / OBD / MTD: the true",
+                           "mechanism."))
+    if (!is.null(truth_marks))
+      p <- p + geom_point(data = truth_marks, aes(x = d, y = y, color = color),
+                          shape = 21, fill = "white", size = 2.6, stroke = 1.1,
+                          show.legend = FALSE)
+  }
 
   p
 }
@@ -2617,14 +2676,19 @@ plot_pi_curves <- function(results, theta_true,
                            x_k       = NULL,
                            band_lo   = 0.05,
                            band_hi   = 0.95,
-                           model     = "M1") {
+                           model     = "M1",
+                           truth     = NULL) {
+  # truth: a "cr_truth" when the data did not come from `model` at theta_true;
+  #   the reference curves and target lines then come from it. The bands are
+  #   always the fitted model's.
 
   method_label <- unique(results$method)
   m            <- resolve_model(model)
 
   # --- Dose grid -----------------------------------------------------------
-  true_targets <- get_target_doses(theta_true, Gamma = Gamma, Delta = Delta,
-                                   model = model)
+  true_targets <- if (is.null(truth)) {
+    get_target_doses(theta_true, Gamma = Gamma, Delta = Delta, model = model)
+  } else targets_from_truth(truth, Gamma = Gamma, Delta = Delta)
   if (is.null(dose_grid)) {
     anchors <- c(x_k, as.numeric(true_targets))
     anchors <- anchors[is.finite(anchors)]
@@ -2652,7 +2716,9 @@ plot_pi_curves <- function(results, theta_true,
                    pi2 = "#27ae60",   # green  - success
                    pi3 = "#c0392b")   # red    - toxicity
   
-  true_long <- pi_from_theta(theta_true, dose_grid) |>
+  reference <- if (is.null(truth)) pi_from_theta(theta_true, dose_grid) else
+    data.frame(d = dose_grid, truth$probs(dose_grid))
+  true_long <- reference |>
     tidyr::pivot_longer(c(pi1, pi2, pi3), names_to = "component",
                         values_to = "pi_true") |>
     dplyr::mutate(color = unname(comp_colors[component]))

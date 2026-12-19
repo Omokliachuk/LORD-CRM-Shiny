@@ -1175,9 +1175,43 @@ server <- function(input, output, session) {
     n_vec <- suppressWarnings(
       as.integer(trimws(strsplit(input$n_vals, ",", fixed = TRUE)[[1]]))
     )
-    c(list(theta_true = theta,
-           n_sizes    = n_vec[!is.na(n_vec) & n_vec > 0]),
+    c(list(theta_nom = theta,
+           n_sizes   = n_vec[!is.na(n_vec) & n_vec > 0]),
       parsed_design(""))
+  })
+
+  # ---- The Truth panel ----------------------------------------------------
+  # theta1..4 are the NOMINAL theta0: designs and the FMLE start. The panel
+  # changes only the mechanism that generates data and what results are scored
+  # against.
+  truth_settings <- function() {
+    list(differs    = isTRUE(input$truth_differs),
+         theta_true = c(input$theta_true1, input$theta_true2,
+                        input$theta_true3, input$theta_true4),
+         true_model = input$true_model %||% "SAME",
+         kappa      = input$kappa   %||% 0,
+         upsilon    = input$upsilon %||% 0,
+         p_max      = input$p_max   %||% 1,
+         tox_link   = input$tox_link %||% "logit")
+  }
+  truth_for <- function(mk, theta_nom, settings = truth_settings()) {
+    do.call(build_truth, c(list(theta_nom, mk), settings))
+  }
+  # Truths for several working models, or NULL with the panel off. A bad entry
+  # becomes a message in the panel that asked, not an error.
+  live_truths <- function(models, theta_nom) {
+    if (!isTRUE(input$truth_differs)) return(NULL)
+    out <- tryCatch(
+      setNames(lapply(models, truth_for, theta_nom = theta_nom), models),
+      error = function(e) conditionMessage(e))
+    if (is.character(out)) validate(need(FALSE, paste("True mechanism:", out)))
+    out
+  }
+
+  observeEvent(input$truth_copy, {
+    for (i in 1:4)
+      updateNumericInput(session, paste0("theta_true", i),
+                         value = input[[paste0("theta", i)]])
   })
 
   # One editor's design, blank rows dropped, in the (x, rho) shape the engine
@@ -1259,6 +1293,30 @@ server <- function(input, output, session) {
     print(round(tt, 3))
   })
 
+  output$truth_preview <- renderPrint({
+    theta <- c(input$theta1, input$theta2, input$theta3, input$theta4)
+    if (!isTRUE(input$truth_differs) || anyNA(theta)) return(invisible(NULL))
+    mdl    <- input$cr_model %||% "M1"
+    models <- if (is_cmp(mdl)) MODEL_KEYS else mdl
+    Gamma  <- input$Gamma %||% 0.2
+    rows <- tryCatch(do.call(rbind, lapply(models, function(mk) {
+      tr <- truth_for(mk, theta)
+      tt <- targets_from_truth(tr, Gamma = Gamma, Delta = input$Delta %||% 0.2)
+      d  <- if (is_cmp(mdl)) designs_cmp()[[mk]] else {
+        p <- parsed_design(""); list(x = p$x_k, rho = p$rho_k)
+      }
+      s <- if (is.null(design_problem(d))) design_safety(d, tr, Gamma = Gamma)
+      data.frame(model = mk,
+                 MED = round(tt[["MinED"]], 3), OBD = round(tt[["OBD"]], 3),
+                 MTD = round(tt[["MTD"]], 3),
+                 above_MTD = if (is.null(s)) "-" else
+                               sprintf("%.1f%%", 100 * s$share_above),
+                 exp_tox   = if (is.null(s)) "-" else
+                               sprintf("%.1f%%", 100 * s$exp_tox))
+    })), error = function(e) conditionMessage(e))
+    if (is.character(rows)) cat(rows) else print(rows, row.names = FALSE)
+  })
+
   # ---- Theoretical pi curve for the currently selected efficacy model ----
   # (M1-M4; analytic, no simulation needed). Reactive to Parameters/Doses
   # tab inputs only — recomputes instantly.
@@ -1285,7 +1343,8 @@ server <- function(input, output, session) {
         x_U        = input$x_U,
         models     = MODEL_KEYS,
         designs    = lapply(dz, function(d)
-                       if (length(d$x) >= 1) d else NULL)
+                       if (length(d$x) >= 1) d else NULL),
+        truth      = live_truths(MODEL_KEYS, theta)
       ))
     }
 
@@ -1297,7 +1356,8 @@ server <- function(input, output, session) {
       rho_k      = df$rho,
       x_L        = input$x_L,
       x_U        = input$x_U,
-      models     = mdl
+      models     = mdl,
+      truth      = live_truths(mdl, theta)
     )
   })
 
@@ -1679,6 +1739,98 @@ server <- function(input, output, session) {
     ps_base = function() if (is_cmp(input$cr_model)) PUB_BASE_GRID
               else PUB_BASE_1)
 
+  # =========================================================================
+  # Robustness - design: analytic efficiency and safety at the wrong theta
+  # =========================================================================
+  # NULL when D-efficiency is defined for the current inputs, else one line
+  # saying why it is not.
+  robust_explanation <- reactive({
+    mk <- input$cr_model %||% "M1"
+    if (is_cmp(mk))
+      return(paste("Choose a single efficacy model (CR Model tab): design",
+                   "efficiency is computed within one model."))
+    theta <- c(input$theta1, input$theta2, input$theta3, input$theta4)
+    req(!anyNA(theta))
+    tr <- live_truths(mk, theta)
+    if (!is.null(tr) && !(tr[[mk]]$in_class && tr[[mk]]$model == mk))
+      return(sprintf(paste("The current truth is outside the working model %s,",
+                           "so D-efficiency is not defined. Run a simulation",
+                           "to see its effect."), mk))
+    NULL
+  })
+
+  robust_card <- reactive({
+    msg <- robust_explanation()
+    if (!is.null(msg)) return(list(message = msg, table = NULL))
+    theta <- c(input$theta1, input$theta2, input$theta3, input$theta4)
+    req(!anyNA(theta), !is.na(input$x_L))
+    mk    <- input$cr_model %||% "M1"
+    Gamma <- input$Gamma %||% 0.2
+    tr    <- live_truths(mk, theta)
+    tt    <- if (is.null(tr)) theta else tr[[mk]]$theta
+    d       <- parsed_design("")
+    entered <- list(x = d$x_k, rho = d$rho_k)
+
+    built <- tryCatch(
+      list(nominal = solve_dlord(theta, input$x_L, Gamma, mk),
+           oracle  = solve_dlord(tt, input$x_L, Gamma, mk)),
+      error = function(e) conditionMessage(e))
+    if (is.character(built)) validate(need(FALSE, built))
+
+    designs <- list("Design in the table" = entered,
+                    "D-LORD at θ₀" = built$nominal)
+    if (!is.null(design_problem(entered))) designs <- designs[-1]
+
+    truth <- make_truth(tt, mk)
+    rows <- do.call(rbind, lapply(names(designs), function(nm) {
+      des <- designs[[nm]]
+      eff <- d_efficiency(des, tt, input$x_L, Gamma, mk, oracle = built$oracle)
+      s   <- design_safety(des, truth, Gamma = Gamma)
+      data.frame(Design = nm,
+                 `D-efficiency` = eff$eff,
+                 `Doses capped at true MTD` = eff$eff_capped,
+                 `Doses above true MTD removed` = eff$eff_in_range,
+                 `Share above true MTD` = s$share_above,
+                 `Expected toxicity rate` = s$exp_tox,
+                 `Highest P(toxicity)` = s$max_ptox,
+                 check.names = FALSE)
+    }))
+    list(message = NULL, table = rows, true_mtd = built$oracle$mtd)
+  })
+
+  output$robust_card <- renderUI({
+    card <- robust_card()
+    if (!is.null(card$message))
+      return(div(class = "alert alert-info", card$message))
+    tagList(h5(sprintf("Truth: true MTD = %.3f (ln dose)", card$true_mtd)),
+            tableOutput("robust_table"))
+  })
+  output$robust_table <- renderTable(robust_card()$table, digits = 3)
+
+  deff_reactive <- reactive({
+    msg <- robust_explanation()
+    if (!is.null(msg)) validate(need(FALSE, msg))
+    theta <- c(input$theta1, input$theta2, input$theta3, input$theta4)
+    req(!anyNA(theta), !is.na(input$x_L))
+    mk    <- input$cr_model %||% "M1"
+    mx    <- input$robust_pct_max %||% 0.3
+    withProgress(message = "Computing the efficiency profile", {
+      prof <- tryCatch(
+        deff_profile(theta, input$x_L, Gamma = input$Gamma %||% 0.2,
+                     model = mk, pct = seq(-mx, mx, length.out = 7)),
+        error = function(e) conditionMessage(e))
+    })
+    if (is.character(prof)) validate(need(FALSE, prof))
+    plot_deff_profile(prof)
+  })
+
+  output$deff_profile_plot <- renderPlotZ({
+    .screen_scale(deff_reactive(), TRUE)
+  })
+  add_figure_downloads("deff_profile", "deff_profile",
+                       function() deff_reactive(), w = 9, h = 7, ps_h = 5.4,
+                       ps_base = PUB_BASE_GRID)
+
   # ---- Results storage ----
   results_rv <- reactiveValues(
     combined     = NULL,
@@ -1695,7 +1847,15 @@ server <- function(input, output, session) {
     # model-tagged frames the grid plots consume. NULL in single-model mode,
     # which is how the renderers below tell the two apart.
     cmp          = NULL,
-    log          = ""
+    log          = "",
+    # theta_true above is what results are SCORED against. theta_nom is what
+    # the design and the analysis assumed; they differ only with the Truth
+    # panel on, when `truth` holds each working model's mechanism.
+    theta_nom        = NULL,
+    truth_on         = FALSE,
+    truth            = NULL,
+    theta_comparable = TRUE,
+    notes            = character(0)
   )
   
   # ---- Main run handler ----
@@ -1757,7 +1917,7 @@ server <- function(input, output, session) {
     # "theta1,theta3 in R; theta2,theta4 > 0" -- the location-scale CR model
     # requires positive efficacy/toxicity slopes for G/F to be increasing in
     # dose. isTRUE() guards against NA (an emptied theta spinbutton).
-    if (!isTRUE(inp$theta_true[2] > 0) || !isTRUE(inp$theta_true[4] > 0)) {
+    if (!isTRUE(inp$theta_nom[2] > 0) || !isTRUE(inp$theta_nom[4] > 0)) {
       showNotification(
         paste0("theta2 and theta4 must be > 0 (CR Model tab) — the paper's ",
                "contingent response model requires positive efficacy and ",
@@ -1779,7 +1939,7 @@ server <- function(input, output, session) {
     # efficacy link, so in comparison mode this is checked per model; MTD is
     # toxicity-only and therefore shared.
     targets_by_model <- lapply(run_models, function(mk)
-      get_target_doses(inp$theta_true, Gamma = input$Gamma,
+      get_target_doses(inp$theta_nom, Gamma = input$Gamma,
                        Delta = input$Delta, model = mk))
     names(targets_by_model) <- run_models
     unsolved <- run_models[vapply(targets_by_model, anyNA, logical(1))]
@@ -1929,6 +2089,47 @@ server <- function(input, output, session) {
                   "interpret the target-dose summaries with care."))
     }
 
+    # --- The truth, per working model ---------------------------------------
+    # With the panel off `refs` reproduces what this handler did before there
+    # was a choice: theta0 is the reference and nothing is overridden.
+    truth_on <- isTRUE(input$truth_differs)
+    settings <- truth_settings()
+    refs <- tryCatch(
+      setNames(lapply(run_models, function(mk) {
+        tr <- truth_for(mk, inp$theta_nom, settings)
+        c(list(truth = tr),
+          truth_reference(tr, truth_on, inp$theta_nom, mk,
+                          input$Gamma, input$Delta))
+      }), run_models),
+      error = function(e) conditionMessage(e))
+    if (is.character(refs)) {
+      showNotification(paste("True mechanism (CR Model tab):", refs),
+                       type = "error", duration = 10)
+      return()
+    }
+    if (truth_on) {
+      problems <- unlist(lapply(run_models, function(mk)
+        unsolved_targets_message(refs[[mk]]$targets, mk)))
+      if (length(problems)) {
+        showNotification(paste(problems, collapse = " "), type = "error",
+                         duration = 12)
+        return()
+      }
+      disordered <- run_models[vapply(run_models, function(mk) {
+        tt <- refs[[mk]]$targets
+        !(tt[["MinED"]] <= tt[["OBD"]] + ord_tol &&
+            tt[["OBD"]] <= tt[["MTD"]] + ord_tol)
+      }, logical(1))]
+      if (length(disordered)) {
+        tt <- refs[[disordered[1]]]$targets
+        note(sprintf(paste0("Under the true mechanism MED <= OBD <= MTD does ",
+                            "not hold (%s: MED=%.3f, OBD=%.3f, MTD=%.3f). ",
+                            "Running anyway."),
+                     disordered[1], tt[["MinED"]], tt[["OBD"]], tt[["MTD"]]))
+      }
+    }
+    comparable <- all(vapply(refs, function(r) r$comparable, logical(1)))
+
     n_cores_val <- if (input$n_cores == 0) NULL else input$n_cores
     n_steps     <- length(est_methods)
     log_buffer  <- character(0)
@@ -1942,7 +2143,7 @@ server <- function(input, output, session) {
     uni_d <- NULL
     if (want_uniform) {
       uni_d <- tryCatch(
-        uniform_design(inp$theta_true, x_L = input$x_L, Gamma = input$Gamma,
+        uniform_design(inp$theta_nom, x_L = input$x_L, Gamma = input$Gamma,
                        k = input$uniform_k),
         error = function(e) {
           note(paste("Uniform design skipped:", conditionMessage(e)))
@@ -1955,6 +2156,20 @@ server <- function(input, output, session) {
     # (solved per model below); in single-model mode it is whatever design the
     # Doses tab holds, which the tab's help text spells out.
     n_arms <- 1L + as.integer(want_uniform)
+
+    # Safety next to every efficiency number: what each simulated design does
+    # to patients under the truth, at the largest sample size.
+    if (truth_on) {
+      n_max <- max(inp$n_sizes)
+      for (mk in run_models) {
+        d <- if (cmp) cmp_designs[[mk]] else
+               list(x = inp$x_k, rho = inp$rho_k)
+        note(safety_note(d, refs[[mk]]$truth, input$Gamma, n_max, mk), 15)
+        if (want_uniform)
+          note(safety_note(uni_d, refs[[mk]]$truth, input$Gamma, n_max,
+                           paste(mk, "(Uniform)")), 15)
+      }
+    }
 
     # Weight of one dataset-generation pass relative to one estimation pass,
     # for the progress bar only. Generation costs far less CPU than estimation,
@@ -2001,8 +2216,9 @@ server <- function(input, output, session) {
             incProgress(0, detail = sprintf("%s - generating data", what))
             sd_mk <- pregenerate_datasets(
               N_sim = input$N_sim, n_sizes = inp$n_sizes, x_k = d$x,
-              rho_k = d$rho, theta_true = inp$theta_true,
+              rho_k = d$rho, theta_true = inp$theta_nom,
               model = mk, seed = input$seed,
+              truth = if (truth_on) refs[[mk]]$truth,
               progress_callback = function(n_done, n_val) {
                 incProgress(n_done * gen_step,
                             detail = sprintf("%s - generating data (n = %d)",
@@ -2013,7 +2229,7 @@ server <- function(input, output, session) {
               incProgress(0, detail = sprintf("%s - %s", what, m))
               run_simulation(
                 method = m, sim_data = sd_mk, x_k = d$x,
-                theta_start = inp$theta_true, Gamma = input$Gamma,
+                theta_start = inp$theta_nom, Gamma = input$Gamma,
                 Delta = input$Delta, stability_lim = input$stability_lim,
                 n_cores = n_cores_val, model = mk,
                 progress_callback = function(n_done) {
@@ -2031,13 +2247,19 @@ server <- function(input, output, session) {
           # Summaries for the Section 3.3 tabs, tagged with both grouping
           # variables. Reuses the same three engine functions the Figure 3-5
           # tabs call, so the two families cannot drift apart.
+          oc_of <- function(comb, mk) {
+            r <- refs[[mk]]
+            compute_oc(comb, r$theta, Gamma = input$Gamma, Delta = input$Delta,
+                       model = mk, true_targets = r$true_targets,
+                       theta_comparable = r$comparable)
+          }
           summarise_arm <- function(comb, mk, design_label) {
             tag <- function(d) { d$model <- mk; d$design <- design_label; d }
             list(
               exist = tag(compute_existence(comb)),
-              rmse  = tag(compute_rmse_theta(comb, inp$theta_true)),
-              oc    = tag(compute_oc(comb, inp$theta_true, Gamma = input$Gamma,
-                                     Delta = input$Delta, model = mk))
+              rmse  = if (comparable)
+                        tag(compute_rmse_theta(comb, refs[[mk]]$theta)),
+              oc    = tag(oc_of(comb, mk))
             )
           }
           uni_parts <- list()
@@ -2073,21 +2295,23 @@ server <- function(input, output, session) {
                 model   = mk,
                 design  = d,
                 combined = comb,
-                oc      = compute_oc(comb, inp$theta_true, Gamma = input$Gamma,
-                                     Delta = input$Delta, model = mk),
-                rmse    = compute_rmse_theta(comb, inp$theta_true),
+                oc      = oc_of(comb, mk),
+                rmse    = if (comparable)
+                            compute_rmse_theta(comb, refs[[mk]]$theta),
                 exist   = compute_existence(comb),
-                targets = targets_by_model[[mk]]
+                targets = refs[[mk]]$targets
               )
             })
             names(per) <- usable
             tag <- function(field) bind_rows(lapply(per, function(z) {
-              d <- z[[field]]; d$model <- z$model; d
+              d <- z[[field]]
+              if (is.null(d)) return(NULL)
+              d$model <- z$model; d
             }))
             results_rv$cmp <- list(
               per      = per,
               oc_all   = tag("oc"),
-              rmse_all = tag("rmse"),
+              rmse_all = if (comparable) tag("rmse"),
               exist_all= tag("exist"),
               designs  = lapply(per, `[[`, "design"),
               dropped  = setdiff(MODEL_KEYS, usable),
@@ -2099,9 +2323,9 @@ server <- function(input, output, session) {
               z$combined$model <- z$model; z$combined
             }))
             results_rv$oc           <- results_rv$cmp$oc_all
-            results_rv$theta_true   <- inp$theta_true
+            results_rv$theta_true   <- refs[[usable[1]]]$theta
             results_rv$model        <- CMP_KEY
-            results_rv$true_targets <- targets_by_model[[usable[1]]]
+            results_rv$true_targets <- refs[[usable[1]]]$targets
             results_rv$stability_lim <- input$stability_lim
             # Any exclusion was already reported at the point it was decided
             # (unsolvable target doses, or an unusable design table), with the
@@ -2132,16 +2356,10 @@ server <- function(input, output, session) {
                                 summarise_arm(uc,       mk, "Uniform"))
             }
             results_rv$combined     <- combined
-            results_rv$oc           <- compute_oc(combined, inp$theta_true,
-                                                  Gamma = input$Gamma,
-                                                  Delta = input$Delta,
-                                                  model = input$cr_model)
-            results_rv$theta_true   <- inp$theta_true
+            results_rv$oc           <- oc_of(combined, mk)
+            results_rv$theta_true   <- refs[[mk]]$theta
             results_rv$model        <- input$cr_model
-            results_rv$true_targets <- get_target_doses(
-              inp$theta_true, Gamma = input$Gamma, Delta = input$Delta,
-              model = input$cr_model
-            )
+            results_rv$true_targets <- refs[[mk]]$targets
             results_rv$stability_lim <- input$stability_lim
           }
 
@@ -2155,10 +2373,17 @@ server <- function(input, output, session) {
             gather <- function(field)
               bind_rows(lapply(uni_parts, `[[`, field))
             list(exist_all = gather("exist"),
-                 rmse_all  = gather("rmse"),
+                 rmse_all  = if (comparable) gather("rmse"),
                  oc_all    = gather("oc"),
                  uniform   = uni_d)
           } else NULL
+
+          results_rv$theta_nom        <- inp$theta_nom
+          results_rv$truth_on         <- truth_on
+          results_rv$truth            <- if (truth_on)
+                                           lapply(refs, function(r) r$truth)
+          results_rv$theta_comparable <- comparable
+          results_rv$notes            <- run_notes
         },
         message = function(m) {
           log_buffer <<- c(log_buffer, conditionMessage(m))
@@ -2187,7 +2412,7 @@ server <- function(input, output, session) {
           uniform = uni_d,
           designs = if (cmp) lapply(cmp_designs[run_models], as_design_df)
                     else data.frame(dose = inp$x_k, rho = inp$rho_k),
-          targets = targets_by_model,
+          targets = lapply(refs, function(r) r$targets),
           models  = run_models,
           dropped = if (cmp) setdiff(MODEL_KEYS, run_models) else character(0),
           notes   = run_notes
@@ -2316,8 +2541,17 @@ server <- function(input, output, session) {
     })
   }
 
+  # Reference values for the theta histograms: none when the fitted model is
+  # not the true one.
+  theta_reference <- function()
+    if (isTRUE(results_rv$theta_comparable)) results_rv$theta_true
+    else rep(NA_real_, 4)
+  truth_of_panel <- function(mdl)
+    if (isTRUE(results_rv$truth_on))
+      results_rv$truth[[if (is.na(mdl)) results_rv$model else mdl]]
+
   register_panels("theta", "600px", function(res, oc, mdl) {
-    plot_theta(res, oc, results_rv$theta_true)
+    plot_theta(res, oc, theta_reference())
   })
 
   register_panels("target", "600px", function(res, oc, mdl) {
@@ -2341,7 +2575,8 @@ server <- function(input, output, session) {
       x_k        = xk,
       band_lo    = input$band_range[1],
       band_hi    = input$band_range[2],
-      model      = if (is.na(mdl)) results_rv$model else mdl
+      model      = if (is.na(mdl)) results_rv$model else mdl,
+      truth      = truth_of_panel(mdl)
     )
   })
   
@@ -2371,7 +2606,8 @@ server <- function(input, output, session) {
         Gamma = input$Gamma, Delta = input$Delta,
         x_k = xk,
         band_lo = input$band_range[1], band_hi = input$band_range[2],
-        model = if (is.na(mdl)) results_rv$model else mdl
+        model = if (is.na(mdl)) results_rv$model else mdl,
+        truth = truth_of_panel(mdl)
       )
     })
   }
@@ -2412,8 +2648,14 @@ server <- function(input, output, session) {
     }))
   }
 
+  NOT_COMPARABLE <- paste(
+    "\u03b8-level RMSE is not defined when the data come from a different",
+    "model. Target-dose summaries are still reported, and the OC table keeps",
+    "\u03b8 RMSE for any working model that matches the truth.")
+
   rmse_theta_df <- reactive({
     req(results_display())
+    validate(need(isTRUE(results_rv$theta_comparable), NOT_COMPARABLE))
     .by_model(results_display(), function(d)
       compute_rmse_theta(d, results_rv$theta_true))
   })
@@ -2484,7 +2726,12 @@ server <- function(input, output, session) {
         " on the Simulation tab and re-run to populate this tab.")
   }
   output$existence_designs_plot_note    <- renderUI(design_cmp_note())
-  output$rmse_theta_designs_plot_note   <- renderUI(design_cmp_note())
+  output$rmse_theta_designs_plot_note   <- renderUI({
+    if (!is.null(results_rv$design_cmp) &&
+        !isTRUE(results_rv$theta_comparable))
+      return(div(class = "alert alert-info", NOT_COMPARABLE))
+    design_cmp_note()
+  })
   output$rmse_targets_designs_plot_note <- renderUI(design_cmp_note())
 
   # Figure 6 is one figure PER METHOD, not one figure with a method facet row.
@@ -2571,7 +2818,8 @@ server <- function(input, output, session) {
     )))
   }
   output$rmse_theta_designs_blocks <- renderUI(
-    .designs_blocks("rmse_theta_designs", "900px"))
+    if (isTRUE(results_rv$theta_comparable))
+      .designs_blocks("rmse_theta_designs", "900px"))
   output$rmse_targets_designs_blocks <- renderUI(
     .designs_blocks("rmse_targets_designs",
                     if (.designs_one_model("oc_all")) "520px" else "760px"))
@@ -2653,7 +2901,7 @@ server <- function(input, output, session) {
     lapply(unique(results_display()$method), function(m) {
       res_m <- dplyr::filter(results_rv$combined, method == m)
       oc_m  <- dplyr::filter(results_rv$oc,       method == m)
-      plot_theta(res_m, oc_m, results_rv$theta_true)
+      plot_theta(res_m, oc_m, theta_reference())
     })
   }
   output$dl_theta_plot <- downloadHandler(
@@ -2857,8 +3105,9 @@ server <- function(input, output, session) {
     }
 
     exist_df <- .by_model(results_rv$combined, compute_existence)
-    rmse_df  <- .by_model(results_rv$combined,
-                          function(d) compute_rmse_theta(d, results_rv$theta_true))
+    rmse_df  <- if (isTRUE(results_rv$theta_comparable))
+                  .by_model(results_rv$combined, function(d)
+                    compute_rmse_theta(d, results_rv$theta_true))
     oc_df    <- results_rv$oc
     dc       <- results_rv$design_cmp
     # The cap the run used, for the figure subtitles. report_payload() reads
@@ -2873,8 +3122,10 @@ server <- function(input, output, session) {
         existence    = safe(if (grid) plot_existence_grid(exist_df, lim)
                             else plot_existence(exist_df, results_rv$model,
                                                 lim)),
-        rmse_theta   = safe(if (grid) plot_rmse_theta_grid(rmse_df)
-                            else plot_rmse_theta(rmse_df, results_rv$model)),
+        rmse_theta   = safe(if (!is.null(rmse_df)) {
+                              if (grid) plot_rmse_theta_grid(rmse_df)
+                              else plot_rmse_theta(rmse_df, results_rv$model)
+                            }),
         rmse_targets = safe(if (grid) plot_rmse_targets_grid(oc_df)
                             else plot_rmse_targets(oc_df, results_rv$model)),
         # Named LISTS, one figure per method — the method is no longer a facet
@@ -2884,7 +3135,7 @@ server <- function(input, output, session) {
         existence_designs    = safe(if (!is.null(dc))
                                       .by_method(dc$exist_all, function(d, m)
                                         plot_existence_designs(d, lim, method = m))),
-        rmse_theta_designs   = safe(if (!is.null(dc))
+        rmse_theta_designs   = safe(if (!is.null(dc$rmse_all))
                                       .by_method(dc$rmse_all, function(d, m)
                                         plot_rmse_theta_designs(d, method = m))),
         rmse_targets_designs = safe(if (!is.null(dc))
@@ -2918,7 +3169,7 @@ server <- function(input, output, session) {
         r_version = R.version.string
       ),
       inputs = list(
-        theta = results_rv$theta_true, Gamma = input$Gamma, Delta = input$Delta,
+        theta = results_rv$theta_nom, Gamma = input$Gamma, Delta = input$Delta,
         x_L = input$x_L, x_U = input$x_U, n_sizes = run$n_sizes,
         N_sim = input$N_sim, seed = input$seed, methods = run$methods,
         # run_stability_lim(), not input$stability_lim: the settings row must
