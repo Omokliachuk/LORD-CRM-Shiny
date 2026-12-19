@@ -177,7 +177,8 @@ kt(data.frame(
   Dose      = c("MED", "OBD", "MTD"),
   `Log dose` = as.numeric(tt[c("MinED", "OBD", "MTD")]),
   check.names = FALSE
-), "Target doses implied by the true θ under this model — the values every RMSE below is measured against.", dp = 3)
+), if (is.null(rd$inputs$truth)) "Target doses implied by the true θ under this model — the values every RMSE below is measured against."
+   else "Target doses under the true mechanism — the values the target-dose summaries below are measured against.", dp = 3)
 ```
 
 ## Settings {#sec-settings}
@@ -214,7 +215,8 @@ rd$plots$pi
 ```
 
 The three outcome probabilities against log dose, with the design's support
-points and the true target doses marked.
+points and the `r if (is.null(rd$inputs$truth)) "true" else "nominal"` target doses marked.
+`r if (!is.null(rd$inputs$truth)) "The labelled lines are these nominal doses; the hollow circles are the true ones."`
 
 ## Figure 2: Sensitivity function {#sec-fig2}
 

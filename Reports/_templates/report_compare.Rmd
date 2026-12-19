@@ -145,7 +145,8 @@ kt(do.call(rbind, lapply(rd$meta$models, function(mk) {
   data.frame(Model = mk,
              MED = unname(tt["MinED"]), OBD = unname(tt["OBD"]),
              MTD = unname(tt["MTD"]))
-})), "Target doses implied by the true θ, per model. MED and OBD depend on the efficacy link; the MTD does not.", dp = 3)
+})), if (is.null(rd$inputs$truth)) "Target doses implied by the true θ, per model. MED and OBD depend on the efficacy link; the MTD does not."
+     else "Target doses under the true mechanism, listed against each working model.", dp = 3)
 ```
 
 ## Settings {#sec-settings}
@@ -185,6 +186,7 @@ rd$plots$pi
 
 One panel per model, each drawn on that model's own design. The support points
 and the model's own target doses are marked.
+`r if (!is.null(rd$inputs$truth)) "The labelled lines are the nominal ones; the hollow circles are the true ones."`
 
 ## Figure 2: Sensitivity functions {#sec-fig2}
 

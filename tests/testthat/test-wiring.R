@@ -88,3 +88,9 @@ test_that("a truth is described in one line for the report", {
   expect_match(adv, "κ = -0.05")
   expect_match(adv, "plateau p_max = 0.7")
 })
+
+test_that("the pi-curve caption says which target lines are nominal", {
+  p <- plot_pi_theoretical(th, x_L = -1.2, x_U = 5.77, models = "M1",
+                           truth = make_truth(th * c(1, 1, 1, 1.2), "M1"))
+  expect_match(p$labels$caption, "dotted target lines.*nominal")
+})

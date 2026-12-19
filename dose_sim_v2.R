@@ -1922,9 +1922,9 @@ plot_pi_theoretical <- function(theta_true,
       geom_line(data = truth_curves,
                 aes(x = d, y = pi_val, color = color, group = component),
                 linewidth = 0.8, linetype = "dashed", show.legend = FALSE) +
-      labs(caption = paste("Solid: assumed at the nominal \u03b8.",
-                           "Dashed, and circles at MED / OBD / MTD: the true",
-                           "mechanism."))
+      labs(caption = paste("Solid curves and dotted target lines: assumed at",
+                           "the nominal \u03b8.\nDashed curves and circles at",
+                           "MED / OBD / MTD: the true mechanism."))
     if (!is.null(truth_marks))
       p <- p + geom_point(data = truth_marks, aes(x = d, y = y, color = color),
                           shape = 21, fill = "white", size = 2.6, stroke = 1.1,

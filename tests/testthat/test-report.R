@@ -29,6 +29,7 @@ test_that("panel off: the report has no truth wording", {
   expect_match(r$text, "True θ")
   expect_no_match(r$text, "True mechanism")
   expect_no_match(r$text, "Nominal θ")
+  expect_match(r$text, "implied\\s+by\\s+the\\s+true\\s+θ\\s+under\\s+this\\s+model")
 })
 
 test_that("panel on: the report names the nominal theta and the mechanism", {
@@ -42,6 +43,10 @@ test_that("panel on: the report names the nominal theta and the mechanism", {
   expect_match(r$text, "plateau")
   expect_match(r$text, "above the true MTD")
   expect_match(r$text, "not reported: the data come from a different model")
+  # The labelled lines in Figure 1 are the nominal targets, not the true ones.
+  expect_match(r$text, "Target\\s+doses\\s+under\\s+the\\s+true\\s+mechanism")
+  expect_no_match(r$text, "implied\\s+by\\s+the\\s+true\\s+θ")
+  expect_match(r$text, "nominal\\s+target\\s+doses")
 })
 
 test_that("the comparison report renders with a different true model", {
@@ -51,4 +56,6 @@ test_that("the comparison report renders with a different true model", {
   expect_length(r$pdf, 1)
   expect_match(r$text, "True mechanism")
   expect_match(r$text, "efficacy link M4")
+  expect_match(r$text, "Target\\s+doses\\s+under\\s+the\\s+true\\s+mechanism")
+  expect_no_match(r$text, "depend\\s+on\\s+the\\s+efficacy\\s+link;")
 })
