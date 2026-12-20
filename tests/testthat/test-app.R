@@ -76,6 +76,39 @@ test_that("the page has the four steps and no wording from a manuscript", {
   expect_false(grepl("Scenario|Undo|Redo|report", text))
 })
 
+test_that("every figure and table has a sub-tab of its own", {
+  panes <- htmltools::tagQuery(ui)$find(".tab-pane")$selectedTags()
+  leaf <- Filter(function(p)
+    length(htmltools::tagQuery(p)$find(".tab-pane")$selectedTags()) == 0,
+    panes)
+  has <- function(p, cls)
+    length(htmltools::tagQuery(p)$find(cls)$selectedTags())
+  # a sub-tab holds one picture, or one table, and not both
+  for (p in leaf) {
+    expect_lte(has(p, ".shiny-image-output"), 1)
+    expect_lte(has(p, ".shiny-html-output.shiny-table-output") +
+               has(p, ".shiny-image-output"), 2)
+  }
+  shown <- function(id) any(vapply(leaf, function(p)
+    length(htmltools::tagQuery(p)$find(paste0("#", id))$selectedTags()) > 0,
+    logical(1)))
+  for (id in c(paste0("fig", 1:8), "table2", "table3a", "table3b", "table4"))
+    expect_true(shown(id), label = paste(id, "is in a sub-tab"))
+  # Table 3 has two parts and is one deliverable; table 4 and figure 8 are not
+  in_same <- function(a, b) any(vapply(leaf, function(p)
+    length(htmltools::tagQuery(p)$find(paste0("#", a))$selectedTags()) > 0 &&
+    length(htmltools::tagQuery(p)$find(paste0("#", b))$selectedTags()) > 0,
+    logical(1)))
+  expect_true(in_same("table3a", "table3b"))
+  expect_false(in_same("fig8", "table4"))
+  expect_false(in_same("fig1", "fig2"))
+  expect_false(in_same("fig3", "fig4"))
+  text <- gsub("<[^>]*>", " ", as.character(ui))
+  for (title in c("Probability curves, design doses and target doses",
+                  "Sensitivity functions"))
+    expect_match(text, title, fixed = TRUE)
+})
+
 # one small run of every part, in the folder the app will look in
 root <- withr::local_tempdir(.local_envir = testthat::teardown_env())
 small <- with_in(nsim = 20)

@@ -16,7 +16,8 @@ limits, the dose range and the simulation settings — drives four steps:
 | **Misspecified model** | The design and analysis when the true links are probit and the working links are logistic |
 
 The **Design** step redraws as the inputs change. The other three are filled by
-**Run**. Figures download as PNG or PDF, tables as CSV or LaTeX.
+**Run**. Each step has one sub-tab per figure or table, with its downloads:
+figures as PNG or PDF, tables as CSV or LaTeX, and all numbers of a step as CSV.
 
 ## Running the app
 
