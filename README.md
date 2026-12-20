@@ -6,7 +6,8 @@ Response Models"** by Oleksandr Sverdlov, Yevgen Ryeznik, Oleksandr Mokliachuk,
 and Weng Kee Wong.
 
 One set of inputs — the nominal model values, the toxicity and neutrality
-limits, the dose range and the simulation settings — drives four steps:
+limits, the dose range and the simulation settings, on two sub-tabs (**Model
+values** and **Simulation**) — drives four steps:
 
 | Step | What it shows |
 |---|---|

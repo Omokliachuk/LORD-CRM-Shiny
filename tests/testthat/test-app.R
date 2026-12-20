@@ -109,6 +109,30 @@ test_that("every figure and table has a sub-tab of its own", {
     expect_match(text, title, fixed = TRUE)
 })
 
+test_that("the inputs are on two sub-tabs and Run is on both", {
+  side <- htmltools::tagQuery(ui)$find("form.well")$selectedTags()
+  expect_length(side, 1)
+  q <- function(sel) htmltools::tagQuery(side[[1]])$find(sel)$selectedTags()
+  text <- gsub("<[^>]*>", " ", paste(vapply(q(".nav > li > a"),
+                                            as.character, ""), collapse = " "))
+  expect_match(text, "Model values", fixed = TRUE)
+  expect_match(text, "Simulation", fixed = TRUE)
+  panes <- q(".tab-pane")
+  expect_length(panes, 2)
+  where <- function(id) as.integer(unname(which(vapply(panes, function(p)
+    length(htmltools::tagQuery(p)$find(paste0("#", id))$selectedTags()) > 0,
+    logical(1)))))
+  for (id in c("theta1", "theta2", "theta3", "theta4", "Gamma", "Delta",
+               "x_L", "x_U"))
+    expect_identical(where(id), 1L, label = id)
+  for (id in c("n_acc", "n_par", "n_mod", "nsim", "seed", "cores"))
+    expect_identical(where(id), 2L, label = id)
+  # Run and Stop do not sit inside either sub-tab
+  for (id in c("run", "stop", "run_status"))
+    expect_length(where(id), 0)
+  expect_length(q("#run"), 1)
+})
+
 # one small run of every part, in the folder the app will look in
 root <- withr::local_tempdir(.local_envir = testthat::teardown_env())
 small <- with_in(nsim = 20)
