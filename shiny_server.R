@@ -20,6 +20,8 @@
 # Server
 # -----------------------------------------------------------------------------
 server <- function(input, output, session) {
+
+  paperServer("paper")                    # "Paper (Sections 5-7)" page
   
   # ---- Reactive: editable design tables ----
   # design_rv holds the single-model design. Its widget, its four rho buttons and

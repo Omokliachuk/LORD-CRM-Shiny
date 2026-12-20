@@ -101,3 +101,19 @@ test_that("the functional-form study reproduces the text's design numbers", {
   a <- t[t$config == "Oracle", ]; b <- t[t$config == "AnalysisMisspec", ]
   expect_identical(a$n_tox, b$n_tox)
 })
+
+test_that("a lost worker costs one scenario, not the whole unit", {
+  real  <- run_simulation
+  calls <- 0
+  here  <- environment(.paper_trials)
+  assign("run_simulation", function(...) {
+    calls <<- calls + 1
+    if (calls == 3) stop("error reading from connection")
+    real(...)
+  }, envir = here)
+  withr::defer(rm("run_simulation", envir = here))
+  out <- withr::local_tempdir()
+  run(out, "s62", N_sim = 3)                          # four schemes
+  expect_identical(calls, 5)
+  expect_true(file.exists(file.path(out, "s62", "manifest.dcf")))
+})

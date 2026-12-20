@@ -407,6 +407,67 @@ neg_penalized_ll <- function(theta, sim_data, x_k, n_k, model = "M1") {
   if (is.finite(v)) v else 1e10
 }
 
+#' neg_penalized_ll() for one dataset, as a function of theta alone
+#'
+#' Same numbers, value for value (a test holds the two together), a few times
+#' faster: everything that does not depend on theta is worked out once, and G
+#' and F are evaluated once per call instead of once for the likelihood and
+#' once for the penalty. The search calls this thousands of times per trial.
+.make_npll <- function(sim_data, x_k, n_k, model = "M1") {
+  m    <- resolve_model(model)
+  xd   <- sim_data$x
+  n1   <- sim_data$n1; n2 <- sim_data$n2; n3 <- sim_data$n3
+  same <- identical(as.numeric(xd), as.numeric(x_k))
+  k    <- length(x_k)
+  i    <- rep.int(seq_len(k), k); j <- rep(seq_len(k), each = k)
+  I    <- i[i < j]; J <- j[i < j]
+  D2   <- (x_k[I] - x_k[J])^2
+  z1_0 <- n1 == 0; z2_0 <- n2 == 0; z3_0 <- n3 == 0; z12_0 <- n1 + n2 == 0
+  G <- m$G; g <- m$g; logG <- m$logG; logGc <- m$logGc; winfo <- m$winfo
+  logistic <- is.null(m$tox)
+  pF   <- if (logistic) F_tox else m$tox$F
+  lF   <- if (logistic) stats::plogis else m$tox$F
+  eps  <- 1e-12; top <- 1 - 1e-12
+  function(theta) {
+    z1 <- theta[1] + theta[2] * xd
+    z2 <- theta[3] + theta[4] * xd
+    Gr <- G(z1); Fr <- pF(z2)
+    G1 <- Gr; lo <- Gr < eps; hi <- Gr > top
+    iG <- which(lo | hi)
+    if (length(iG)) { G1[which(lo)] <- eps; G1[which(hi)] <- top }
+    Fz <- Fr; lo <- Fr < eps; hi <- Fr > top
+    iF <- which(lo | hi)
+    if (length(iF)) { Fz[which(lo)] <- eps; Fz[which(hi)] <- top }
+    log_G <- log(G1); log_1_G <- log(1 - G1)
+    log_H <- log(Fz); log_1_H <- log(1 - Fz)
+    if (!is.null(logG)) {
+      if (length(iG)) { log_G[iG] <- logG(z1[iG]); log_1_G[iG] <- logGc(z1[iG]) }
+      if (length(iF)) {
+        log_H[iF]   <- lF(z2[iF], log.p = TRUE)
+        log_1_H[iF] <- lF(z2[iF], lower.tail = FALSE, log.p = TRUE)
+      }
+      log_1_G[z1_0] <- 0; log_G[z2_0] <- 0
+      log_1_H[z12_0] <- 0; log_H[z3_0] <- 0
+    }
+    ll <- sum(n1 * (log_1_G + log_1_H) + n2 * (log_G + log_1_H) + n3 * log_H)
+
+    if (!same) {                                   # information at the design
+      z1 <- theta[1] + theta[2] * x_k
+      z2 <- theta[3] + theta[4] * x_k
+      Gr <- G(z1); Fr <- pF(z2)
+      G1 <- pmin.int(pmax.int(Gr, eps), top)
+      iG <- which(Gr < eps | Gr > top)
+    }
+    g1  <- g(z1)
+    w_e <- (1 - Fr) * (g1^2 / (G1 * (1 - G1)))
+    if (!is.null(winfo) && length(iG)) w_e[iG] <- (1 - Fr[iG]) * winfo(z1[iG])
+    w_t <- if (logistic) Fr * (1 - Fr) else .tox_weight(m, z2)
+    a <- n_k * w_e; b <- n_k * w_t
+    v <- -(ll + 0.5 * (log(sum(a[I] * a[J] * D2)) + log(sum(b[I] * b[J] * D2))))
+    if (is.finite(v)) v else 1e10
+  }
+}
+
 # --- 2b. Single-replicate estimator functions --------------------------------
 
 #' Exact maximum likelihood for the M3 exponential efficacy link, the one link
@@ -518,55 +579,140 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
        valid = TRUE)
 }
 
+# --- starting points for the FMLE ---------------------------------------------
+#
+# The penalised likelihood of the four parameters can have several maxima, and
+# a local search finds the one near its start. Besides the nominal value and two
+# flat curves, the search therefore starts from a regression fit to the data and
+# from the best points of two fixed lattices of curves. Neither lattice knows
+# the nominal value.
+
+# the linear predictor at which a working efficacy curve equals p
+.eff_q <- function(m, p) switch(if (is.na(m$glm_link)) "exp" else m$glm_link,
+  exp = -log1p(-p), logit = stats::qlogis(p), probit = stats::qnorm(p),
+  cloglog = log(-log1p(-p)))
+
+# Two sets of candidate (theta1..theta4), one row each:
+#   slope  efficacy anchored at the lowest dose, toxicity at the highest, over
+#          a range of slopes, so that flat and very steep curves are both in it
+#   level  both curves through two probabilities, at the two end doses
+.search_lattices <- function(x, m) {
+  a <- min(x); b <- max(x)
+  cross <- function(E, Tx) cbind(E[rep(seq_len(nrow(E)), nrow(Tx)), ],
+                                 Tx[rep(seq_len(nrow(Tx)), each = nrow(E)), ])
+  e  <- expand.grid(z = .eff_q(m, c(.05, .2, .4, .6, .8)),
+                    s = c(-.3, .1, .25, .5, 1, 2))
+  tx <- expand.grid(z = .tox_q(m, c(.03, .1, .25, .45, .75)),
+                    s = c(-.3, .15, .4, .9, 1.4, 2.2, 3.5))
+  slope <- cross(cbind(e$z - e$s * a, e$s), cbind(tx$z - tx$s * b, tx$s))
+  line <- function(q1, q2) cbind((q1 * b - q2 * a) / (b - a), (q2 - q1) / (b - a))
+  e  <- expand.grid(p1 = c(.03, .15, .35, .6), p2 = c(.5, .75, .9, .99))
+  tx <- expand.grid(p1 = c(.002, .02, .08), p2 = c(.05, .15, .35, .65, .93))
+  level <- cross(line(.eff_q(m, e$p1), .eff_q(m, e$p2)),
+                 line(.tox_q(m, tx$p1), .tox_q(m, tx$p2)))
+  list(slope = unname(slope), level = unname(level))
+}
+
+# neg_penalized_ll() of every row of P at once, with probabilities floored.
+# Only used to rank starting points.
+.screen_values <- function(P, sim_data, x_k, n_k, m) {
+  inside <- function(p) { p[p < 1e-12] <- 1e-12; p[p > 1 - 1e-12] <- 1 - 1e-12; p }
+  eta <- function(i, x) P[, i] + outer(P[, i + 1], x)
+  dim_as <- function(v, like) { dim(v) <- dim(like); v }
+  z1 <- eta(1, sim_data$x); z2 <- eta(3, sim_data$x)
+  G  <- inside(dim_as(m$G(z1), z1))
+  Fz <- inside(dim_as(.tox_p(m, z2), z2))
+  ll <- drop(log(1 - G) %*% sim_data$n1 + log(G) %*% sim_data$n2 +
+               log(1 - Fz) %*% (sim_data$n1 + sim_data$n2) +
+               log(Fz) %*% sim_data$n3)
+  z1 <- eta(1, x_k); z2 <- eta(3, x_k)
+  G  <- inside(dim_as(m$G(z1), z1))
+  g  <- dim_as(m$g(z1), z1)
+  Fz <- dim_as(.tox_p(m, z2), z2)
+  we <- (1 - Fz) * g^2 / (G * (1 - G))
+  wt <- dim_as(.tox_weight(m, z2), z2)
+  k  <- length(x_k); de <- 0; dt <- 0
+  for (i in seq_len(k - 1)) for (j in (i + 1):k) {
+    d  <- n_k[i] * n_k[j] * (x_k[i] - x_k[j])^2
+    de <- de + d * we[, i] * we[, j]
+    dt <- dt + d * wt[, i] * wt[, j]
+  }
+  v <- -(ll + 0.5 * (log(de) + log(dt)))
+  v[!is.finite(v)] <- 1e10
+  v
+}
+
+# The starting points tried after theta_init
+.search_starts <- function(sim_data, x_k, n_k, theta_init, m) {
+  # flat curve through the observed toxicity rate, and flat in both curves
+  qt <- .tox_q(m, (sum(sim_data$n3) + 0.5) / (sum(n_k) + 1))
+  re <- (sum(sim_data$n2) + 0.5) / (sum(sim_data$n1 + sim_data$n2) + 1)
+  starts <- list(c(theta_init[1:2], qt, 0), c(.eff_q(m, re), 0, qt, 0))
+  # a binary regression for each curve, half a patient added to every cell
+  fit <- function(yes, no, link) {
+    b <- suppressWarnings(stats::glm.fit(
+      cbind(1, sim_data$x), cbind(yes + 0.5, no + 0.5),
+      family = stats::binomial(link))$coefficients)
+    b <- unname(b); b[!is.finite(b)] <- 0; b
+  }
+  starts <- c(starts, list(c(
+    fit(sim_data$n2, sim_data$n1,
+        if (is.na(m$glm_link)) "cloglog" else m$glm_link),
+    fit(sim_data$n3, sim_data$n1 + sim_data$n2,
+        if (is.null(m$tox)) "logit" else m$tox$link))))
+  L <- .search_lattices(x_k, m)
+  take <- c(slope = 6L, level = 3L)
+  for (name in names(take)) {
+    best <- order(.screen_values(L[[name]], sim_data, x_k, n_k, m))
+    starts <- c(starts, lapply(best[seq_len(take[[name]])],
+                               function(i) L[[name]][i, ]))
+  }
+  starts
+}
+
 #' FMLE estimator for one replicate
 #'
 #' Jointly optimises the Firth-penalised log-likelihood over all four
 #' parameters using Nelder-Mead, under the efficacy link implied by `model`.
 #'
-#' With a toxicity link other than the logistic the penalised likelihood can
-#' have a second peak at a nearly flat toxicity curve, which a search from
-#' theta_init does not reach (probit, n = 30: about 10% of trials). The model is
-#' then searched from a flat start as well and the higher peak is returned. The
-#' logistic link keeps the single search, so its results are unchanged.
+#' The penalised likelihood can have several maxima (the negative extreme value
+#' link, and a probit toxicity link, whose maximum can be a very steep curve),
+#' so the search is run from theta_init and from the points of .search_starts()
+#' and the highest is returned. theta_init wins ties.
+#'
+#' The exception is the exact exponential link (a threshold model): when nobody
+#' responds at the lowest dose its penalised likelihood has no finite maximum,
+#' so it is searched from theta_init alone, as before. M3_SMOOTH is bounded and
+#' is searched like the others.
 #'
 #' Returns list(theta_est, valid). `valid` is a real test, not a constant:
 #' Firth's penalty is usually described as guaranteeing a finite maximiser, but
 #' that is a theorem about logistic regression (Heinze & Schemper, 2002), while
 #' this is a joint four-parameter penalised likelihood and Nelder-Mead is a
-#' local search with a finite iteration cap. Since test 1 of the acceptance
-#' rule is finiteness and must mean the same thing for both arms, this checks it
-#' rather than asserting it. Measured cost: Pr(finite) is 1.0000 in all sixteen
-#' (model, n) cells at 5,000 replicates, so nothing is lost by being honest.
+#' local search with a finite iteration cap.
 estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1") {
+  m   <- resolve_model(model)
+  nll <- .make_npll(sim_data, x_k, n_k, m)
   search <- function(start) optim(
-    par    = start,
-    fn     = neg_penalized_ll,
-    sim_data = sim_data, x_k = x_k, n_k = n_k, model = model,
-    method = "Nelder-Mead",
-    control = list(maxit = 2000, reltol = 1e-8)
-  )
+    par = start, fn = nll, method = "Nelder-Mead",
+    control = list(maxit = 2000, reltol = 1e-8))
   fit <- search(theta_init)
-  m <- resolve_model(model)
-  bounded <- !is.na(m$glm_link)                        # all but M3
-  if (bounded || !is.null(m$tox)) {
-    # flat curve through the observed toxicity rate, and flat in both curves
-    qt <- .tox_q(m, (sum(sim_data$n3) + 0.5) / (sum(n_k) + 1))
-    starts <- list(c(theta_init[1:2], qt, 0))
-    if (bounded) {
-      re <- (sum(sim_data$n2) + 0.5) / (sum(sim_data$n1 + sim_data$n2) + 1)
-      qe <- switch(m$glm_link, logit = stats::qlogis(re),
-                   probit = stats::qnorm(re), cloglog = log(-log1p(-re)))
-      starts <- c(starts, list(c(qe, 0, qt, 0)))
-    }
-    # another peak counts only if it is higher by more than search noise
-    for (s in starts) {
+  threshold <- isTRUE(is.finite(m$z_lower))
+  if (!threshold) {
+    # another maximum counts only if it is higher by more than search noise
+    for (s in .search_starts(sim_data, x_k, n_k, theta_init, m)) {
+      if (nll(s) >= 1e10) next                    # optim() cannot start there
       alt <- search(s)
       if (alt$value < fit$value - 1e-5) fit <- alt
     }
-  }
-  if (bounded && fit$convergence != 0) {               # ran out of iterations
-    again <- search(fit$par)
-    if (again$value <= fit$value) fit <- again
+    if (fit$convergence != 0) {                   # ran out of iterations
+      again <- search(fit$par)
+      if (again$value <= fit$value) fit <- again
+    }
+  } else if (!is.null(m$tox)) {
+    qt  <- .tox_q(m, (sum(sim_data$n3) + 0.5) / (sum(n_k) + 1))
+    alt <- search(c(theta_init[1:2], qt, 0))
+    if (alt$value < fit$value - 1e-5) fit <- alt
   }
   list(theta_est = fit$par,
        valid     = all(is.finite(fit$par)) && fit$convergence == 0)
@@ -901,6 +1047,8 @@ run_simulation <- function(
     "get_target_doses", "filter_reason",
     "estimate_mle", "estimate_fmle", "fit_eff_optim", ".is_separated",
     "calc_firth_penalty", ".logdet_info", "neg_penalized_ll",
+    ".make_npll", ".eff_q", ".search_lattices", ".screen_values",
+    ".search_starts",
     "resolve_model", "CR_MODELS", "F_tox", "f_tox",
     ".tox_p", ".tox_q", ".tox_h", ".tox_weight"
   )

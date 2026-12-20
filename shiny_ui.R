@@ -127,6 +127,10 @@ ui <- fluidPage(
     )
   ),
 
+  # Two pages: the interactive simulator, and the outputs of Sections 5-7,
+  # which have their own controls and take none of the simulator's inputs.
+  tabsetPanel(id = "page", type = "pills",
+  tabPanel("Simulator", br(),
   sidebarLayout(
     sidebarPanel(
       width = 4,
@@ -677,5 +681,7 @@ ui <- fluidPage(
         ) else list()
       ))
     )
+  )),
+  tabPanel("Paper (Sections 5-7)", paperUI("paper"))
   )
 )

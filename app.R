@@ -41,6 +41,8 @@ EXTRA_OUTPUTS <- FALSE
 #   shiny_deps.R   -> packages (already sourced at the top; must precede all)
 #   dose_sim_v2.R  -> engine (CR_MODELS, default_worker_cores, solvers, plots)
 #   robustness.R   -> the true mechanism, when it differs from the design model
+#   paper_figs.R   -> Figures 3-8 and Tables 2-4 of Sections 5-7
+#   shiny_paper.R  -> the page that shows them
 #   shiny_const.R  -> defaults + model_choices, built FROM CR_MODELS
 #   shiny_ui.R     -> `ui`, evaluated at load time, reads those constants
 #   shiny_server.R -> `server`, a function definition only
@@ -54,6 +56,8 @@ EXTRA_OUTPUTS <- FALSE
 source("dose_sim_v2.R", local = TRUE, echo = FALSE, print.eval = TRUE, keep.source = TRUE)
 source("robustness.R",  local = TRUE, echo = FALSE)
 source("shiny_const.R",  local = TRUE, echo = FALSE)
+source("paper_figs.R",   local = TRUE, echo = FALSE)
+source("shiny_paper.R",  local = TRUE, echo = FALSE)
 source("shiny_ui.R",     local = TRUE, echo = FALSE)
 source("shiny_server.R", local = TRUE, echo = FALSE)
 

@@ -53,6 +53,7 @@ Scenarios/*
 !robustness.R
 !run_study.R
 !run_jbs.R
+!shiny_paper.R
 !paper_sim.R
 !paper_figs.R
 !LICENSE

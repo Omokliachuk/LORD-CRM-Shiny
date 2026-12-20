@@ -89,12 +89,13 @@ paper_grid <- function(delta) {
     p
   }
   one <- function(method) {
-    fit <- run_simulation(method, sim_data = sim, x_k = design$x,
-                          theta_start = settings$theta0,
-                          Gamma = settings$Gamma, Delta = settings$Delta,
-                          stability_lim = Inf, window = settings$window,
-                          n_cores = n_cores, model = model,
-                          keep_rejected = TRUE)
+    # retried here, so that a lost worker costs one scenario and not the unit
+    fit <- .with_retry(function()
+      run_simulation(method, sim_data = sim, x_k = design$x,
+                     theta_start = settings$theta0,
+                     Gamma = settings$Gamma, Delta = settings$Delta,
+                     stability_lim = Inf, window = settings$window,
+                     n_cores = n_cores, model = model, keep_rejected = TRUE))
     stopifnot(identical(as.integer(fit$n),
                         rep(as.integer(n_sizes), each = N_sim)))
     est <- fit[c(paste0("theta", 1:4), "MinED", "OBD", "MTD")]

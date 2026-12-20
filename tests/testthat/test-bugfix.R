@@ -146,3 +146,89 @@ test_that("rejected trials can keep their estimates and the reason", {
     expect_true(all(is.na(b[b$fail == 1, paste0("theta", 1:4)])))
   }
 })
+
+# --- the fast objective and the search ----------------------------------------
+
+all_models <- list(M1 = "M1", M2 = "M2", M3 = "M3", smooth = M3_SMOOTH,
+                   M4 = "M4", probit = with_tox_link("M2", "probit"))
+
+test_that("the compiled objective is neg_penalized_ll, value for value", {
+  set.seed(99)
+  datasets <- list(
+    data.frame(x = paper_design$x, n1 = c(5, 1, 0), n2 = c(2, 6, 9),
+               n3 = c(0, 0, 3)),
+    data.frame(x = paper_design$x, n1 = c(9, 0, 2), n2 = c(0, 7, 8),
+               n3 = c(0, 0, 0)),
+    data.frame(x = c(-1.2, 0.2, 1.6, 3.0, 4.4), n1 = c(4, 2, 0, 1, 0),
+               n2 = c(0, 2, 4, 2, 3), n3 = c(0, 0, 0, 1, 2)))
+  # ordinary values, then ones that push the probabilities to 0 and 1
+  th <- rbind(
+    matrix(c(runif(300, -3, 3), runif(300, -1, 2), runif(300, -12, 0),
+             runif(300, -1, 3)), 300),
+    matrix(c(runif(300, -40, 40), runif(300, -20, 20), runif(300, -60, 20),
+             runif(300, -20, 20)), 300),
+    c(-800, 0, -5, 1), c(0, 0, 0, 0), c(1, 1, -40, 1))
+  for (model in all_models) for (z in datasets) {
+    nk <- z$n1 + z$n2 + z$n3
+    f  <- .make_npll(z, z$x, nk, model)
+    a  <- apply(th, 1, f)
+    b  <- apply(th, 1, neg_penalized_ll, sim_data = z, x_k = z$x, n_k = nk,
+                model = model)
+    expect_identical(a, b)
+  }
+})
+
+test_that("the compiled objective allows design doses that differ from the data", {
+  z  <- data.frame(x = c(-1, 1, 4), n1 = c(5, 2, 0), n2 = c(1, 4, 6),
+                   n3 = c(0, 0, 2))
+  xk <- c(-1.2, 1.3, 4.4)
+  f  <- .make_npll(z, xk, c(6, 6, 8), "M1")
+  expect_identical(f(TH0), neg_penalized_ll(TH0, z, xk, c(6, 6, 8), "M1"))
+})
+
+test_that("the maximum found does not depend on the nominal value given", {
+  # probit/probit, one toxicity in one patient at the top dose: the maximum is
+  # a steep toxicity curve with probabilities near 1e-13 at the low doses
+  z <- data.frame(x = c(-1.204, 1.34, 3.54, 4.93), n1 = c(5, 0, 0, 0),
+                  n2 = c(2, 3, 19, 0), n3 = c(0, 0, 0, 1))
+  pr <- with_tox_link("M2", "probit")
+  nk <- z$n1 + z$n2 + z$n3
+  for (start in list(TH0, c(0, 0, 0, 0))) {
+    e <- estimate_fmle(z, z$x, nk, start, pr)
+    expect_lt(neg_penalized_ll(e$theta_est, z, z$x, nk, pr), 2.552)
+  }
+})
+
+test_that("two very different nominal values reach the same height", {
+  truths <- list(M1 = make_truth(TH0, "M1"), M4 = make_truth(TH0, "M4"),
+                 smooth = make_truth(TH0, M3_SMOOTH),
+                 probit = make_truth(TH0, "M2", tox_link = "probit"))
+  for (name in names(truths)) {
+    model <- all_models[[name]]
+    d     <- solve_dlord(TH0, -1.204, 0.2, model, x_U = 5.768)   # its own design
+    sets  <- pregenerate_datasets(150, 30, d$x, d$rho,
+                                  TH0, model = model, seed = 11,
+                                  truth = truths[[name]],
+                                  allocation = "random")[[1]]
+    gap <- vapply(sets, function(z) {
+      nk <- z$n1 + z$n2 + z$n3
+      v  <- function(start) neg_penalized_ll(
+        estimate_fmle(z, d$x, nk, start, model)$theta_est,
+        z, d$x, nk, model)
+      abs(v(TH0) - v(c(0, 0, 0, 0)))
+    }, numeric(1))
+    expect_lt(max(gap), 1e-3, label = paste(name, "largest difference"))
+  }
+})
+
+test_that("exact M3 is searched from the nominal value only", {
+  # its penalised likelihood has no finite maximum when nobody responds at the
+  # lowest dose, so a wider search would only run off further
+  z  <- data.frame(x = paper_design$x, n1 = c(9, 1, 0), n2 = c(0, 10, 7),
+                   n3 = c(0, 0, 2))
+  nk <- z$n1 + z$n2 + z$n3
+  ref <- optim(TH0, neg_penalized_ll, sim_data = z, x_k = z$x, n_k = nk,
+               model = "M3", method = "Nelder-Mead",
+               control = list(maxit = 2000, reltol = 1e-8))
+  expect_identical(estimate_fmle(z, z$x, nk, TH0, "M3")$theta_est, ref$par)
+})
