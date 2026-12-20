@@ -52,6 +52,7 @@ Scenarios/*
 !dose_sim_v2.R
 !robustness.R
 !run_study.R
+!run_jbs.R
 !LICENSE
 
 # 5. Keep .gitignore tracked
