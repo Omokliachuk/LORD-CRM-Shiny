@@ -1,0 +1,103 @@
+# paper_sim.R produces the data behind Figures 3-8 and Tables 2-4: one folder
+# per unit (study x model), trial-level files, resumable.
+
+source("../../paper_sim.R", local = TRUE)
+
+rd <- function(dir, unit, name) {
+  f <- file.path(dir, unit, name)
+  read.csv(if (file.exists(f)) f else paste0(f, ".gz"))
+}
+run <- function(out, units, N_sim = 6, ...)
+  suppressMessages(paper_run(out, units = units, N_sim = N_sim, n_cores = 2,
+                             code_id = "test", ...))
+
+test_that("the units cover the three studies", {
+  expect_setequal(paper_units(), c(paste0("s5_", c("M1", "M2", "M3", "M4")),
+                                   paste0("s61_", c("M1", "M2", "M3", "M4")),
+                                   "s62"))
+})
+
+test_that("a Section 5 unit has every trial, both methods, rejected ones kept", {
+  out <- withr::local_tempdir()
+  run(out, "s5_M1", N_sim = 40)
+  t <- rd(out, "s5_M1", "trials.csv")
+  expect_identical(nrow(t), 40L * 4L * 2L)
+  expect_identical(names(t), c("method", "n", "sim", "fail", "a1", "b1", "a2",
+    "b2", "MinED", "OBD", "MTD", "n_tox", "n_eff", "n_above_mtd", "sep_tox",
+    "sep_eff"))
+  expect_setequal(t$n, c(30, 45, 60, 90))
+  # MLE has no estimate exactly when a sub-model is separated
+  m <- t[t$method == "MLE", ]
+  expect_identical(m$fail == 1, m$sep_tox == 1 | m$sep_eff == 1)
+  expect_true(all(is.finite(t$a1[t$fail %in% c(2, 3)])))
+  tg <- rd(out, "s5_M1", "targets.csv")
+  expect_equal(tg$MTD, 4.381706, tolerance = 1e-5)
+  expect_equal(nrow(rd(out, "s5_M1", "design.csv")), 3)
+  info <- read.dcf(file.path(out, "s5_M1", "manifest.dcf"))[1, ]
+  expect_identical(unname(info[c("unit", "N_sim", "code_id", "seed")]),
+                   c("s5_M1", "40", "test", "12345"))
+})
+
+test_that("a finished unit is not run again, unless settings or code change", {
+  out  <- withr::local_tempdir()
+  stamp <- function() file.mtime(file.path(out, "s5_M2", "manifest.dcf"))
+  run(out, "s5_M2")
+  first <- stamp()
+  Sys.sleep(1.1); run(out, "s5_M2");              expect_identical(stamp(), first)
+  Sys.sleep(1.1); run(out, "s5_M2", N_sim = 7);   expect_gt(stamp(), first)
+  again <- stamp()
+  Sys.sleep(1.1)
+  suppressMessages(paper_run(out, "s5_M2", N_sim = 7, n_cores = 2,
+                             code_id = "other"))
+  expect_gt(stamp(), again)
+})
+
+test_that("a unit that loses a worker is tried again", {
+  calls <- 0
+  flaky <- function() { calls <<- calls + 1
+                        if (calls < 3) stop("error reading from connection")
+                        "done" }
+  expect_identical(suppressMessages(.with_retry(flaky, tries = 3)), "done")
+  calls <- 0
+  expect_error(suppressMessages(.with_retry(flaky, tries = 2)), "connection")
+})
+
+test_that("the parameter study writes designs, truths, efficiencies and trials", {
+  out <- withr::local_tempdir()
+  suppressMessages(paper_run(out, "s61_M1", N_sim = 3, n_cores = 2,
+                             code_id = "test", ids = c(1, 6), deltas = 0.2))
+  e <- rd(out, "s61_M1", "efficiency.csv")
+  own <- e$efficiency[e$design_id == e$true_id]
+  expect_equal(own, rep(1, length(own)), tolerance = 1e-6)
+  expect_setequal(e$design, c("LORD", "Uniform"))
+  t <- rd(out, "s61_M1", "trials.csv")
+  # centre point: nominal and uniform; corner: nominal, oracle and uniform
+  expect_identical(nrow(t), 15L)
+  # trial s uses the same random numbers under each design of a truth
+  truth <- make_truth(unlist(paper_grid(0.2)[6, paste0("theta", 1:4)]), "M1")
+  d <- .paper_lord(PAPER$theta0, "M1")
+  sim <- pregenerate_datasets(3, 60, d$x, d$rho, truth$theta, seed = PAPER$seed,
+                              stream = 6, truth = truth,
+                              allocation = "random")[["60"]]
+  expect_equal(t$n_tox[t$config == "Nominal" & t$true_id == 6],
+               vapply(sim, function(z) sum(z$n3), numeric(1)))
+  expect_equal(nrow(rd(out, "s61_M1", "targets.csv")), 2)
+})
+
+test_that("the functional-form study reproduces the text's design numbers", {
+  out <- withr::local_tempdir()
+  suppressMessages(paper_run(out, "s62", N_sim = 3, n_cores = 2,
+                             code_id = "test"))
+  eff <- rd(out, "s62", "efficiency.csv")
+  expect_equal(eff$efficiency, c(1, 0.58965, 0.73292, 0.60636),
+               tolerance = 2e-3)
+  tab <- rd(out, "s62", "models.csv")
+  expect_equal(tab$MTD, c(4.92638, 4.38171, 4.74588), tolerance = 1e-4)
+  t <- rd(out, "s62", "trials.csv")
+  expect_identical(nrow(t), 3L * 3L * 4L)
+  expect_true(all(c("pi1_at_MinED", "pi2_at_OBD", "pi3_at_MTD", "pi2_max")
+                  %in% names(t)))
+  # one set of random numbers for the four schemes: same true design, same data
+  a <- t[t$config == "Oracle", ]; b <- t[t$config == "AnalysisMisspec", ]
+  expect_identical(a$n_tox, b$n_tox)
+})

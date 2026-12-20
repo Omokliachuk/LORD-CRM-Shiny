@@ -53,6 +53,8 @@ Scenarios/*
 !robustness.R
 !run_study.R
 !run_jbs.R
+!paper_sim.R
+!paper_figs.R
 !LICENSE
 
 # 5. Keep .gitignore tracked

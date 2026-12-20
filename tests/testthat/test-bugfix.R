@@ -103,3 +103,46 @@ test_that("a stream number must be a whole number", {
   expect_error(pregenerate_datasets(1, 30, paper_design$x, paper_design$rho, TH0,
                                     seed = 1, stream = 1.5), "whole")
 })
+
+test_that("a nearly singular information matrix is not rescued by rounding", {
+  # here one efficacy weight is ordinary and the other two are essentially zero
+  x <- paper_design$x; nk <- c(9, 11, 10); th <- c(4.212, 2.277, -7.53, -1.703)
+  exact <- function(w) {                      # det of a 2 x 2 information matrix
+    a <- nk * w                               # as a sum of positive terms
+    log(a[1] * a[2] * (x[1] - x[2])^2 + a[1] * a[3] * (x[1] - x[3])^2 +
+          a[2] * a[3] * (x[2] - x[3])^2)
+  }
+  we <- eff_info_weight(x, th, "M4"); wt <- tox_info_weight(x, th, "M4")
+  expect_lt(exact(we), -500)
+  expect_equal(as.numeric(calc_firth_penalty(th, x, nk, "M4")),
+               0.5 * (exact(we) + exact(wt)))
+  expect_equal(dlord_logdet(x, nk / 30, th, "M4"),
+               exact(we) + exact(wt) - 4 * log(30))
+})
+
+test_that("a fit with no information at all is worst, not an error", {
+  z <- data.frame(x = paper_design$x, n1 = c(5, 5, 5), n2 = 1, n3 = 0)
+  v <- neg_penalized_ll(c(-800, 0, -5, 1), z, z$x, c(6, 6, 6), "M1")
+  expect_true(is.finite(v) && v >= 1e10)
+})
+
+test_that("rejected trials can keep their estimates and the reason", {
+  d   <- paper_design
+  sim <- pregenerate_datasets(60, 30, d$x, d$rho, TH0, seed = 4,
+                              allocation = "random")
+  run <- function(method, keep) sim_quiet(method, sim_data = sim, x_k = d$x,
+    theta_start = TH0, window = c(-3, 5), n_cores = 2, keep_rejected = keep)
+  for (method in c("MLE", "FMLE")) {
+    a <- run(method, FALSE); b <- run(method, TRUE)
+    expect_identical(b$fail, a$fail)
+    ok <- a$exists == 1
+    expect_identical(b[ok, ], a[ok, ])
+    # an estimate outside the window, or with a slope not positive, is kept
+    kept <- b$fail %in% c(2, 3)
+    expect_gt(sum(kept), 0)
+    expect_true(all(is.finite(as.matrix(b[kept, paste0("theta", 1:4)]))))
+    expect_true(all(is.na(a[!ok, paste0("theta", 1:4)])))
+    # with no estimate at all there is nothing to keep
+    expect_true(all(is.na(b[b$fail == 1, paste0("theta", 1:4)])))
+  }
+})

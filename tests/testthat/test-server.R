@@ -16,14 +16,12 @@ stored <- function(r) {
 }
 
 # main's fixture and today's run, without what was fixed after main: the M3 MLE
-# rows, and the FMLE rows of M1, M2 and M4 (test-baseline.R checks that those
-# only ever moved uphill). The rest agrees, up to the 1e-8 by which M4 design
-# doses moved.
+# rows and the FMLE rows (test-baseline.R checks that those only ever moved
+# uphill). The rest agrees, up to the 1e-8 by which M4 design doses moved.
 without_fixed <- function(x) {
   x <- without_m3_mle(x)
   if (!is.data.frame(x) || !"method" %in% names(x)) return(x)
-  m3 <- if ("model" %in% names(x)) x$model == "M3" else FALSE
-  x[x$method != "FMLE" | m3, ]
+  x[x$method != "FMLE", ]
 }
 expect_as_main <- function(r, fixture) {
   got <- stored(r)

@@ -344,6 +344,18 @@ filter_reason <- function(theta_est, targets, stability_limit = Inf,
 #' `.Internal` with the check skipped — identical results bit for bit, not an
 #' approximation — and are safe here because every argument is a plain numeric
 #' vector. Do not "simplify" them back.
+# log determinant of the 2 x 2 information matrix sum_k a_k (1, x_k)(1, x_k)'.
+# By Cauchy-Binet it is a sum of positive terms, so it stays right when the
+# matrix is nearly singular. LU (determinant()) subtracts two nearly equal
+# numbers there and returns rounding noise, which can be larger than the truth
+# by hundreds of units on the log scale.
+.logdet_info <- function(a, x) {
+  k <- length(x)
+  i <- rep.int(seq_len(k), k); j <- rep(seq_len(k), each = k)
+  p <- i < j
+  log(sum(a[i[p]] * a[j[p]] * (x[i[p]] - x[j[p]])^2))
+}
+
 calc_firth_penalty <- function(theta, x_k, n_k, model = "M1") {
   m   <- resolve_model(model)
   z1  <- theta[1] + theta[2] * x_k
@@ -358,11 +370,7 @@ calc_firth_penalty <- function(theta, x_k, n_k, model = "M1") {
     w_e[i] <- (1 - Fz[i]) * m$winfo(z1[i])
   }
   w_t <- .tox_weight(m, z2)
-  X   <- cbind(1, x_k)
-  Me  <- t(X) %*% (n_k * w_e * X)
-  Mt  <- t(X) %*% (n_k * w_t * X)
-  0.5 * (determinant(Me, logarithm = TRUE)$modulus +
-           determinant(Mt, logarithm = TRUE)$modulus)
+  0.5 * (.logdet_info(n_k * w_e, x_k) + .logdet_info(n_k * w_t, x_k))
 }
 
 #' Negative penalised log-likelihood (minimised by optim)
@@ -393,7 +401,10 @@ neg_penalized_ll <- function(theta, sim_data, x_k, n_k, model = "M1") {
   ll <- sum(sim_data$n1 * (log_1_G + log_1_H) +
               sim_data$n2 * (log_G   + log_1_H) +
               sim_data$n3 *  log_H)
-  -(ll + calc_firth_penalty(theta, x_k, n_k, model))
+  v <- -(ll + calc_firth_penalty(theta, x_k, n_k, model))
+  # a point where the data carry no information is the worst there is, but
+  # optim() cannot start at an infinite value
+  if (is.finite(v)) v else 1e10
 }
 
 # --- 2b. Single-replicate estimator functions --------------------------------
@@ -835,6 +846,8 @@ default_worker_cores <- function() {
 #'         exists, fail, theta1-4, MinED, OBD, MTD, n, method, model
 #'         `fail` is 0 for an accepted replicate, 1 if no finite estimate came
 #'         back, otherwise filter_reason()'s 2 or 3; exists == (fail == 0).
+#'         Rejected rows are NA in theta and the targets, unless keep_rejected,
+#'         which keeps what a rejected (2 or 3) estimate was.
 #' @param progress_callback Optional function(n_done); called after every
 #'   `progress_chunk` replicates complete (across all n_sizes), with the
 #'   count just finished, so a caller can drive a progress bar smoothly
@@ -856,7 +869,8 @@ run_simulation <- function(
     model          = "M1",
     progress_callback = NULL,
     progress_chunk     = NULL,
-    window             = NULL
+    window             = NULL,
+    keep_rejected      = FALSE
 ) {
   method <- match.arg(toupper(method), c("MLE", "FMLE"))
 
@@ -886,7 +900,7 @@ run_simulation <- function(
   exports <- c(
     "get_target_doses", "filter_reason",
     "estimate_mle", "estimate_fmle", "fit_eff_optim", ".is_separated",
-    "calc_firth_penalty", "neg_penalized_ll",
+    "calc_firth_penalty", ".logdet_info", "neg_penalized_ll",
     "resolve_model", "CR_MODELS", "F_tox", "f_tox",
     ".tox_p", ".tox_q", ".tox_h", ".tox_weight"
   )
@@ -947,7 +961,9 @@ run_simulation <- function(
         # the stability limit. One rule, both methods, one flag.
         why <- filter_reason(est$theta_est, targets, stability_lim, window)
         if (why != 0L)
-          return(c(exists = 0L, fail = why, rep(NA_real_, 7)))
+          return(c(exists = 0L, fail = why,
+                   if (keep_rejected) c(est$theta_est, targets)
+                   else rep(NA_real_, 7)))
 
         c(exists = 1L, fail = 0L, est$theta_est, targets)
       }
@@ -1024,13 +1040,10 @@ design_fim_blocks <- function(x_k, rho_k, theta, model = "M1") {
 #' block as crossprod(X, w*X) instead of looping over support points — the
 #' first-order solver below evaluates this on a fine grid many times over.
 dlord_logdet <- function(x, rho, theta, model = "M1") {
-  X  <- cbind(1, x)
-  ME <- crossprod(X, (rho * eff_info_weight(x, theta, model)) * X)
-  MT <- crossprod(X, (rho * tox_info_weight(x, theta, model)) * X)
-  dE <- tryCatch(determinant(ME, logarithm = TRUE)$modulus, error = function(e) NA_real_)
-  dT <- tryCatch(determinant(MT, logarithm = TRUE)$modulus, error = function(e) NA_real_)
+  dE <- .logdet_info(rho * eff_info_weight(x, theta, model), x)
+  dT <- .logdet_info(rho * tox_info_weight(x, theta, model), x)
   if (!is.finite(dE) || !is.finite(dT)) return(NA_real_)
-  as.numeric(dE + dT)
+  dE + dT
 }
 
 #' Solve for the restricted D-optimal design (D-LORD)
