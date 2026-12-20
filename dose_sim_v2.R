@@ -469,6 +469,12 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
 #' Jointly optimises the Firth-penalised log-likelihood over all four
 #' parameters using Nelder-Mead, under the efficacy link implied by `model`.
 #'
+#' With a toxicity link other than the logistic the penalised likelihood can
+#' have a second peak at a nearly flat toxicity curve, which a search from
+#' theta_init does not reach (probit, n = 30: about 10% of trials). The model is
+#' then searched from a flat start as well and the higher peak is returned. The
+#' logistic link keeps the single search, so its results are unchanged.
+#'
 #' Returns list(theta_est, valid). `valid` is a real test, not a constant:
 #' Firth's penalty is usually described as guaranteeing a finite maximiser, but
 #' that is a theorem about logistic regression (Heinze & Schemper, 2002), while
@@ -478,13 +484,21 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
 #' rather than asserting it. Measured cost: Pr(finite) is 1.0000 in all sixteen
 #' (model, n) cells at 5,000 replicates, so nothing is lost by being honest.
 estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1") {
-  fit <- optim(
-    par    = theta_init,
+  search <- function(start) optim(
+    par    = start,
     fn     = neg_penalized_ll,
     sim_data = sim_data, x_k = x_k, n_k = n_k, model = model,
     method = "Nelder-Mead",
     control = list(maxit = 2000, reltol = 1e-8)
   )
+  fit <- search(theta_init)
+  m <- resolve_model(model)
+  if (!is.null(m$tox)) {
+    # flat curve through the observed toxicity rate
+    rate <- (sum(sim_data$n3) + 0.5) / (sum(n_k) + 1)
+    flat <- search(c(theta_init[1:2], .tox_q(m, rate), 0))
+    if (flat$value < fit$value) fit <- flat
+  }
   list(theta_est = fit$par,
        valid     = all(is.finite(fit$par)) && fit$convergence == 0)
 }
