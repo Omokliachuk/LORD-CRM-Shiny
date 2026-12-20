@@ -24,7 +24,7 @@ test_that("a Section 5 unit has every trial, both methods, rejected ones kept", 
   expect_identical(nrow(t), 40L * 4L * 2L)
   expect_identical(names(t), c("method", "n", "sim", "fail", "a1", "b1", "a2",
     "b2", "MinED", "OBD", "MTD", "n_tox", "n_eff", "n_above_mtd", "sep_tox",
-    "sep_eff"))
+    "sep_eff", "eff_low"))
   expect_setequal(t$n, c(30, 45, 60, 90))
   # MLE has no estimate exactly when a sub-model is separated
   m <- t[t$method == "MLE", ]
@@ -155,4 +155,48 @@ test_that("Section 6.2 draws its own random numbers", {
   nk  <- function(a) a$z$n1 + a$z$n2 + a$z$n3
   expect_length(nk(d5[[1]]), 3)
   expect_false(identical(nk(d5[[1]]), nk(d5[[length(d5)]])))
+})
+
+test_that("M3 is the original exponential link unless asked otherwise", {
+  expect_identical(PAPER$m3_link, "exact")
+  expect_identical(.paper_model("M3"), "M3")
+})
+
+test_that("the grid of true parameter sets follows theta0", {
+  g <- paper_grid(0.2, theta0 = c(1, 2, -3, 4))
+  expect_equal(unname(unlist(g[1, paste0("theta", 1:4)])), c(1, 2, -3, 4))
+  expect_equal(unname(unlist(g[17, paste0("theta", 1:4)])),
+               c(1.2, 2.4, -3.6, 4.8))
+  expect_equal(paper_grid(0.2), paper_grid(0.2, theta0 = PAPER$theta0))
+})
+
+test_that("a truth with no D-optimal design is left empty, not invented", {
+  # id 4 at delta 0.2: the M3 threshold falls inside the dose range
+  expect_null(.paper_lord_or_null(
+    unname(unlist(paper_grid(0.2)[4, paste0("theta", 1:4)])), "M3"))
+  out <- withr::local_tempdir()
+  suppressMessages(paper_run(out, "s61_M3", N_sim = 3, n_cores = 2,
+                             code_id = "test", ids = c(1, 4), deltas = 0.2))
+  e <- rd(out, "s61_M3", "efficiency.csv")
+  expect_true(all(is.na(e$efficiency[e$true_id == 4])))
+  expect_true(all(is.finite(e$efficiency[e$true_id == 1 & e$design_id != 4])))
+  # safety of a design that exists is still computed under that truth
+  expect_true(all(is.finite(e$max_tox[e$true_id == 4])))
+  expect_false(any(e$design_id == 4))
+  expect_identical(rd(out, "s61_M3", "designs.csv")$id |> unique(), 1L)
+  t <- rd(out, "s61_M3", "trials.csv")
+  expect_setequal(t$config[t$true_id == 4], c("Nominal", "Uniform"))
+})
+
+test_that("each trial records the successes at the lowest design dose", {
+  out <- withr::local_tempdir()
+  run(out, "s5_M3", N_sim = 5)
+  t <- rd(out, "s5_M3", "trials.csv")
+  d <- .paper_lord(PAPER$theta0, "M3")
+  sim <- pregenerate_datasets(5, c(30, 45, 60, 90), d$x, d$rho, PAPER$theta0,
+                              model = "M3", seed = PAPER$seed,
+                              truth = make_truth(PAPER$theta0, "M3"),
+                              allocation = "random")
+  want <- vapply(sim[["30"]], function(z) z$n2[which.min(z$x)], numeric(1))
+  expect_equal(t$eff_low[t$method == "FMLE" & t$n == 30], want)
 })

@@ -10,6 +10,7 @@
 #
 #   Rscript paper_sim.R --out <dir> [--units s5_M1,s62] [--nsim 5000]
 #                       [--cores 16] [--seed 12345] [--code-id <commit>] [--force]
+#                       [--settings settings.rds]   replaces PAPER below
 #
 # Settings of the paper:
 #   * every patient is randomised to a design dose (complete randomisation)
@@ -19,9 +20,10 @@
 # Trial files keep every trial. `fail` is 0 for an accepted one, 1 if there is
 # no estimate, 2 if a slope is not positive, 3 if a target dose is missing or
 # outside the window; estimates of rejected (2, 3) trials are kept.
-# M3 uses the smoothed exponential link M3_SMOOTH, as the draft of Sections 5-7
-# does (PAPER$m3_link <- "exact" gives the formula printed in the paper, under
-# which some truths of Section 6.1 have no D-optimal design).
+# M3 is the original exponential link 1 - exp(-z), z > 0. Under it some truths of
+# Section 6.1 have no D-optimal design (their rows are left empty), and the
+# penalised likelihood has no finite maximum in a trial with no success at the
+# lowest dose (column eff_low). m3_link = "smooth" gives M3_SMOOTH instead.
 # =============================================================================
 
 PAPER <- list(
@@ -32,7 +34,7 @@ PAPER <- list(
   Delta     = 0.2,
   window    = c(-1.204, 5.768) + c(-1, 1) * (5.768 + 1.204),
   seed      = 12345,
-  m3_link   = "smooth",
+  m3_link   = "exact",
   n_s5      = c(30, 45, 60, 90),
   deltas    = c(0.1, 0.2, 0.3),
   delta_sim = 0.2,
@@ -53,10 +55,19 @@ paper_units <- function()
   solve_dlord(theta, settings$x_L, settings$Gamma,
               .paper_model(model, settings), x_U = settings$x_U)
 
+# The design at theta, or NULL when there is none: M3 with its threshold inside
+# the dose range, or an MTD at or below x_L. Any other error is a real one.
+.paper_lord_or_null <- function(theta, model, settings = PAPER)
+  tryCatch(.paper_lord(theta, model, settings),
+           dlord_illposed = function(e) NULL,
+           error = function(e)
+             if (grepl("no restricted domain", conditionMessage(e))) NULL
+             else stop(e))
+
 # theta0 and the 16 corners theta0 * (1 +/- delta)
-paper_grid <- function(delta) {
+paper_grid <- function(delta, theta0 = PAPER$theta0) {
   s  <- rbind(0, as.matrix(expand.grid(c(-1, 1), c(-1, 1), c(-1, 1), c(-1, 1))))
-  th <- sweep(1 + delta * s, 2, PAPER$theta0, "*")
+  th <- sweep(1 + delta * s, 2, theta0, "*")
   colnames(s)  <- paste0("s", 1:4)
   colnames(th) <- paste0("theta", 1:4)
   data.frame(id = seq_len(17), delta = delta, s, th, row.names = NULL)
@@ -82,7 +93,8 @@ paper_grid <- function(delta) {
     n_eff       = count(function(z) sum(z$n2)),
     n_above_mtd = count(function(z) sum((z$n1 + z$n2 + z$n3)[above])),
     sep_tox     = count(function(z) .is_separated(z$x, z$n1 + z$n2, z$n3)),
-    sep_eff     = count(function(z) .is_separated(z$x, z$n1, z$n2)))
+    sep_eff     = count(function(z) .is_separated(z$x, z$n1, z$n2)),
+    eff_low     = count(function(z) z$n2[which.min(z$x)]))
   at <- function(dose, k) {
     p <- rep(NA_real_, length(dose))
     i <- !is.na(dose)
@@ -142,12 +154,12 @@ paper_s61 <- function(mk, N_sim, settings, n_cores, ids = 1:17,
                       deltas = settings$deltas) {
   model    <- .paper_model(mk, settings)
   theta_of <- function(delta, id)
-    unname(unlist(paper_grid(delta)[id, paste0("theta", 1:4)]))
+    unname(unlist(paper_grid(delta, settings$theta0)[id, paste0("theta", 1:4)]))
   key <- function(delta, id) paste(delta, id)
 
   lords <- list()
   for (dl in deltas) for (j in unique(c(1, ids)))
-    lords[[key(dl, j)]] <- .paper_lord(theta_of(dl, j), mk, settings)
+    lords[[key(dl, j)]] <- .paper_lord_or_null(theta_of(dl, j), mk, settings)
   unif <- uniform_design(settings$theta0, settings$x_L, settings$Gamma)
 
   designs <- targets <- eff <- list()
@@ -155,8 +167,9 @@ paper_s61 <- function(mk, N_sim, settings, n_cores, ids = 1:17,
     th_j  <- theta_of(dl, j)
     truth <- make_truth(th_j, model)
     ref   <- lords[[key(dl, j)]]
-    designs[[length(designs) + 1]] <-
-      cbind(delta = dl, id = j, .paper_design_rows(ref, settings))
+    if (!is.null(ref))
+      designs[[length(designs) + 1]] <-
+        cbind(delta = dl, id = j, .paper_design_rows(ref, settings))
     tt <- targets_from_truth(truth, Gamma = settings$Gamma,
                              Delta = settings$Delta)
     targets[[length(targets) + 1]] <- data.frame(
@@ -164,12 +177,15 @@ paper_s61 <- function(mk, N_sim, settings, n_cores, ids = 1:17,
       MTD = tt[["MTD"]])
     for (i in c(ids, 0)) {            # design i is built at theta_i; 0: uniform
       d <- if (i == 0) unif else lords[[key(dl, i)]]
+      if (is.null(d)) next
       s <- design_safety(d, truth, Gamma = settings$Gamma)
       eff[[length(eff) + 1]] <- data.frame(
         delta = dl, true_id = j, design_id = i,
         design = if (i == 0) "Uniform" else "LORD",
-        efficiency = d_efficiency(d, th_j, settings$x_L, settings$Gamma, model,
-                                  oracle = ref, x_U = settings$x_U)$eff,
+        # no efficiency without a D-optimal design to compare with
+        efficiency = if (is.null(ref)) NA_real_ else
+          d_efficiency(d, th_j, settings$x_L, settings$Gamma, model,
+                       oracle = ref, x_U = settings$x_U)$eff,
         max_tox = s$max_ptox, exp_tox = s$exp_tox, w_above_mtd = s$share_above)
     }
   }
@@ -180,10 +196,11 @@ paper_s61 <- function(mk, N_sim, settings, n_cores, ids = 1:17,
   for (j in ids) {
     message(sprintf("parameter study: %s, truth %d", mk, j))
     truth   <- make_truth(theta_of(dl, j), model)
-    configs <- list(Nominal = nominal, Oracle = .paper_lord(theta_of(dl, j), mk,
-                                                            settings),
+    configs <- list(Nominal = nominal,
+                    Oracle = .paper_lord_or_null(theta_of(dl, j), mk, settings),
                     Uniform = unif)
     if (j == 1) configs$Oracle <- NULL          # nominal is the oracle there
+    configs <- Filter(Negate(is.null), configs)
     for (cf in names(configs)) {
       # one stream per truth: separate between truths, shared by the designs
       # (and by the models), so that their differences are paired
@@ -376,6 +393,8 @@ if (sys.nframe() == 0) {
     i <- match(paste0("--", name), args)
     if (is.na(i)) default else args[i + 1]
   }
+  rds <- opt("settings", NA)
+  if (!is.na(rds)) PAPER <- readRDS(rds)
   code_id <- opt("code-id", tryCatch(
     system2("git", c("rev-parse", "--short", "HEAD"), stdout = TRUE),
     error = function(e) "unknown", warning = function(w) "unknown"))
