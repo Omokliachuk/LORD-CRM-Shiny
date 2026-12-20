@@ -73,3 +73,12 @@ test_that("an unknown core count is left to the script", {
   expect_false("--cores" %in% a)
   expect_false(anyNA(a))
 })
+
+test_that("opening the page shows the results without a button press", {
+  testServer(paperServer, {
+    session$setInputs(dir = res)
+    expect_match(output$message, "Loaded")
+    expect_true(!is.null(output$fig3$src))
+    expect_match(output$table2, "<table")
+  })
+})

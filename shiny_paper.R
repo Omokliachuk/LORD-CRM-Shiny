@@ -119,13 +119,18 @@ paperUI <- function(id) {
 paperServer <- function(id) {
   shiny::moduleServer(id, function(input, output, session) {
 
+    # ignoreNULL = FALSE: the folder in the box is also loaded when the page is
+    # first opened, without a button press. The outputs that need it are not
+    # evaluated while the page is hidden, so the Simulator does not pay for it.
     loaded <- shiny::eventReactive(input$load, {
-      tryCatch({
-        d <- load_paper(input$dir)
-        list(d = d, s5 = sec5_summary(d), s61 = sec61_simulation(d),
-             s62 = sec62_simulation(d))
-      }, error = function(e) e)
-    })
+      shiny::withProgress(message = "Loading results (about 20 s)", {
+        tryCatch({
+          d <- load_paper(input$dir)
+          list(d = d, s5 = sec5_summary(d), s61 = sec61_simulation(d),
+               s62 = sec62_simulation(d))
+        }, error = function(e) e)
+      })
+    }, ignoreNULL = FALSE)
     ready <- function() {
       r <- loaded()
       shiny::validate(shiny::need(!inherits(r, "error"),
