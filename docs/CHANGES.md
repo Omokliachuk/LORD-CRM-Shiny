@@ -77,9 +77,10 @@ lattices (slopes at one end dose; probabilities at both end doses). Nelder-Mead
 runs from each and the highest maximum is kept. A search that runs out of
 iterations is restarted once.
 
-The exact M3 link (the app's simulator) is searched from the nominal value and
-the flat toxicity start only: without any responder at the lowest dose its
-penalised likelihood has no finite maximum, and a wider search would chase it.
+The exact M3 link is searched from the nominal value only (and, with a probit
+toxicity link, a flat toxicity start): without any success at the lowest dose
+its penalised likelihood has no finite maximum, and a wider search would chase
+it. The app uses this link; see section 5.
 
 Evidence that the maximum is found:
 
@@ -92,6 +93,9 @@ Evidence that the maximum is found:
 - on 25,000 of the paper's own datasets (Section 5 M4 at n = 30 and 45, M3 at
   n = 30; Section 6.2 oracle and wrong design at n = 30), a wider search found
   no higher maximum.
+
+The last two checks, and the M3 part of the first two, were run while M3 meant
+the smoothed link. They have not been repeated for the exact one.
 
 So the search is not exhaustive: a missed maximum is rare, but possible.
 
@@ -106,8 +110,11 @@ So the search is not exhaustive: a missed maximum is rare, but possible.
 - New: random allocation, a target window, a cap on the design range, a probit
   toxicity link, the smoothed M3 link, D-efficiency and safety of designs under
   other parameter values.
-- New scripts `paper_sim.R` and `paper_figs.R` and an app page for Figures 3-8
-  and Tables 2-4.
+- New scripts `paper_sim.R` and `paper_figs.R` for Figures 3-8 and Tables 2-4.
+- The app was rebuilt around them: one set of inputs and four steps (design,
+  accuracy, misspecified parameters, misspecified model). Only the paper's
+  figures and tables are shown. The PDF report, saved scenarios and undo/redo
+  are out for now. Labels say "misspecified" where the draft says "wrong".
 
 ## 5. Where the code differs from the draft text of Sections 5-7
 
@@ -119,8 +126,16 @@ The authors need to change the text or ask for the code to change.
   probit-toxicity datasets. The code searches as described in section 3.
 - The text does not mention that the penalised likelihood can have several
   local maxima.
-- M3 is computed with G(z) = 1 - (1 + e^{30z})^{-1/30}. The text describes the
-  exact link with a threshold. The constant 30 matters and is not in the text.
+- M3 is computed with the exact link 1 - exp(-z), z > 0, as the text describes
+  it. The draft's numbers came from the smooth version 1 - (1 + e^{30z})^{-1/30}.
+  With the exact link:
+  - some true parameter sets have no D-optimal design (ids 4, 8, 12 and 16 at
+    delta = 0.2 and 0.3), so their M3 efficiency and oracle entries are empty;
+  - in trials with no success at the lowest dose (about a quarter at n = 30,
+    1% at n = 90) the penalised likelihood has no finite maximum. The FMLE
+    reported is where the search from the nominal values stopped, and such
+    trials are counted like any other. "The FMLE always exists" does not hold
+    for M3, and whether to count them as no estimate is still open.
 - The text finds target doses on a grid with step 0.1 on [-20, 60]; the code
   solves for the root on [-15, 20]. A target outside [-15, 20] is outside the
   acceptance window anyway.
@@ -131,8 +146,7 @@ The authors need to change the text or ask for the code to change.
 
 - The MLE is accepted whether or not `glm` converged, as on `main`. In all
   Section 5 data it did converge.
-- With the exact M3 link the app can still report an FMLE that depends on where
-  the search started.
+- With the exact M3 link an FMLE can depend on where the search started
+  (section 5).
 - The information weights lose precision for toxicity probabilities within
   1e-16 of one, where the fit is heavily penalised anyway.
-- The app's simulator still numbers its figures as the submitted paper does.
