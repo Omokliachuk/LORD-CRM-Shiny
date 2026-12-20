@@ -77,6 +77,8 @@ DEFAULT_STABILITY_LIM <- 30
 #   M2  Probit                  G(z) = Phi(z)
 #   M3  Exponential             G(z) = 1 - e^{-z},  z > 0   (else 0)
 #   M4  Negative extreme value  G(z) = 1 - exp(-e^z)        (complementary log-log)
+#   M3C Cauchy                  G(z) = 1/2 + atan(z)/pi     (a candidate to take
+#                                                            the place of M3)
 #
 # Each registry entry supplies:
 #   label     human-readable name
@@ -136,6 +138,23 @@ CR_MODELS <- list(
       z <- pmin(z, 700)
       exp(2 * z - exp(z) - ifelse(z < -30, z, log(-expm1(-exp(z)))))
     }
+  ),
+  # The Cauchy distribution function. Its tails are polynomial, not
+  # exponential: 1 - G(z) ~ 1/(pi z), so the neutrality probability falls, and
+  # the efficacy probability rises, slowly with dose. R's binomial() calls the
+  # matching link "cauchit". pcauchy() and dcauchy() are in stats, which a
+  # parallel worker has.
+  M3C = list(
+    label    = "Cauchy",
+    G        = function(z) stats::pcauchy(z),
+    g        = function(z) stats::dcauchy(z),
+    glm_link = "cauchit",
+    z_lower  = -Inf,
+    logG     = function(z) stats::pcauchy(z, log.p = TRUE),
+    logGc    = function(z) stats::pcauchy(z, lower.tail = FALSE, log.p = TRUE),
+    winfo    = function(z)                               # g^2 / (G (1 - G))
+      exp(2 * stats::dcauchy(z, log = TRUE) - stats::pcauchy(z, log.p = TRUE) -
+            stats::pcauchy(z, lower.tail = FALSE, log.p = TRUE))
   )
 )
 
@@ -172,6 +191,10 @@ M3_SMOOTH <- list(
   # the OBD can lie far down this tail when the efficacy slope is shallow
   z_search = -20
 )
+
+# The four links of the paper; the grids and plots default to these, not to
+# every entry of the registry.
+PAPER_MODEL_KEYS <- c("M1", "M2", "M3", "M4")
 
 #' Resolve a model argument (registry key "M1".."M4", a label, or an already
 #' resolved list) to a CR_MODELS entry. Defaults to M1 (logistic).
@@ -605,7 +628,7 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
 # the linear predictor at which a working efficacy curve equals p
 .eff_q <- function(m, p) switch(if (is.na(m$glm_link)) "exp" else m$glm_link,
   exp = -log1p(-p), logit = stats::qlogis(p), probit = stats::qnorm(p),
-  cloglog = log(-log1p(-p)))
+  cloglog = log(-log1p(-p)), cauchit = stats::qcauchy(p))
 
 # Two sets of candidate (theta1..theta4), one row each:
 #   slope  efficacy anchored at the lowest dose, toxicity at the highest, over
@@ -2035,7 +2058,7 @@ plot_pi_theoretical <- function(theta_true,
                                 x_L       = NULL,
                                 x_U       = NULL,
                                 dose_grid = NULL,
-                                models    = names(CR_MODELS),
+                                models    = PAPER_MODEL_KEYS,
                                 designs   = NULL,
                                 truth     = NULL) {
   # truth: a "cr_truth" (robustness.R), or a list of them named by model when
@@ -2646,7 +2669,7 @@ LABEL_PAD <- unit(0.10, "lines")
 #'         Callers must handle the error form — an ill-posed model must not
 #'         abort the whole sweep, it just loses its panel.
 solve_dlord_all <- function(theta_true, x_L, Gamma = 0.2,
-                            models = names(CR_MODELS), ...) {
+                            models = PAPER_MODEL_KEYS, ...) {
   out <- lapply(models, function(mk)
     tryCatch(solve_dlord(theta_true, x_L = x_L, Gamma = Gamma, model = mk, ...),
              dlord_illposed = function(e) list(error = conditionMessage(e)),
@@ -2661,7 +2684,7 @@ solve_dlord_all <- function(theta_true, x_L, Gamma = 0.2,
 #'                re-solving when the caller already has it.
 #' @return ggplot object
 plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
-                                  models = names(CR_MODELS), designs = NULL) {
+                                  models = PAPER_MODEL_KEYS, designs = NULL) {
   if (is.null(designs))
     designs <- solve_dlord_all(theta_true, x_L, Gamma, models)
 

@@ -48,8 +48,14 @@ paper_units <- function()
   c(paste0("s5_", PAPER_MODELS), paste0("s61_", PAPER_MODELS), "s62")
 
 # The engine's model for one of the paper's labels
-.paper_model <- function(mk, settings = PAPER)
-  if (identical(mk, "M3") && settings$m3_link == "smooth") M3_SMOOTH else mk
+# M3 is the exponential link (m3_link "exact", or "smooth" for the draft's
+# smoothed version) or, as a candidate replacement, the Cauchy link ("cauchy").
+.paper_model <- function(mk, settings = PAPER) {
+  if (!settings$m3_link %in% c("exact", "smooth", "cauchy"))
+    stop("m3_link must be exact, smooth or cauchy.", call. = FALSE)
+  if (!identical(mk, "M3")) return(mk)
+  switch(settings$m3_link, smooth = M3_SMOOTH, cauchy = "M3C", mk)
+}
 
 .paper_lord <- function(theta, model, settings = PAPER)
   solve_dlord(theta, settings$x_L, settings$Gamma,
