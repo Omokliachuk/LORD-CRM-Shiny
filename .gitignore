@@ -46,14 +46,13 @@ Scenarios/*
 !README.md
 !app.R
 !shiny_deps.R
-!shiny_const.R
 !shiny_ui.R
 !shiny_server.R
+!shiny_run.R
 !dose_sim_v2.R
 !robustness.R
 !run_study.R
 !run_jbs.R
-!shiny_paper.R
 !paper_sim.R
 !paper_figs.R
 !LICENSE

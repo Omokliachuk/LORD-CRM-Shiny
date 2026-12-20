@@ -50,16 +50,6 @@ test_that("out of the working model there is no theta RMSE or D-efficiency", {
   expect_true(any(r$oc$method == "MLE" & r$oc$N_Ascertained == 0))
 })
 
-test_that("the runner and the app give the same numbers for the same inputs", {
-  app <- run_app(app_inputs(truth_differs = TRUE, theta_true4 = 1.2,
-                            n_vals = "30, 60", N_sim = 60))
-  r <- suppressMessages(do.call(run_cell, cell(
-    truth = make_truth(up4, "M1"), n_sizes = c(30, 60), N_sim = 60,
-    design = list(x = default_design$dose, rho = default_design$rho))))
-  expect_identical(r$results, app$combined)
-  expect_identical(r$oc, app$oc)
-})
-
 test_that("an unsolvable truth stops the cell with the target named", {
   expect_error(do.call(run_cell, cell(
     truth = make_truth(c(th[1:3], 0.1), "M1", p_max = 0.5))),

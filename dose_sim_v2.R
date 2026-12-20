@@ -2693,12 +2693,11 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
         "efficacy information below d = %.3f and its information diverges",
         "there; that dose is inside [%.2f, MTD], so |M| is unbounded above",
         "and phi has a pole rather than a maximum. Lower theta1/theta2 to",
-        "push it to or below d_min, or choose another efficacy model."),
+        "push it to or below d_min."),
         resolve_model(mk)$label, .link_support_dose(theta_true, mk), x_L)
     } else if (!usable[i]) {
       reason[mk] <- sprintf(paste(
-        "This model's design table cannot be used: %s. Fix it on the",
-        "CR Model doses tab and the panel will draw."), designs[[mk]]$error)
+        "No design for this model: %s"), designs[[mk]]$error)
     }
   }
 
