@@ -542,6 +542,9 @@ estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1") {
 #'   master process, so without it a large N_sim looks like a hang.
 #' @param progress_chunk Replicates per callback (default 100). Does not affect
 #'   results — only how often progress is reported.
+#' @param stream Optional whole number. Sets of trials with the same seed and
+#'   different stream numbers use separate L'Ecuyer-CMRG streams; NULL (the
+#'   default) keeps the Mersenne-Twister stream of the seed.
 #' @param truth Optional "cr_truth"; passed to generate_data(), where it
 #'   replaces theta_true and model as the data-generating mechanism.
 #' @return A list, one element per n_sizes value (named by n as character),
@@ -552,13 +555,15 @@ pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
                                  model = "M1", seed = NULL,
                                  progress_callback = NULL,
                                  progress_chunk = 100, truth = NULL,
-                                 allocation = c("fixed", "random")) {
+                                 allocation = c("fixed", "random"),
+                                 stream = NULL) {
   allocation <- match.arg(allocation)
+  if (!is.null(stream) && is.null(seed)) stop("a stream number needs a seed")
   # The generator is named, so the seed alone fixes the data; the caller's
   # random state is restored on exit. One stream per call, drawn in sequence:
   # no two trials, and no two sample sizes, share a draw.
   if (!is.null(seed)) {
-    restore <- .seed_rng(seed)
+    restore <- .seed_rng(seed, stream)
     on.exit(restore(), add = TRUE)
   }
   if (allocation == "random") {
@@ -607,11 +612,16 @@ pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
 
 #' Seed a named generator and return the function that puts the caller's
 #' generator and random state back
-.seed_rng <- function(seed) {
+.seed_rng <- function(seed, stream = NULL) {
   old  <- globalenv()$.Random.seed
   kind <- RNGkind()
-  set.seed(seed, kind = "Mersenne-Twister", normal.kind = "Inversion",
-           sample.kind = "Rejection")
+  set.seed(seed, normal.kind = "Inversion", sample.kind = "Rejection",
+           kind = if (is.null(stream)) "Mersenne-Twister" else "L'Ecuyer-CMRG")
+  # stream i starts i blocks of 2^127 numbers on, so streams cannot overlap
+  for (i in seq_len(if (is.null(stream)) 0L else stream)) {
+    assign(".Random.seed", parallel::nextRNGStream(globalenv()$.Random.seed),
+           envir = globalenv())
+  }
   function() {
     suppressWarnings(RNGkind(kind[1], kind[2], kind[3]))
     if (is.null(old)) {

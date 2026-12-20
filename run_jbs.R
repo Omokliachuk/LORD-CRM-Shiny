@@ -44,10 +44,10 @@ JBS_NAMES <- c(M1 = "Logistic", M2 = "Probit", M3 = "Exponential",
 .jbs_lord <- function(theta, model)
   solve_dlord(theta, JBS$x_L, JBS$Gamma, .jbs_model(model), x_U = JBS$x_U)
 
-.jbs_data <- function(design, truth, n_sizes, N_sim, seed)
+.jbs_data <- function(design, truth, n_sizes, N_sim, seed, stream = NULL)
   pregenerate_datasets(N_sim, n_sizes, design$x, design$rho, truth$theta,
                        model = truth$model, seed = seed, truth = truth,
-                       allocation = "random")
+                       allocation = "random", stream = stream)
 
 .jbs_fit <- function(method, sim, design, model, n_cores)
   run_simulation(method, sim_data = sim, x_k = design$x,
@@ -124,8 +124,9 @@ jbs_section5 <- function(out, models = c("M1", "M2", "M4"), N_sim = 5000,
 # pi_* columns the TRUE probabilities at the estimated doses. All sample sizes
 # come from one stream, so their trials share no draws; rows are ordered by
 # sample size, then trial.
-.jbs_trials <- function(design, truth, model, n_sizes, N_sim, seed, n_cores) {
-  sim  <- .jbs_data(design, truth, n_sizes, N_sim, seed)
+.jbs_trials <- function(design, truth, model, n_sizes, N_sim, seed, n_cores,
+                        stream = NULL) {
+  sim  <- .jbs_data(design, truth, n_sizes, N_sim, seed, stream)
   fit  <- .jbs_fit("FMLE", sim, design, model, n_cores)
   est  <- .jbs_estimates(fit)
   tt   <- targets_from_truth(truth, Gamma = JBS$Gamma, Delta = JBS$Delta)
@@ -218,10 +219,11 @@ jbs_param <- function(out, models = c("M1", "M2", "M4"),
                       Oracle  = lords[[key(mk, delta_sim, j)]], Uniform = unif)
       if (j == 1) configs$Oracle <- NULL        # nominal is the oracle there
       for (cf in names(configs)) {
-        # one seed per truth: the designs share their random numbers
+        # one stream per truth: separate between truths, shared by the designs
+        # and models, so that their differences are paired
         res[[length(res) + 1]] <- cbind(
           suppressMessages(.jbs_trials(configs[[cf]], truth, mk, n_sim_param,
-                                       N_sim, JBS$seed + j, n_cores)),
+                                       N_sim, JBS$seed, n_cores, stream = j)),
           config = cf, model = mk, delta = delta_sim, true_id = j,
           nsbj = n_sim_param)
       }

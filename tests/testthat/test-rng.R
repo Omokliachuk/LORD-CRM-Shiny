@@ -54,3 +54,27 @@ test_that("response counts agree with their expectation at every sample size", {
     expect_lt(abs(z), 4, label = sprintf("|z| of %s at n = %s", k, n))
   }
 })
+
+test_that("a numbered stream is its own block of one L'Ecuyer sequence", {
+  draw <- function(stream) pregenerate_datasets(
+    N_sim = 5, n_sizes = 30, x_k = c(0, 2, 4), rho_k = c(.4, .3, .3),
+    theta_true = TH0, seed = 7, stream = stream, allocation = "random")[["30"]]
+  # the definition: seed L'Ecuyer-CMRG, then skip `stream` blocks of 2^127
+  kind <- RNGkind(); on.exit(RNGkind(kind[1], kind[2], kind[3]))
+  set.seed(7, kind = "L'Ecuyer-CMRG")
+  for (i in 1:2) .Random.seed <<- parallel::nextRNGStream(.Random.seed)
+  dose <- findInterval(runif(30), c(.4, .7, 1)) + 1
+  expect_identical(Reduce(`+`, draw(2)[[1]][c("n1", "n2", "n3")]),
+                   tabulate(dose, 3))
+  expect_identical(draw(2), draw(2))
+  expect_false(identical(draw(2), draw(3)))
+  before <- .Random.seed
+  draw(1)
+  expect_identical(.Random.seed, before)
+})
+
+test_that("a stream number needs a seed", {
+  expect_error(pregenerate_datasets(
+    N_sim = 2, n_sizes = 30, x_k = c(0, 2, 4), rho_k = c(.4, .3, .3),
+    theta_true = TH0, stream = 1), "seed")
+})

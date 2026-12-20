@@ -72,3 +72,17 @@ test_that("sample sizes in Section 6.2 do not reuse each other's draws", {
   expect_identical(dim(both), dim(alone))
   expect_false(isTRUE(all.equal(both, alone, check.attributes = FALSE)))
 })
+
+test_that("Section 6.1 gives each true value its own stream", {
+  out <- withr::local_tempdir()
+  suppressMessages(jbs_param(out, models = "M1", deltas = 0.2, ids = 6,
+                             N_sim = 20, n_cores = 2))
+  s <- read.csv(file.path(out, "robust_param_sim_M1.csv.gz"))
+  truth <- make_truth(unlist(jbs_grid(0.2)[6, paste0("theta", 1:4)]), "M1")
+  d <- .jbs_lord(JBS$theta0, "M1")
+  sim <- pregenerate_datasets(20, 60, d$x, d$rho, truth$theta, seed = JBS$seed,
+                              stream = 6, truth = truth,
+                              allocation = "random")[["60"]]
+  expect_equal(s$n_tox[s$config == "Nominal"],
+               vapply(sim, function(z) sum(z$n3), numeric(1)))
+})
