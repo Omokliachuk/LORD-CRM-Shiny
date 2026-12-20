@@ -533,7 +533,8 @@ estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1") {
 #' @param rho_k       Allocation proportions (must sum to 1)
 #' @param theta_true  True parameter vector length-4
 #' @param model       CR efficacy model: "M1".."M4" (default "M1" logistic)
-#' @param seed        RNG seed (NULL = do not call set.seed(); inherit caller's RNG state)
+#' @param seed        RNG seed. With a seed the caller's random state is left as
+#'   it was; NULL draws from, and advances, the caller's own stream.
 #' @param progress_callback Optional function(n_done, n_val) called every
 #'   `progress_chunk` replicates with the count just generated and the sample
 #'   size being generated for. Mirrors run_simulation()'s callback so a caller
@@ -553,7 +554,13 @@ pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
                                  progress_chunk = 100, truth = NULL,
                                  allocation = c("fixed", "random")) {
   allocation <- match.arg(allocation)
-  if (!is.null(seed)) set.seed(seed)
+  # The generator is named, so the seed alone fixes the data; the caller's
+  # random state is restored on exit. One stream per call, drawn in sequence:
+  # no two trials, and no two sample sizes, share a draw.
+  if (!is.null(seed)) {
+    restore <- .seed_rng(seed)
+    on.exit(restore(), add = TRUE)
+  }
   if (allocation == "random") {
     probs <- if (!is.null(truth)) unname(truth$probs(x_k)) else {
       m <- resolve_model(model)
@@ -596,6 +603,32 @@ pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
     out[[idx]] <- datasets
   }
   out
+}
+
+#' Seed a named generator and return the function that puts the caller's
+#' generator and random state back
+.seed_rng <- function(seed) {
+  old  <- globalenv()$.Random.seed
+  kind <- RNGkind()
+  set.seed(seed, kind = "Mersenne-Twister", normal.kind = "Inversion",
+           sample.kind = "Rejection")
+  function() {
+    suppressWarnings(RNGkind(kind[1], kind[2], kind[3]))
+    if (is.null(old)) {
+      rm(".Random.seed", envir = globalenv())
+    } else {
+      assign(".Random.seed", old, envir = globalenv())
+    }
+  }
+}
+
+#' Starting points of the D-Optimal button's allocation search: equal weights,
+#' then random restarts that are the same on every call
+allocation_starts <- function(k, n_starts = 12L) {
+  restore <- .seed_rng(1L)
+  on.exit(restore())
+  c(list(rep(0, k - 1)),
+    replicate(n_starts - 1L, stats::rnorm(k - 1, 0, 1.5), simplify = FALSE))
 }
 
 #' One trial with each patient randomised to dose k with probability rho_k

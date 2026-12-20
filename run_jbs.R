@@ -121,9 +121,11 @@ jbs_section5 <- function(out, models = c("M1", "M2", "M4"), N_sim = 5000,
 
 # -----------------------------------------------------------------------------
 # One block of trials for the robustness studies: the draft's columns, with the
-# pi_* columns the TRUE probabilities at the estimated doses
-.jbs_trials <- function(design, truth, model, n, N_sim, seed, n_cores) {
-  sim  <- .jbs_data(design, truth, n, N_sim, seed)
+# pi_* columns the TRUE probabilities at the estimated doses. All sample sizes
+# come from one stream, so their trials share no draws; rows are ordered by
+# sample size, then trial.
+.jbs_trials <- function(design, truth, model, n_sizes, N_sim, seed, n_cores) {
+  sim  <- .jbs_data(design, truth, n_sizes, N_sim, seed)
   fit  <- .jbs_fit("FMLE", sim, design, model, n_cores)
   est  <- .jbs_estimates(fit)
   tt   <- targets_from_truth(truth, Gamma = JBS$Gamma, Delta = JBS$Delta)
@@ -134,8 +136,10 @@ jbs_section5 <- function(out, models = c("M1", "M2", "M4"), N_sim = 5000,
     p
   }
   above <- design$x > tt[["MTD"]] + 1e-6
-  sets  <- sim[[1]]
-  cbind(sim = seq_len(N_sim), signif(cbind(
+  sets  <- unlist(unname(sim), recursive = FALSE)
+  stopifnot(identical(as.integer(fit$n),
+                      rep(as.integer(n_sizes), each = N_sim)))
+  cbind(sim = rep(seq_len(N_sim), length(n_sizes)), signif(cbind(
     est,
     n_tox       = vapply(sets, function(z) sum(z$n3), numeric(1)),
     n_above_mtd = vapply(sets, function(z)
@@ -301,12 +305,13 @@ jbs_form <- function(out, N_sim = 5000, n_sizes = c(30, 60, 90),
     AnalysisMisspec = list(d_true, "M1"),
     FullMisspec     = list(d_work, "M1"))
   res <- list()
-  for (n in n_sizes) for (s in names(schemes)) {
-    message(sprintf("functional form: %s, n = %d", s, n))
+  # one seed for the four schemes: they share their random numbers
+  for (s in names(schemes)) {
+    message(sprintf("functional form: %s", s))
     res[[length(res) + 1]] <- cbind(
       suppressMessages(.jbs_trials(schemes[[s]][[1]], truth, schemes[[s]][[2]],
-                                   n, N_sim, JBS$seed, n_cores)),
-      config = s, nsbj = n)
+                                   n_sizes, N_sim, JBS$seed, n_cores)),
+      config = s, nsbj = rep(n_sizes, each = N_sim))
   }
   .jbs_csv(do.call(rbind, res), out, "robust_form_sim.csv.gz")
   invisible(out)

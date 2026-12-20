@@ -59,3 +59,16 @@ test_that("M3 is run with the draft's smoothed link, including truths 4/8/12/16"
   expect_equal(e$efficiency[e$true_id == 4 & e$design_id == 1], 0.49972,
                tolerance = 2e-3)
 })
+
+test_that("sample sizes in Section 6.2 do not reuse each other's draws", {
+  run <- function(n_sizes) {
+    out <- withr::local_tempdir()
+    suppressMessages(jbs_form(out, N_sim = 20, n_sizes = n_sizes, n_cores = 2))
+    s <- read.csv(file.path(out, "robust_form_sim.csv.gz"))
+    s[s$nsbj == 60, c("config", "sim", "n_tox", "n_eff", "n_above_mtd")]
+  }
+  both <- run(c(30, 60))
+  alone <- run(60)
+  expect_identical(dim(both), dim(alone))
+  expect_false(isTRUE(all.equal(both, alone, check.attributes = FALSE)))
+})

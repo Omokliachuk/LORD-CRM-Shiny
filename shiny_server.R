@@ -316,8 +316,7 @@ server <- function(input, output, session) {
         -(dE + dT)
       }
       k    <- length(x)
-      fits <- lapply(seq_len(12), function(s) {
-        start <- if (s == 1) rep(0, k - 1) else stats::rnorm(k - 1, 0, 1.5)
+      fits <- lapply(allocation_starts(k), function(start) {
         tryCatch(stats::optim(start, negld, method = "Nelder-Mead",
                               control = list(maxit = 20000, reltol = 1e-13)),
                  error = function(e) NULL)
