@@ -12,9 +12,9 @@
 PF_MODELS <- c("M1", "M2", "M3", "M4")
 PF_MODEL_LABEL <- c(M1 = "M1: Logistic", M2 = "M2: Probit",
                     M3 = "M3: Exponential", M4 = "M4: Negative extreme")
-PF_SCHEME <- c(Oracle = "Oracle", DesignMisspec = "Wrong design only",
-               AnalysisMisspec = "Wrong analysis only",
-               FullMisspec = "Wrong design + analysis")
+PF_SCHEME <- c(Oracle = "Oracle", DesignMisspec = "Misspecified design only",
+               AnalysisMisspec = "Misspecified analysis only",
+               FullMisspec = "Misspecified design and analysis")
 PF_DOSE <- c(MinED = "MED", OBD = "OBD", MTD = "MTD")
 
 # -----------------------------------------------------------------------------
@@ -101,8 +101,12 @@ relative_efficiency <- function(oracle, other, target, truth) {
   utils::read.csv(f, stringsAsFactors = FALSE)
 }
 
-load_paper <- function(dir) {
-  units <- c(paste0("s5_", PF_MODELS), paste0("s61_", PF_MODELS), "s62")
+# `parts` picks the studies to read, so that a finished one can be shown while
+# the others are still running
+load_paper <- function(dir, parts = c("s5", "s61", "s62")) {
+  units <- c(if ("s5" %in% parts) paste0("s5_", PF_MODELS),
+             if ("s61" %in% parts) paste0("s61_", PF_MODELS),
+             if ("s62" %in% parts) "s62")
   done  <- file.exists(file.path(dir, units, "manifest.dcf"))
   if (!all(done))
     stop("units not finished in ", dir, ": ",
@@ -121,20 +125,20 @@ load_paper <- function(dir) {
   }
   list(dir = dir, info = info,
        theta0 = as.numeric(strsplit(info[[1]]$theta0, " ")[[1]]),
-       s5 = lapply(setNames(PF_MODELS, PF_MODELS), function(m) {
+       s5 = if ("s5" %in% parts) lapply(setNames(PF_MODELS, PF_MODELS), function(m) {
          u <- paste0("s5_", m)
          list(trials = .pf_read(dir, u, "trials.csv"),
               targets = .pf_read(dir, u, "targets.csv"),
               design = .pf_read(dir, u, "design.csv"))
        }),
-       s61 = lapply(setNames(PF_MODELS, PF_MODELS), function(m) {
+       s61 = if ("s61" %in% parts) lapply(setNames(PF_MODELS, PF_MODELS), function(m) {
          u <- paste0("s61_", m)
          list(trials = .pf_read(dir, u, "trials.csv"),
               targets = .pf_read(dir, u, "targets.csv"),
               designs = .pf_read(dir, u, "designs.csv"),
               efficiency = .pf_read(dir, u, "efficiency.csv"))
        }),
-       s62 = list(trials = .pf_read(dir, "s62", "trials.csv"),
+       s62 = if ("s62" %in% parts) list(trials = .pf_read(dir, "s62", "trials.csv"),
                   models = .pf_read(dir, "s62", "models.csv"),
                   designs = .pf_read(dir, "s62", "designs.csv"),
                   efficiency = .pf_read(dir, "s62", "efficiency.csv")))
@@ -347,7 +351,7 @@ tex_table4 <- function(t4) {
     paste("$n$ & Scheme & Pr(acc) & Bias & RMSE & RE & RMSE & RE & Median &",
           "RE & $\\pi_2(\\widehat{\\OBD})/\\pi_2^{\\max}$ &",
           "$\\pi_3(\\widehat{\\MTD})$ & Tox.\\ rate \\\\")),
-    body, rules = seq(4, nrow(t4) - 4, by = 4))
+    body, rules = if (nrow(t4) > 4) seq(4, nrow(t4) - 4, by = 4) else integer(0))
 }
 
 # -----------------------------------------------------------------------------
@@ -459,6 +463,12 @@ fig7 <- function(d, s61 = sec61_simulation(d)) {
     config = factor(s61$config, levels = names(PF_DESIGN_LABEL)),
     dose = factor(PF_DOSE[[z]], levels = PF_DOSE),
     value = s61[[paste0(z, "_rmse")]])))
+  # a set with no oracle design keeps an empty row, so that the line breaks
+  # there instead of bridging the gap
+  full <- expand.grid(model = unique(long$model), id = unique(long$id),
+                      config = unique(long$config), dose = unique(long$dose))
+  long <- merge(full, long, all.x = TRUE)
+  long <- long[order(long$model, long$dose, long$config, long$id), ]
   col <- c(Oracle = "black", Nominal = "steelblue", Uniform = "darkorange")
   ggplot2::ggplot(long, ggplot2::aes(id, value, colour = config,
                                      shape = config, group = config)) +
@@ -482,8 +492,8 @@ fig7 <- function(d, s61 = sec61_simulation(d)) {
 fig8 <- function(d, s62 = sec62_simulation(d)) {
   s <- s62[s62$config %in% c("DesignMisspec", "FullMisspec"), ]
   s$scheme <- factor(s$config, levels = c("DesignMisspec", "FullMisspec"),
-                     labels = c("Wrong design only",
-                                "Wrong design + wrong analysis model"))
+                     labels = c("Misspecified design only",
+                                "Misspecified design and analysis"))
   s$n_lab <- factor(paste("n =", s$n), levels = paste("n =", sort(unique(s$n))))
   dodge <- ggplot2::position_dodge(width = 0.8)
   ggplot2::ggplot(s, ggplot2::aes(n_lab, OBD_RE, fill = scheme)) +

@@ -118,3 +118,38 @@ test_that("a working model's estimates are not compared with the true theta", {
   expect_true(all(is.na(s$rmse2[wrong])))
   expect_true(all(is.finite(s$rmse1[!wrong])))
 })
+
+test_that("one part of a run can be loaded and drawn on its own", {
+  only <- withr::local_tempdir()
+  suppressMessages(paper_run(only, "s62", N_sim = 6, n_cores = 2,
+                             code_id = "test"))
+  d <- load_paper(only, parts = "s62")
+  expect_equal(d$theta0, PAPER$theta0)
+  expect_s3_class(fig8(d), "ggplot")
+  expect_identical(nrow(table3(d)$designs), 4L)
+  expect_error(load_paper(only, parts = "s5"), "not finished")
+})
+
+test_that("the schemes are called misspecified, never wrong", {
+  expect_false(any(grepl("wrong", PF_SCHEME, ignore.case = TRUE)))
+  expect_false(any(grepl("wrong", deparse(fig8), ignore.case = TRUE)))
+  expect_identical(PF_SCHEME[["DesignMisspec"]], "Misspecified design only")
+})
+
+test_that("Table 4 with one sample size still writes", {
+  t4 <- data.frame(n = 30, scheme = unname(PF_SCHEME), pr_acc = 1, OBD_bias = 0,
+    OBD_rmse = 1, OBD_RE = 1, MinED_rmse = 1, MinED_RE = 1, MTD_median = 1,
+    MTD_RE = 1, pi2_rel_median = 1, pi3_at_MTD_median = 1, tox_rate = 0)
+  expect_identical(sum(tex_table4(t4) == "\\midrule"), 1L)
+})
+
+test_that("a missing efficiency breaks the line instead of being bridged", {
+  d <- load_paper(res)
+  s61 <- sec61_simulation(d)
+  s61 <- s61[!(s61$model == "M3" & s61$true_id == 6 & s61$config == "Oracle"), ]
+  data <- fig7(d, s61)$data
+  gap <- data[data$model == PF_MODEL_LABEL[["M3"]] & data$id == "6" &
+                data$config == "Oracle", ]
+  expect_identical(nrow(gap), 3L)
+  expect_true(all(is.na(gap$value)))
+})
