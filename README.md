@@ -68,6 +68,10 @@ All paths are resolved relative to the working directory of `app.R`.
 | `shiny_server.R` | the `server` function |
 | `robustness.R` | truth mechanisms, true target doses, D-efficiency and design safety |
 | `run_study.R` | runs the same engine without the app, one file of results per scenario |
+| `paper_sim.R` | the simulations of Sections 5-7: trial-level data, one folder per unit |
+| `paper_figs.R` | Figures 3-8 and Tables 2-4 from those folders |
+| `shiny_paper.R` | the app's **Paper (Sections 5-7)** page |
+| `run_jbs.R` | the same studies written as the data files the draft's own plotting scripts read |
 | `tests/` | `testthat` suite and the reference results it compares with |
 | `Scenarios/` | saved scenarios (CSV), read and written by the app |
 | `Reports/_templates/` | R Markdown templates and CSS for the per-run PDF report |
@@ -76,7 +80,33 @@ All paths are resolved relative to the working directory of `app.R`.
 
 Load order matters and is not alphabetical. `shiny_deps.R` must come first, so that a missing package wont result in aborting a later `source()`.
 
+## Sections 5-7: Figures 3-8 and Tables 2-4
+
+The app's second page, **Paper (Sections 5-7)**, loads a results folder and
+shows each figure and table with downloads (PNG and PDF; CSV and LaTeX). Its
+**Start run** button makes the data in the background. From a terminal:
+
+```sh
+Rscript paper_sim.R --out results/paper                 # everything, 5000 trials
+Rscript paper_sim.R --out results/paper --nsim 200      # a quick check
+Rscript paper_figs.R --in results/paper                 # figures and tables
+```
+
+The work is split into nine units (`s5_M1`..`s5_M4`, `s61_M1`..`s61_M4`,
+`s62`). `--units` picks some, so that several machines can share a run by
+writing different units into folders that are then merged. A finished unit is
+skipped unless its settings or the code version changed; `--force` redoes it.
+Trial files keep every trial, with a `fail` code and, for rejected trials, the
+estimate that was rejected. A full run is about 1.1 million fits: some hours on
+one desktop machine.
+
+M3 is simulated with the smoothed exponential link `M3_SMOOTH`, as the draft
+does; the app's simulator uses the exact link.
+
 ## Output tabs and the paper
+
+The table below is about the **Simulator** page and follows the numbering of the
+submitted paper (Sections 1-3).
 
 | Tab | Paper |
 |---|---|
@@ -222,7 +252,9 @@ headlessly from a saved payload without starting Shiny.
 
 ## Reproducing the published figures
 
-Load the scenario **Scenario A – M1-M4** and run. That reproduces Figures 1 through 8. 
+Load the scenario **Scenario A – M1-M4** and run. That reproduces Figures 1 through 8
+of the submitted paper, up to the changes in the estimator since then (see
+`docs/CHANGES.md`): figures made from FMLE runs differ slightly.
 For Figures 6-8, the paper uses FMLE only; **Scenario A – M1-M4** runs both MLE and FMLE. 
 
 **Also run the Uniform design** is off by default. The M1-M4 scenario switches
