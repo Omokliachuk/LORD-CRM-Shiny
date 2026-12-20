@@ -284,6 +284,52 @@ table4 <- function(d) {
       "pi3_at_MTD_median", "tox_rate")]
 }
 
+# Headings for the tables on screen. The CSV files keep the names of the
+# columns; the LaTeX files have their own two-level headings.
+PF_TABLE_HEADINGS <- list(
+  table2 = c(id = "Set", signs = "Signs", MTD = "MTD",
+             eff_M1 = "D-eff. M1", eff_M2 = "D-eff. M2", eff_M3 = "D-eff. M3",
+             eff_M4 = "D-eff. M4", pi3_top = "\u03c0\u2083(top)",
+             tox_rate = "Tox. rate", above_MTD = "Above MTD, M1",
+             above_MTD_M2 = "Above MTD, M2", above_MTD_M3 = "Above MTD, M3",
+             above_MTD_M4 = "Above MTD, M4"),
+  table3a = c(model = "Model", theta1 = "\u03b81", theta2 = "\u03b82",
+              theta3 = "\u03b83", theta4 = "\u03b84", MinED = "MED",
+              OBD = "OBD", MTD = "MTD",
+              pi2_true_at_OBD_rel = "\u03c0\u2082 at OBD, relative",
+              pi3_true_at_MTD = "\u03c0\u2083 at MTD"),
+  table3b = c(design = "Design", support = "Support points (weights)",
+              efficiency = "D-efficiency", top_dose = "Highest dose",
+              max_tox = "\u03c0\u2083(top)", exp_tox = "Tox. rate",
+              w_above_mtd = "Above MTD"),
+  table4 = c(n = "n", scheme = "Scheme", pr_acc = "Pr(accepted)",
+             OBD_bias = "OBD bias", OBD_rmse = "OBD RMSE", OBD_RE = "OBD RE",
+             MinED_rmse = "MED RMSE", MinED_RE = "MED RE",
+             MTD_median = "MTD median", MTD_RE = "MTD RE",
+             pi2_rel_median = "\u03c0\u2082 at est. OBD / max",
+             pi3_at_MTD_median = "\u03c0\u2083 at est. MTD",
+             tox_rate = "Tox. rate"))
+
+table_display <- function(key, x) {
+  h <- PF_TABLE_HEADINGS[[key]]
+  if (is.null(h)) stop("No table called ", key, ".", call. = FALSE)
+  miss <- setdiff(names(x), names(h))
+  if (length(miss))
+    stop("No heading for ", paste(miss, collapse = ", "), " in ", key,
+         call. = FALSE)
+  names(x) <- unname(h[names(x)])
+  # the labels of the designs and models spell their symbols in code
+  for (j in which(vapply(x, is.character, logical(1))))
+    x[[j]] <- .pf_symbols(x[[j]])
+  x
+}
+
+.pf_symbols <- function(x) {
+  x <- gsub("theta0", "\u03b80", x, fixed = TRUE)
+  x <- gsub("theta*", "\u03b8*", x, fixed = TRUE)
+  gsub("working X_R", "working range", x, fixed = TRUE)
+}
+
 # -----------------------------------------------------------------------------
 # LaTeX
 # -----------------------------------------------------------------------------
@@ -364,15 +410,17 @@ PF_DESIGN_LABEL <- c(Oracle = "Oracle D-LORD (true \u03b8)",
                      Nominal = "Nominal D-LORD (\u03b80)",
                      Uniform = "Uniform (5 doses)")
 
+# One text style for every figure: regular weight for axes and legends, bold
+# only for the panel titles, one family for labels and numbers alike.
 .pf_theme <- function() {
   ggplot2::theme_bw(base_size = 14) +
     ggplot2::theme(legend.position = "top",
                    strip.background = ggplot2::element_blank(),
                    strip.text = ggplot2::element_text(face = "bold", size = 13),
-                   axis.title = ggplot2::element_text(face = "bold"),
-                   axis.text = ggplot2::element_text(face = "bold"),
-                   legend.title = ggplot2::element_text(face = "bold"),
-                   legend.text = ggplot2::element_text(face = "bold"))
+                   axis.title = ggplot2::element_text(face = "plain", size = 13),
+                   axis.text = ggplot2::element_text(face = "plain", size = 11),
+                   legend.title = ggplot2::element_text(face = "plain"),
+                   legend.text = ggplot2::element_text(face = "plain"))
 }
 
 .pf_model_factor <- function(m) factor(PF_MODEL_LABEL[m], levels = PF_MODEL_LABEL)
@@ -385,8 +433,7 @@ fig3 <- function(d, s5 = sec5_summary(d)) {
   ggplot2::ggplot(s5, ggplot2::aes(n_lab, pr_acc, fill = method)) +
     ggplot2::geom_col(position = dodge, width = 0.9) +
     ggplot2::geom_text(ggplot2::aes(label = sub("^0", "", .f(pr_acc))),
-                       position = dodge, vjust = -0.5, size = 3.8,
-                       fontface = "bold", family = "serif") +
+                       position = dodge, vjust = -0.5, size = 3.6) +
     ggplot2::facet_wrap(~model, nrow = 1) +
     ggplot2::scale_fill_manual("Method", values = PF_METHOD_COL) +
     ggplot2::scale_y_continuous(breaks = seq(0, 1, 0.1), limits = c(0, 1.06)) +
@@ -501,12 +548,13 @@ fig8 <- function(d, s62 = sec62_simulation(d)) {
   ggplot2::ggplot(s, ggplot2::aes(n_lab, OBD_RE, fill = scheme)) +
     ggplot2::geom_col(position = dodge, width = 0.75) +
     ggplot2::geom_text(ggplot2::aes(label = .f(OBD_RE)), position = dodge,
-                       vjust = -0.4, family = "serif", size = 4.6) +
+                       vjust = -0.4, size = 4.2) +
     ggplot2::geom_hline(yintercept = 1, linetype = 2) +
     ggplot2::scale_fill_manual(NULL, values = c("steelblue", "darkorange")) +
-    ggplot2::scale_y_continuous(expand = ggplot2::expansion(c(0, 0.12))) +
+    ggplot2::scale_y_continuous(breaks = seq(0, 1, 0.25),
+                                expand = ggplot2::expansion(c(0, 0.12))) +
     ggplot2::labs(x = "Sample size", y = paste0(
-      "Relative efficiency for the OBD\n(RMSE oracle / RMSE)^2")) +
+      "Relative efficiency for the OBD\n(RMSE oracle / RMSE)\u00b2")) +
     .pf_theme()
 }
 

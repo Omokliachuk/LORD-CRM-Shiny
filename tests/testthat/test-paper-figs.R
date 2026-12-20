@@ -153,3 +153,17 @@ test_that("a missing efficiency breaks the line instead of being bridged", {
   expect_identical(nrow(gap), 3L)
   expect_true(all(is.na(gap$value)))
 })
+
+test_that("figures use one regular-weight text style and a proper superscript", {
+  th <- .pf_theme()
+  expect_false(identical(th$axis.text$face, "bold"))
+  expect_false(identical(th$axis.title$face, "bold"))
+  expect_false(identical(th$legend.text$face, "bold"))
+  expect_identical(th$strip.text$face, "bold")
+  # no figure draws its numbers in another family than its labels
+  src <- paste(deparse(fig3), deparse(fig8), collapse = " ")
+  expect_false(grepl("serif", src))
+  expect_false(grepl("\\^2", paste(deparse(fig8), collapse = " ")))  # no caret
+  expect_true(grepl("\u00b2", paste(deparse(fig8), collapse = " "), fixed = TRUE) ||
+              grepl("\\u00b2", paste(deparse(fig8), collapse = " "), fixed = TRUE))
+})

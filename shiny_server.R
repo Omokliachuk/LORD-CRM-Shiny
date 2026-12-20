@@ -164,8 +164,9 @@ appServer <- function(input, output, session) {
     table4  = list(data = table4(mod()$d), tex = tex_table4))
 
   lapply(APP_TABLES, function(key) {
-    output[[key]] <- shiny::renderTable(table_of(key)$data, digits = 3,
-                                        na = "\u2013")
+    output[[key]] <- shiny::renderTable(
+      table_display(key, table_of(key)$data), digits = 3, na = "\u2013",
+      striped = TRUE, hover = TRUE, spacing = "s")
     output[[paste0(key, "_csv")]] <- shiny::downloadHandler(
       filename = paste0(key, ".csv"),
       content = function(file)

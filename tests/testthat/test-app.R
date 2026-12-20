@@ -196,3 +196,46 @@ test_that("a cell with no accepted trial is empty and the page says so", {
   expect_match(note, "Misspecified design only")
   expect_match(note, "no trial was accepted")
 })
+
+test_that("every sub-tab says what it shows", {
+  panes <- htmltools::tagQuery(ui)$find(".tab-pane")$selectedTags()
+  leaf <- Filter(function(p)
+    length(htmltools::tagQuery(p)$find(".tab-pane")$selectedTags()) == 0, panes)
+  # the two input sub-tabs are not results
+  has <- function(p, sel) length(htmltools::tagQuery(p)$find(sel)$selectedTags())
+  res <- Filter(function(p)
+    has(p, ".shiny-image-output") + has(p, ".shiny-table-output") > 0, leaf)
+  expect_length(res, 11)
+  for (p in res) {
+    about <- htmltools::tagQuery(p)$find(".about")$selectedTags()
+    expect_length(about, 1)
+    txt <- gsub("<[^>]*>", "", as.character(about[[1]]))
+    expect_gt(nchar(txt), 40)
+  }
+  text <- gsub("<[^>]*>", " ", as.character(ui))
+  expect_false(grepl("wrong|Paper|Section|Figure|Table [0-9]|report", text))
+})
+
+test_that("tables have readable headings on screen", {
+  dir <- app_run_dir(root, app_settings(small), 20)
+  d <- load_paper(dir)
+  raw <- list(table2 = table2(d), table3a = table3(d)$models,
+              table3b = table3(d)$designs, table4 = table4(d))
+  for (k in names(raw)) {
+    t <- table_display(k, raw[[k]])
+    expect_identical(nrow(t), nrow(raw[[k]]), label = k)
+    expect_false(any(grepl("_", names(t))), label = paste(k, "has code names"))
+    expect_false(anyDuplicated(names(t)) > 0, label = paste(k, "duplicates"))
+    num <- vapply(raw[[k]], is.numeric, logical(1))
+    expect_identical(t[num], setNames(raw[[k]][num], names(t)[num]),
+                     label = paste(k, "numbers untouched"))
+    # no code spelling left in the text cells
+    txt <- unlist(t[!num])
+    expect_false(any(grepl("theta|X_R|_", txt)), label = paste(k, "text"))
+  }
+  expect_true("Working: logit/logit at \u03b80" %in%
+                table_display("table3a", raw$table3a)$Model)
+  expect_true("Pr(accepted)" %in% names(table_display("table4", raw$table4)))
+  expect_true("D-eff. M1" %in% names(table_display("table2", raw$table2)))
+  expect_error(table_display("nothing", raw$table4), "table")
+})
