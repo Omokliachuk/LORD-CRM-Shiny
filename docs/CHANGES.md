@@ -85,8 +85,15 @@ Evidence that the maximum is found:
 
 - an independent re-implementation, written from the text alone, agreed on all
   1500 datasets it was given (M1-M4 and probit toxicity, n = 30 and 60);
-- on separate datasets, no estimate was short of the best of 80 further starts
-  by more than 0.001.
+- on 9,200 separate datasets, checked against 80 further starts, one estimate
+  was short, by 0.011 in the penalised log likelihood (M4, n = 30, no
+  toxicities). It is a second local maximum: OBD 2.9 at the estimate kept, 4.9
+  at the higher one. That trial is rejected either way (MTD above 20);
+- on 25,000 of the paper's own datasets (Section 5 M4 at n = 30 and 45, M3 at
+  n = 30; Section 6.2 oracle and wrong design at n = 30), a wider search found
+  no higher maximum.
+
+So the search is not exhaustive: a missed maximum is rare, but possible.
 
 ## 4. Other changes
 
@@ -95,7 +102,7 @@ Evidence that the maximum is found:
 - One seed gives the same trials on every machine tried (a Windows laptop and
   two Linux servers). Estimates repeat to the last bit on one machine. Between
   machines the optimiser can stop at slightly different points: among accepted
-  M2 trials the target doses differed by at most 0.005.
+  M2 trials the target doses differed by at most 0.01.
 - New: random allocation, a target window, a cap on the design range, a probit
   toxicity link, the smoothed M3 link, D-efficiency and safety of designs under
   other parameter values.
