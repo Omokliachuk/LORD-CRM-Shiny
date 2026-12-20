@@ -232,3 +232,44 @@ test_that("exact M3 is searched from the nominal value only", {
                control = list(maxit = 2000, reltol = 1e-8))
   expect_identical(estimate_fmle(z, z$x, nk, TH0, "M3")$theta_est, ref$par)
 })
+
+# --- smoothed exponential link: exact tails ----------------------------------
+
+smooth_L <- function(z) pmax(30 * z, 0) + log1p(exp(-abs(30 * z)))
+
+test_that("the smoothed link has exact log-probabilities and weight", {
+  m <- M3_SMOOTH
+  z <- c(-0.5, -0.1, 0, 0.3, 2)                 # where the direct forms are safe
+  expect_equal(m$logG(z), log(m$G(z)), tolerance = 1e-12)
+  expect_equal(m$logGc(z), log1p(-m$G(z)), tolerance = 1e-12)
+  expect_equal(m$winfo(z), m$g(z)^2 / (m$G(z) * (1 - m$G(z))), tolerance = 1e-10)
+  # deep in the tails: G(z) = e^{30z}/30 on the left, 1 - e^{-z} on the right
+  expect_equal(m$logG(c(-2, -40)), c(-60, -1200) - log(30), tolerance = 1e-12)
+  expect_equal(m$logGc(c(40, 400)), c(-40, -400), tolerance = 1e-12)
+  expect_equal(eff_info_weight(0, c(-1.004, 1, -10, 0.001), m),
+               exp(30 * -1.004 - log(30)) * 900 * (1 - plogis(-10.000)),
+               tolerance = 1e-3)
+})
+
+test_that("a responder far below the threshold costs its full likelihood", {
+  x  <- c(-1.204, 2.159, 4.382)
+  z  <- data.frame(x = x, n1 = c(20, 30, 0), n2 = c(1, 0, 35), n3 = c(0, 0, 4))
+  nk <- z$n1 + z$n2 + z$n3
+  th <- c(-4.186, 1.925, -5.634, 0.803)   # fits well only if the floor applies
+  expect_gt(neg_penalized_ll(th, z, x, nk, M3_SMOOTH), 200)
+  f <- estimate_fmle(z, x, nk, c(0.855, 0.566, -5.768, 1), M3_SMOOTH)
+  expect_lt(neg_penalized_ll(f$theta_est, z, x, nk, M3_SMOOTH), 44.33)
+})
+
+test_that("an OBD far below the smoothed threshold is found", {
+  th <- c(-1.0, 0.05, -2.0, 2.5)
+  d  <- get_target_doses(th, 0.2, 0.2, M3_SMOOTH)
+  expect_equal(d[["OBD"]], 0.962186, tolerance = 1e-4)
+})
+
+test_that("a fit that never found a finite objective is not valid", {
+  x <- c(-1.204, 2.159, 4.382)
+  z <- data.frame(x = x, n1 = c(0, 10, 0), n2 = c(0, 10, 0), n3 = c(0, 10, 0))
+  f <- estimate_fmle(z, x, c(0, 30, 0), c(0.855, 0.566, -5.768, 1), "M1")
+  expect_false(f$valid)
+})

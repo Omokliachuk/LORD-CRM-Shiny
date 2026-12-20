@@ -145,17 +145,32 @@ CR_MODELS <- list(
 # with, and is passed as a model in its own right (model = M3_SMOOTH).
 # Below z_search the curve is numerically zero, so no optimum is looked for
 # there.
-# G and g spell out log(1 + e^{30z}) themselves: they must run on a parallel
-# worker that has nothing but base packages.
+# G and the rest spell out log(1 + e^{30z}) themselves: they must run on a
+# parallel worker that has nothing but base packages. logG, logGc and winfo are
+# the exact tails, as for M1, M2 and M4: without them the likelihood floors
+# probabilities at 1e-12, which G passes already at z = -0.82.
 M3_SMOOTH <- list(
   label    = "Exponential",
   G        = function(z)
     -expm1(-(pmax.int(30 * z, 0) + log1p(exp(-abs(30 * z)))) / 30),
   g        = function(z)
     exp(30 * z - 31 / 30 * (pmax.int(30 * z, 0) + log1p(exp(-abs(30 * z))))),
+  logG     = function(z) {
+    u <- 30 * z
+    ifelse(u < -30, u - log(30),          # G is e^u / 30 there
+           log(-expm1(-(pmax.int(u, 0) + log1p(exp(-abs(u)))) / 30)))
+  },
+  logGc    = function(z) -(pmax.int(30 * z, 0) + log1p(exp(-abs(30 * z)))) / 30,
+  winfo    = function(z) {                # g^2 / (G (1 - G))
+    u  <- 30 * z
+    L  <- pmax.int(u, 0) + log1p(exp(-abs(u)))
+    lG <- ifelse(u < -30, u - log(30), log(-expm1(-L / 30)))
+    exp(2 * (u - 31 / 30 * L) - lG + L / 30)
+  },
   glm_link = NA_character_,
   z_lower  = -Inf,
-  z_search = -0.5
+  # the OBD can lie far down this tail when the efficacy slope is shallow
+  z_search = -20
 )
 
 #' Resolve a model argument (registry key "M1".."M4", a label, or an already
@@ -715,7 +730,9 @@ estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1") {
     if (alt$value < fit$value - 1e-5) fit <- alt
   }
   list(theta_est = fit$par,
-       valid     = all(is.finite(fit$par)) && fit$convergence == 0)
+       # 1e10 marks "no finite value": a simplex that only saw it has not moved
+      valid     = all(is.finite(fit$par)) && fit$convergence == 0 &&
+                  fit$value < 1e10)
 }
 
 

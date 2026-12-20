@@ -117,3 +117,42 @@ test_that("a lost worker costs one scenario, not the whole unit", {
   expect_identical(calls, 5)
   expect_true(file.exists(file.path(out, "s62", "manifest.dcf")))
 })
+
+test_that("a unit is run again when the code or the chosen truths change", {
+  out  <- withr::local_tempdir()
+  src  <- withr::local_tempfile(fileext = ".R")
+  writeLines(c("library(a)", "f <- 1"), src)
+  stamp <- function(u) file.mtime(file.path(out, u, "manifest.dcf"))
+  run(out, "s5_M1", source_files = src);  first <- stamp("s5_M1")
+  # the servers load other packages in place of one line: same code
+  writeLines(c("library(b)", "f <- 1"), src)
+  Sys.sleep(1.1); run(out, "s5_M1", source_files = src)
+  expect_identical(stamp("s5_M1"), first)
+  writeLines(c("library(b)", "f <- 2"), src)
+  Sys.sleep(1.1); run(out, "s5_M1", source_files = src)
+  expect_gt(stamp("s5_M1"), first)
+
+  run(out, "s61_M1", N_sim = 2, ids = 1, deltas = 0.1)
+  one <- stamp("s61_M1")
+  Sys.sleep(1.1); run(out, "s61_M1", N_sim = 2, ids = 1:2, deltas = 0.1)
+  expect_gt(stamp("s61_M1"), one)
+})
+
+test_that("Section 6.2 draws its own random numbers", {
+  real <- run_simulation
+  seen <- list()
+  here <- environment(.paper_trials)
+  assign("run_simulation", function(method, sim_data, x_k, ...) {
+    seen[[length(seen) + 1]] <<- list(x = x_k, z = sim_data[[1]][[1]])
+    real(method, sim_data = sim_data, x_k = x_k, ...)
+  }, envir = here)
+  withr::defer(rm("run_simulation", envir = here))
+  out <- withr::local_tempdir()
+  run(out, c("s5_M1", "s62"), N_sim = 3)
+  # s5_M1's trials and 6.2's "wrong design" use the same design and size:
+  # on one stream they would hold the same patients at each dose
+  d5  <- Filter(function(a) length(a$x) == 3, seen)
+  nk  <- function(a) a$z$n1 + a$z$n2 + a$z$n3
+  expect_length(nk(d5[[1]]), 3)
+  expect_false(identical(nk(d5[[1]]), nk(d5[[length(d5)]])))
+})

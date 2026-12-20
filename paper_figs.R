@@ -110,9 +110,11 @@ load_paper <- function(dir) {
   info <- lapply(units, function(u)
     as.list(read.dcf(file.path(dir, u, "manifest.dcf"))[1, ]))
   names(info) <- units
-  settings <- function(k) vapply(info, function(i) i[[k]], character(1))
-  for (k in c("N_sim", "seed", "theta0", "window", "m3_link", "code_id")) {
-    if (k == "N_sim") next
+  settings <- function(k)
+    vapply(info, function(i) if (is.null(i[[k]])) "unknown" else i[[k]],
+           character(1))
+  for (k in c("N_sim", "seed", "theta0", "window", "m3_link", "code_id",
+              "source")) {
     if (length(unique(settings(k))) > 1)
       stop("the units disagree on ", k, ": ",
            paste(unique(settings(k)), collapse = " / "))
@@ -178,7 +180,7 @@ sec61_simulation <- function(d) {
       cbind(model = m, delta = delta, true_id = j, config = t$config[1],
             summarise_trials(t, .pf_grid(delta, d$theta0)$theta[j, ],
                              unlist(tg[c("MinED", "OBD", "MTD")])),
-            tox_rate = mean(t$n_tox / 60))
+            tox_rate = mean(t$n_tox / t$n))
     }))
     # at the centre point the oracle is the nominal design
     centre <- r[r$true_id == 1 & r$config == "Nominal", ]
@@ -211,9 +213,12 @@ sec62_simulation <- function(d) {
       ok <- u$fail == 0
       re <- lapply(setNames(names(PF_DOSE), names(PF_DOSE)), function(z)
         relative_efficiency(oracle, u, z, targets[[z]]))
+      m <- summarise_trials(u, theta, targets)
+      # a working logit model estimates its own parameters, not the truth's
+      if (s %in% c("AnalysisMisspec", "FullMisspec"))
+        m[grep("^rmse[12]", names(m))] <- NA_real_
       rows[[length(rows) + 1]] <- cbind(
-        n = n, config = s, scheme = PF_SCHEME[[s]],
-        summarise_trials(u, theta, targets),
+        n = n, config = s, scheme = PF_SCHEME[[s]], m,
         MinED_RE = re$MinED$re, MinED_RE_se = re$MinED$se,
         OBD_RE = re$OBD$re, OBD_RE_se = re$OBD$se,
         MTD_RE = re$MTD$re, MTD_RE_se = re$MTD$se,

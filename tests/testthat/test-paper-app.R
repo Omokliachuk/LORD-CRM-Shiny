@@ -9,7 +9,7 @@ res <- withr::local_tempdir(.local_envir = testthat::teardown_env())
 suppressMessages({
   paper_run(res, c("s5_M1", "s5_M2", "s5_M3", "s5_M4", "s62"), N_sim = 20,
             n_cores = 2, code_id = "test")
-  paper_run(res, c("s61_M1", "s61_M2", "s61_M3", "s61_M4"), N_sim = 2,
+  paper_run(res, c("s61_M1", "s61_M2", "s61_M3", "s61_M4"), N_sim = 20,
             n_cores = 2, code_id = "test", ids = c(1, 6, 10))
 })
 
@@ -66,4 +66,10 @@ test_that("the app's page has the paper tab next to the simulator", {
   expect_match(ui, 'paperUI("paper")', fixed = TRUE)
   server <- paste(readLines("../../shiny_server.R"), collapse = "\n")
   expect_match(server, 'paperServer("paper")', fixed = TRUE)
+})
+
+test_that("an unknown core count is left to the script", {
+  a <- paper_run_args("results/paper", nsim = 10, cores = NA)
+  expect_false("--cores" %in% a)
+  expect_false(anyNA(a))
 })

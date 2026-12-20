@@ -27,8 +27,9 @@ paper_run_args <- function(dir, nsim, cores) {
   if (!isTRUE(nzchar(dir))) stop("Give a results folder.")
   if (!isTRUE(nsim >= 1)) stop("The number of trials must be at least 1.")
   c("paper_sim.R", "--out", shQuote(dir), "--nsim",
-    as.character(as.integer(nsim)), "--cores",
-    as.character(max(1L, as.integer(cores))))
+    as.character(as.integer(nsim)),
+    if (isTRUE(is.finite(cores)))          # otherwise the script chooses
+      c("--cores", as.character(max(1L, as.integer(cores)))))
 }
 
 PAPER_FIGS <- list(
@@ -89,7 +90,8 @@ paperUI <- function(id) {
                       "takes hours on one machine."),
       shiny::numericInput(ns("nsim"), "Trials per scenario", 5000, min = 1),
       shiny::numericInput(ns("cores"), "CPU cores",
-                          max(1L, parallel::detectCores() - 2L), min = 1),
+                          max(1L, parallel::detectCores() - 2L, na.rm = TRUE),
+                          min = 1),
       shiny::actionButton(ns("run"), "Start run", class = "btn-sm"),
       shiny::actionButton(ns("refresh"), "Refresh progress", class = "btn-sm"),
       shiny::verbatimTextOutput(ns("log"), placeholder = TRUE)),
@@ -134,9 +136,11 @@ paperServer <- function(id) {
     output$message <- shiny::renderText({
       r <- loaded()
       if (inherits(r, "error")) return(conditionMessage(r))
+      stale <- if (!identical(input$dir, r$d$dir))
+        " The folder box has changed since: press Load results to show it."
       n <- unique(vapply(r$d$info, function(i) i$N_sim, character(1)))
       paste0("Loaded ", r$d$dir, " (", paste(n, collapse = " / "),
-             " trials per scenario).")
+             " trials per scenario).", stale)
     })
 
     status_tick <- shiny::reactive({

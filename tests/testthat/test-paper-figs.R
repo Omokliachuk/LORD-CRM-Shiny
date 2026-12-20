@@ -57,7 +57,7 @@ res <- withr::local_tempdir(.local_envir = testthat::teardown_env())
 suppressMessages({
   paper_run(res, c("s5_M1", "s5_M2", "s5_M3", "s5_M4", "s62"), N_sim = 30,
             n_cores = 2, code_id = "test")
-  paper_run(res, c("s61_M1", "s61_M2", "s61_M3", "s61_M4"), N_sim = 3,
+  paper_run(res, c("s61_M1", "s61_M2", "s61_M3", "s61_M4"), N_sim = 30,
             n_cores = 2, code_id = "test", ids = c(1, 6, 10),
             deltas = c(0.1, 0.2, 0.3))
 })
@@ -101,4 +101,20 @@ test_that("the tables hold what the text's tables hold", {
 test_that("a missing unit stops with its name", {
   dir <- withr::local_tempdir()
   expect_error(load_paper(dir), "s5_M1")
+})
+
+test_that("units run with different numbers of trials are not combined", {
+  dir <- withr::local_tempdir()
+  file.copy(list.files(res, full.names = TRUE), dir, recursive = TRUE)
+  f <- file.path(dir, "s5_M2", "manifest.dcf")
+  m <- read.dcf(f); m[, "N_sim"] <- "7"; write.dcf(m, f)
+  expect_error(load_paper(dir), "N_sim")
+})
+
+test_that("a working model's estimates are not compared with the true theta", {
+  s <- sec62_simulation(load_paper(res))
+  wrong <- s$config %in% c("AnalysisMisspec", "FullMisspec")
+  expect_true(all(is.na(s$rmse1[wrong])))
+  expect_true(all(is.na(s$rmse2[wrong])))
+  expect_true(all(is.finite(s$rmse1[!wrong])))
 })

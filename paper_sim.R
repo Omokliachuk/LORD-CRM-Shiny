@@ -37,7 +37,8 @@ PAPER <- list(
   deltas    = c(0.1, 0.2, 0.3),
   delta_sim = 0.2,
   n_s61     = 60,
-  n_s62     = c(30, 60, 90)
+  n_s62     = c(30, 60, 90),
+  stream_s62 = 100    # L'Ecuyer stream of 6.2; 6.1 takes 1..17, one per truth
 )
 PAPER_MODELS <- c("M1", "M2", "M3", "M4")
 
@@ -114,7 +115,8 @@ paper_grid <- function(delta) {
 
 .paper_design_rows <- function(d, settings)
   data.frame(x = d$x, w = d$rho, lb = settings$x_L,
-             ub = min(d$mtd, settings$x_U), get_max = d$max_phi)
+             ub = if (is.null(d$upper)) min(d$mtd, settings$x_U) else d$upper,
+             get_max = d$max_phi)
 
 # -----------------------------------------------------------------------------
 # Section 5: the D-LORD at theta0, MLE against FMLE
@@ -257,7 +259,7 @@ paper_s62 <- function(N_sim, settings, n_cores) {
     message(sprintf("functional form: %s", s))
     trials[[length(trials) + 1]] <- cbind(config = s, suppressMessages(
       .paper_trials(schemes[[s]][[1]], truth, schemes[[s]][[2]], settings$n_s62,
-                    N_sim, settings, n_cores)))
+                    N_sim, settings, n_cores, stream = settings$stream_s62)))
   }
   list(models     = models,
        designs    = do.call(rbind, Map(design_rows, names(designs), designs)),
@@ -279,15 +281,32 @@ paper_s62 <- function(N_sim, settings, n_cores) {
   stop(r)
 }
 
+# A fingerprint of the source files, so that an edit that was never committed
+# still counts as a change. library() lines are left out: the servers load the
+# tidyverse's parts in place of the meta-package.
+.paper_source_id <- function(files) {
+  if (!length(files) || !all(file.exists(files))) return("unknown")
+  text <- unlist(lapply(files, readLines, warn = FALSE))
+  text <- text[!grepl("^\\s*library\\(", text)]
+  tmp  <- tempfile()
+  on.exit(unlink(tmp))
+  con <- file(tmp, "wb")
+  writeLines(text, con, sep = "\n")
+  close(con)
+  unname(tools::md5sum(tmp))
+}
+
 # What a unit's numbers depend on, as text
-.paper_stamp <- function(unit, N_sim, settings, code_id) {
+.paper_stamp <- function(unit, N_sim, settings, code_id, source, ids, deltas) {
+  s61 <- startsWith(unit, "s61_")
   # not format(): it pads, and read.dcf() drops leading blanks
   num <- function(x) paste(sprintf("%.10g", x), collapse = " ")
   c(unit = unit, N_sim = as.character(N_sim), seed = as.character(settings$seed),
     theta0 = num(settings$theta0), x_L = num(settings$x_L),
     x_U = num(settings$x_U), Gamma = num(settings$Gamma),
     Delta = num(settings$Delta), window = num(settings$window),
-    m3_link = settings$m3_link, code_id = code_id)
+    m3_link = settings$m3_link, code_id = code_id, source = source,
+    ids = if (s61) num(ids) else "-", deltas = if (s61) num(deltas) else "-")
 }
 
 .paper_write <- function(res, dir) {
@@ -305,7 +324,9 @@ paper_s62 <- function(N_sim, settings, n_cores) {
 
 paper_run <- function(out, units = paper_units(), N_sim = 5000, n_cores = NULL,
                       seed = PAPER$seed, code_id = "unknown", force = FALSE,
-                      ids = 1:17, deltas = PAPER$deltas) {
+                      ids = 1:17, deltas = PAPER$deltas,
+                      source_files = c("dose_sim_v2.R", "robustness.R",
+                                       "paper_sim.R")) {
   unknown <- setdiff(units, paper_units())
   if (length(unknown)) stop("unknown unit: ", paste(unknown, collapse = ", "))
   settings <- PAPER
@@ -313,7 +334,8 @@ paper_run <- function(out, units = paper_units(), N_sim = 5000, n_cores = NULL,
   for (unit in units) {
     dir      <- file.path(out, unit)
     manifest <- file.path(dir, "manifest.dcf")
-    stamp    <- .paper_stamp(unit, N_sim, settings, code_id)
+    stamp    <- .paper_stamp(unit, N_sim, settings, code_id,
+                             .paper_source_id(source_files), ids, deltas)
     if (!force && file.exists(manifest)) {
       old <- read.dcf(manifest, all = FALSE)[1, ]
       if (identical(unname(old[names(stamp)]), unname(stamp))) {
