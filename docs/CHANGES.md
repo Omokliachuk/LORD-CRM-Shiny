@@ -62,8 +62,8 @@ number of the new sections was final.
 
 | Defect | Effect |
 |---|---|
-| The smoothed M3 link had no exact log-probabilities, so they were floored at 1e-12 | an estimate could be 160 log-likelihood units below the maximum on a constructed dataset; rare in simulation |
-| Its OBD was not looked for below z = -0.5 | some valid trials were rejected |
+| The smoothed M3 link had no exact log-probabilities, so they were floored at 1e-12 | an estimate could be 160 log-likelihood units below the maximum on a constructed dataset. In the Section 5 and 6.1 runs no accepted target dose moved by more than 0.002, and no trial changed between accepted and rejected |
+| Its OBD was not looked for below z = -0.5 | at some parameter values the OBD was reported as missing; found with a constructed value, no trial of the Section 5 or 6 runs was affected |
 | The FMLE with a probit toxicity link could stop at the lower of two maxima | Section 6.2 |
 | Sample sizes shared random draws in Section 6.2; values of theta shared one stream in 6.1 | results for different cells were correlated |
 | Sections 6.2 and 5 used the same stream | not independent replications |
@@ -92,6 +92,10 @@ Evidence that the maximum is found:
 
 - Seeds are tied to named random-number generators, and a run leaves the
   caller's random state alone.
+- One seed gives the same trials on every machine tried (a Windows laptop and
+  two Linux servers). Estimates repeat to the last bit on one machine. Between
+  machines the optimiser can stop at slightly different points: among accepted
+  M2 trials the target doses differed by at most 0.005.
 - New: random allocation, a target window, a cap on the design range, a probit
   toxicity link, the smoothed M3 link, D-efficiency and safety of designs under
   other parameter values.
