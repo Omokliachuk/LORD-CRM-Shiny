@@ -80,13 +80,15 @@ relative_efficiency <- function(oracle, other, target, truth) {
   part <- function(t) {
     ok  <- t$fail == 0
     e2  <- (t[[target]] - truth)^2
-    mse <- mean(e2[ok])
+    # no accepted trial: no error to speak of, and no efficiency (not NaN)
+    mse <- if (any(ok)) mean(e2[ok]) else NA_real_
     p   <- mean(ok)
     list(mse = mse, inf = ifelse(ok, (e2 - mse) / (p * mse), 0))
   }
   o <- part(oracle)
   w <- part(other)
   re <- o$mse / w$mse
+  if (is.na(re)) return(list(re = NA_real_, se = NA_real_))
   se <- if (length(o$inf) == length(w$inf) && length(o$inf) > 1)
     re * stats::sd(o$inf - w$inf) / sqrt(length(o$inf)) else NA_real_
   list(re = re, se = se)

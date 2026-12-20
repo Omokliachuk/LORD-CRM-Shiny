@@ -108,7 +108,7 @@ appServer <- function(input, output, session) {
     shiny::div(class = "alert alert-warning", lapply(x, shiny::p))
   output$s5_note  <- shiny::renderUI(notes(app_note_accuracy(acc()$d)))
   output$s61_note <- shiny::renderUI(notes(app_note_parameters(par()$d)))
-  output$s62_note <- shiny::renderUI(NULL)
+  output$s62_note <- shiny::renderUI(notes(app_note_model(mod()$d)))
 
   # ---- figures --------------------------------------------------------------
   figure <- function(key) switch(key,

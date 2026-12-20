@@ -26,6 +26,11 @@ APP_UNITS <- unlist(APP_PARTS, use.names = FALSE)
 APP_CODE_ID <- "app"
 APP_SOURCES <- c("dose_sim_v2.R", "robustness.R", "paper_sim.R")
 
+# The range in which target doses are searched, for the truth and for every
+# estimate (get_target_doses(), targets_from_truth()). An acceptance window
+# that leaves it would turn acceptable estimates into missing ones.
+APP_SEARCH <- c(-15, 20)
+
 # ---- inputs -----------------------------------------------------------------
 .app_number <- function(x, label) {
   if (length(x) != 1 || !is.numeric(x) || !is.finite(x))
@@ -64,6 +69,9 @@ app_settings <- function(inp) {
   # study is not accepted
   s$window <- c(s$x_L, s$x_U) + c(-1, 1) * (s$x_U - s$x_L)
   s$seed   <- .app_number(inp$seed, "The seed")
+  # the run reads it as a 32-bit integer
+  if (s$seed != round(s$seed) || s$seed < 0 || s$seed > 2147483647)
+    stop("The seed must be a whole number from 0 to 2147483647.", call. = FALSE)
   s$n_s5   <- .app_sizes(inp$n_acc, "Sample sizes")
   s$n_s61  <- .app_sizes(inp$n_par, "Sample size for misspecified parameters",
                          max_values = 1)
@@ -80,6 +88,13 @@ app_check_nsim <- function(nsim) {
 
 # A reason why no run is possible at the nominal values, or NULL
 app_design_problem <- function(s) {
+  if (s$window[1] < APP_SEARCH[1] || s$window[2] > APP_SEARCH[2])
+    return(paste0(
+      "Estimated target doses are accepted within one dose range outside the ",
+      "doses under study, here ", format(round(s$window[1], 2)), " to ",
+      format(round(s$window[2], 2)), ". Target doses are only searched from ",
+      APP_SEARCH[1], " to ", APP_SEARCH[2],
+      " (log-dose), the search range. Narrow the dose range."))
   models <- c(setNames(as.list(PAPER_MODELS), PAPER_MODELS),
               list("probit/probit" = with_tox_link("M2", "probit")))
   bad <- names(models)[vapply(models, function(m)
@@ -183,6 +198,24 @@ app_note_accuracy <- function(d) {
   paste0("M3: the share of trials with no success at the lowest dose is ",
          paste0(.app_pct(share), " (n = ", names(share), ")", collapse = ", "),
          ". ", .app_no_maximum)
+}
+
+# Cells of the misspecified-model study in which no trial was accepted, and a
+# true OBD that does not exist: both leave empty entries
+app_note_model <- function(d) {
+  out <- character(0)
+  s <- sec62_simulation(d)
+  none <- s[!is.na(s$pr_acc) & s$pr_acc == 0, ]
+  if (nrow(none))
+    out <- c(out, paste0(
+      "For ", paste0(none$scheme, " at n = ", none$n, collapse = "; "),
+      " no trial was accepted. Their errors and efficiencies are left empty."))
+  obd <- d$s62$models$OBD[1]
+  if (is.na(obd))
+    out <- c(out, paste0(
+      "The true OBD is not inside the search range, so the OBD results are ",
+      "left empty."))
+  if (length(out)) out else NULL
 }
 
 app_note_parameters <- function(d) {

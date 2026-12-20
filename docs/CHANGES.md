@@ -116,6 +116,26 @@ So the search is not exhaustive: a missed maximum is rare, but possible.
   figures and tables are shown. The PDF report, saved scenarios and undo/redo
   are out for now. Labels say "misspecified" where the draft says "wrong".
 
+Inputs away from the paper's defaults (none of these changes a result at the
+defaults, where the highest dose lies above the nominal MTD and the acceptance window
+lies inside the search range):
+
+- With a highest dose below the MTD, the uniform comparison design now spreads
+  its five doses over [x_L, min(MTD, x_U)], like the D-LORD, instead of up to
+  the MTD, which put doses outside the range the other designs use.
+- The sensitivity figure is drawn over the same restricted range. It used to go
+  to the MTD and then reported that a D-optimal design was not optimal.
+- The seed must be a whole number from 0 to 2147483647. A larger or fractional
+  seed used to crash the run or to be run as a different seed than its folder
+  says.
+- Target doses are searched from -15 to 20. A dose range whose acceptance
+  window leaves that range is refused with a message, because estimates
+  outside it would have been counted as missing. A true MTD outside it no
+  longer blanks the count of patients above the MTD: a dose is above it when
+  its toxicity probability exceeds Gamma.
+- A cell with no accepted trial gives empty efficiencies (not NaN) and a note
+  on screen.
+
 ## 5. Where the code differs from the draft text of Sections 5-7
 
 The authors need to change the text or ask for the code to change.

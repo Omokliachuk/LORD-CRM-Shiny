@@ -1431,16 +1431,20 @@ UNIFORM_N_DOSES <- 5
 #' @param k          Number of equally spaced dose levels (default 5)
 #' @return list(x, rho, mtd), shaped like solve_dlord()'s return so callers can
 #'   treat the two designs interchangeably
-uniform_design <- function(theta_true, x_L, Gamma = 0.2, k = UNIFORM_N_DOSES) {
+uniform_design <- function(theta_true, x_L, Gamma = 0.2, k = UNIFORM_N_DOSES,
+                           x_U = Inf) {
   mtd <- (log(Gamma / (1 - Gamma)) - theta_true[3]) / theta_true[4]
+  # The restricted range is [x_L, min(MTD, x_U)], as for solve_dlord(); with
+  # the default x_U = Inf it is [x_L, MTD].
+  top <- min(mtd, x_U)
   # Same failure mode solve_dlord() guards: with no room between x_L and the
-  # MTD there is no restricted domain to spread doses over.
-  if (!is.finite(mtd) || mtd <= x_L)
+  # top there is no restricted domain to spread doses over.
+  if (!is.finite(mtd) || !is.finite(top) || top <= x_L)
     stop("MTD is not finite or does not exceed x_L; no Uniform design exists.")
   if (!is.finite(k) || k < 2)
     stop("A Uniform design needs at least 2 dose levels.")
   k <- as.integer(k)
-  list(x = seq(x_L, mtd, length.out = k), rho = rep(1 / k, k), mtd = mtd)
+  list(x = seq(x_L, top, length.out = k), rho = rep(1 / k, k), mtd = mtd)
 }
 
 #' GET sensitivity function phi(d;xi) = tr[M(xi)^-1 mu(d,theta)] - p for a
@@ -2707,7 +2711,7 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
 
   curves <- bind(lapply(ok, function(mk) {
     d  <- designs[[mk]]
-    gr <- seq(x_L, d$mtd, length.out = 400)
+    gr <- seq(x_L, min(d$mtd, x_U), length.out = 400)   # the restricted range
     data.frame(model_lab = .model_facet(mk), d = gr,
                phi = sensitivity_function(gr, d, theta_true, mk))
   }))

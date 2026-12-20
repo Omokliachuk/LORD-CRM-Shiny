@@ -181,3 +181,18 @@ test_that("results for these inputs appear, with every figure and table", {
     expect_match(output$s5_status$html, "Press Run")
   })
 })
+
+test_that("a cell with no accepted trial is empty and the page says so", {
+  dir <- app_run_dir(root, app_settings(small), 20)
+  d <- load_paper(dir, parts = "s62")
+  expect_null(app_note_model(d))
+  d$s62$trials$fail[d$s62$trials$n == 30 &
+                      d$s62$trials$config == "DesignMisspec"] <- 1L
+  cell <- table4(d)
+  cell <- cell[cell$n == 30 & cell$scheme == "Misspecified design only", ]
+  expect_true(is.na(cell$OBD_RE)); expect_false(is.nan(cell$OBD_RE))
+  note <- app_note_model(d)
+  expect_match(note, "n = 30")
+  expect_match(note, "Misspecified design only")
+  expect_match(note, "no trial was accepted")
+})

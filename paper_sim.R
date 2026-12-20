@@ -86,7 +86,11 @@ paper_grid <- function(delta, theta0 = PAPER$theta0) {
   sets <- unlist(unname(sim), recursive = FALSE)
   tt   <- targets_from_truth(truth, Gamma = settings$Gamma,
                              Delta = settings$Delta)
-  above <- design$x > tt[["MTD"]] + 1e-6
+  # a true MTD outside the search range has no value; then a dose is above it
+  # exactly when its toxicity probability exceeds Gamma (as in design_safety())
+  above <- if (is.na(tt[["MTD"]]))
+    unname(truth$probs(design$x)[, "pi3"]) > settings$Gamma
+  else design$x > tt[["MTD"]] + 1e-6
   count <- function(f) vapply(sets, f, numeric(1))
   data_cols <- data.frame(
     n_tox       = count(function(z) sum(z$n3)),
@@ -160,7 +164,8 @@ paper_s61 <- function(mk, N_sim, settings, n_cores, ids = 1:17,
   lords <- list()
   for (dl in deltas) for (j in unique(c(1, ids)))
     lords[[key(dl, j)]] <- .paper_lord_or_null(theta_of(dl, j), mk, settings)
-  unif <- uniform_design(settings$theta0, settings$x_L, settings$Gamma)
+  unif <- uniform_design(settings$theta0, settings$x_L, settings$Gamma,
+                         x_U = settings$x_U)
 
   designs <- targets <- eff <- list()
   for (dl in deltas) for (j in ids) {
@@ -230,7 +235,8 @@ paper_s62 <- function(N_sim, settings, n_cores) {
   d_work <- .paper_lord(th, "M1", settings)
   d_on_work <- solve_dlord(th, settings$x_L, settings$Gamma, m_true,
                            x_U = min(d_work$mtd, settings$x_U))
-  unif <- uniform_design(th, settings$x_L, settings$Gamma)  # on the working X_R
+  unif <- uniform_design(th, settings$x_L, settings$Gamma,  # on the working X_R
+                         x_U = settings$x_U)
 
   eff_row <- function(label, d) {
     s <- design_safety(d, truth, Gamma = settings$Gamma)
