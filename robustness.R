@@ -154,7 +154,8 @@ d_efficiency <- function(design, theta_true, x_L, Gamma = 0.2, model = "M1",
     exp((dlord_logdet(x, rho, theta_true, model) - oracle$logdet) / 4)
   }
 
-  keep <- design$x >= x_L - .MTD_EPS & design$x <= oracle$mtd + .MTD_EPS
+  top  <- min(oracle$mtd, x_U, oracle$upper)           # XR = [x_L, top]
+  keep <- design$x >= x_L - .MTD_EPS & design$x <= top + .MTD_EPS
   in_range <- if (!any(keep)) {
     NA_real_
   } else if (sum(keep) < 2) {
@@ -163,7 +164,7 @@ d_efficiency <- function(design, theta_true, x_L, Gamma = 0.2, model = "M1",
     eff_of(design$x[keep], design$rho[keep] / sum(design$rho[keep]))
   }
 
-  capped_x <- pmin(design$x, oracle$mtd)
+  capped_x <- pmin(design$x, top)
   capped <- if (length(unique(capped_x)) < 2) 0 else eff_of(capped_x, design$rho)
 
   list(eff = eff_of(design$x, design$rho), eff_in_range = in_range,

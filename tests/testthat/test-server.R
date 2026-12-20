@@ -15,10 +15,25 @@ stored <- function(r) {
        design_rmse = r$design_cmp$rmse_all)
 }
 
-# main's fixture and today's run, both without the M3 MLE rows
+# main's fixture and today's run, without what was fixed after main: the M3 MLE
+# rows, and the FMLE rows of M1, M2 and M4 (test-baseline.R checks that those
+# only ever moved uphill). The rest agrees, up to the 1e-8 by which M4 design
+# doses moved.
+without_fixed <- function(x) {
+  x <- without_m3_mle(x)
+  if (!is.data.frame(x) || !"method" %in% names(x)) return(x)
+  m3 <- if ("model" %in% names(x)) x$model == "M3" else FALSE
+  x[x$method != "FMLE" | m3, ]
+}
 expect_as_main <- function(r, fixture) {
-  expect_identical(lapply(stored(r), without_m3_mle),
-                   lapply(fixture, without_m3_mle))
+  got <- stored(r)
+  expect_equal(lapply(got, without_fixed), lapply(fixture, without_fixed),
+               tolerance = 1e-6)
+  # and the FMLE estimates that moved are few
+  new <- dplyr::filter(got$combined, method == "FMLE")
+  old <- dplyr::filter(fixture$combined, method == "FMLE")
+  expect_identical(nrow(new), nrow(old))
+  expect_gt(mean(abs(new$MTD - old$MTD) < 0.05, na.rm = TRUE), 0.95)
 }
 
 test_that("panel off: the server stores exactly what main's server stored", {
@@ -67,7 +82,8 @@ test_that("a different true model: theta RMSE is blank and not computed", {
   theta_rows <- dplyr::filter(r$oc, grepl("^theta", parameter))
   expect_true(all(is.na(theta_rows$RMSE[theta_rows$model != "M4"])))
   expect_false(anyNA(theta_rows$RMSE[theta_rows$model == "M4"]))
-  expect_false(anyNA(r$oc$RMSE[r$oc$parameter == "MTD"]))
+  expect_false(anyNA(r$oc$RMSE[r$oc$parameter == "MTD" &
+                                 r$oc$N_Ascertained > 0]))
   m4 <- targets_from_truth(make_truth(th, "M4"))
   for (mk in c("M1", "M2", "M3", "M4"))
     expect_equal(r$cmp$per[[mk]]$targets, m4)

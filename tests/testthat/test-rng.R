@@ -60,7 +60,9 @@ test_that("a numbered stream is its own block of one L'Ecuyer sequence", {
     N_sim = 5, n_sizes = 30, x_k = c(0, 2, 4), rho_k = c(.4, .3, .3),
     theta_true = TH0, seed = 7, stream = stream, allocation = "random")[["30"]]
   # the definition: seed L'Ecuyer-CMRG, then skip `stream` blocks of 2^127
-  kind <- RNGkind(); on.exit(RNGkind(kind[1], kind[2], kind[3]))
+  kind <- RNGkind(); old <- globalenv()$.Random.seed
+  on.exit({ RNGkind(kind[1], kind[2], kind[3])
+            if (!is.null(old)) assign(".Random.seed", old, envir = globalenv()) })
   set.seed(7, kind = "L'Ecuyer-CMRG")
   for (i in 1:2) .Random.seed <<- parallel::nextRNGStream(.Random.seed)
   dose <- findInterval(runif(30), c(.4, .7, 1)) + 1

@@ -98,14 +98,21 @@ CR_MODELS <- list(
     G        = function(z) plogis(z),
     g        = function(z) { p <- plogis(z); p * (1 - p) },
     glm_link = "logit",
-    z_lower  = -Inf
+    z_lower  = -Inf,
+    logG     = function(z) plogis(z, log.p = TRUE),
+    logGc    = function(z) plogis(z, lower.tail = FALSE, log.p = TRUE),
+    winfo    = function(z) plogis(z) * plogis(-z)      # g^2 / (G (1 - G))
   ),
   M2 = list(
     label    = "Probit",
     G        = function(z) pnorm(z),
     g        = function(z) dnorm(z),
     glm_link = "probit",
-    z_lower  = -Inf
+    z_lower  = -Inf,
+    logG     = function(z) pnorm(z, log.p = TRUE),
+    logGc    = function(z) pnorm(z, lower.tail = FALSE, log.p = TRUE),
+    winfo    = function(z) exp(2 * dnorm(z, log = TRUE) - pnorm(z, log.p = TRUE) -
+                                 pnorm(z, lower.tail = FALSE, log.p = TRUE))
   ),
   M3 = list(
     label    = "Exponential",
@@ -120,9 +127,15 @@ CR_MODELS <- list(
     # than the panel.
     label    = "Negative extreme",
     G        = function(z) 1 - exp(-exp(z)),
-    g        = function(z) exp(z) * exp(-exp(z)),
+    g        = function(z) ifelse(z > 700, 0, exp(z) * exp(-exp(z))),
     glm_link = "cloglog",
-    z_lower  = -Inf
+    z_lower  = -Inf,
+    logG     = function(z) ifelse(z < -30, z, log(-expm1(-exp(z)))),
+    logGc    = function(z) -exp(z),
+    winfo    = function(z) {
+      z <- pmin(z, 700)
+      exp(2 * z - exp(z) - ifelse(z < -30, z, log(-expm1(-exp(z)))))
+    }
   )
 )
 
@@ -181,8 +194,13 @@ with_tox_link <- function(model = "M1", link = c("logit", "probit")) {
 }
 .tox_weight <- function(m, z) {
   if (is.null(m$tox)) { Fz <- F_tox(z); return(Fz * (1 - Fz)) }
-  Fz <- pmin.int(pmax.int(m$tox$F(z), 1e-12), 1 - 1e-12)
-  m$tox$f(z)^2 / (Fz * (1 - Fz))
+  raw <- m$tox$F(z)
+  Fz  <- pmin.int(pmax.int(raw, 1e-12), 1 - 1e-12)
+  w   <- m$tox$f(z)^2 / (Fz * (1 - Fz))
+  i   <- which(raw < 1e-12 | raw > 1 - 1e-12)          # the floor would bias these
+  w[i] <- exp(2 * m$tox$f(z[i], log = TRUE) - m$tox$F(z[i], log.p = TRUE) -
+                m$tox$F(z[i], lower.tail = FALSE, log.p = TRUE))
+  w
 }
 
 
@@ -215,13 +233,15 @@ get_target_doses <- function(theta, Gamma = 0.2, Delta = 0.2, model = "M1") {
   lo <- -15
   z_floor <- if (is.null(m$z_search)) m$z_lower else m$z_search
   if (is.finite(z_floor) && t2 > 0) lo <- max(lo, (z_floor - t1) / t2 + 1e-6)
-  obd <- tryCatch(
-    uniroot(function(d) {
-      z1 <- t1 + t2 * d; z2 <- t3 + t4 * d
-      g(z1) * t2 - G(z1) * .tox_h(m, z2) * t4
-    }, interval = c(lo, 20))$root,
-    error = function(e) NA_real_
-  )
+  slope <- function(d) {
+    z1 <- t1 + t2 * d; z2 <- t3 + t4 * d
+    g(z1) * t2 - G(z1) * .tox_h(m, z2) * t4
+  }
+  # A steep efficacy curve underflows at the lower bound: g and G are both 0
+  # there, which is not a root. Start where they are still representable.
+  if (isTRUE(t2 > 0) && isTRUE(slope(lo) == 0)) lo <- max(lo, (-35 - t1) / t2)
+  obd <- tryCatch(uniroot(slope, interval = c(lo, 20))$root,
+                  error = function(e) NA_real_)
 
   # MinED: pi1(d) = (1 - G(z1)) * (1 - F(z2)) = Delta
   mined <- tryCatch(
@@ -332,6 +352,11 @@ calc_firth_penalty <- function(theta, x_k, n_k, model = "M1") {
   g1  <- m$g(z1)
   Fz  <- .tox_p(m, z2)
   w_e <- (1 - Fz) * (g1^2 / (G1 * (1 - G1)))
+  if (!is.null(m$winfo)) {                             # exact where G was floored
+    raw <- m$G(z1)
+    i   <- which(raw < 1e-12 | raw > 1 - 1e-12)
+    w_e[i] <- (1 - Fz[i]) * m$winfo(z1[i])
+  }
   w_t <- .tox_weight(m, z2)
   X   <- cbind(1, x_k)
   Me  <- t(X) %*% (n_k * w_e * X)
@@ -350,6 +375,21 @@ neg_penalized_ll <- function(theta, sim_data, x_k, n_k, model = "M1") {
   Fz      <- pmin.int(pmax.int(.tox_p(m, z2), eps), 1 - eps) # toxicity link
   log_G   <- log(G1);   log_1_G <- log(1 - G1)
   log_H   <- log(Fz);   log_1_H <- log(1 - Fz)
+  if (!is.null(m$logG)) {
+    # The floor on G and F is replaced by their exact logs wherever it binds.
+    # M3 has no logG: its likelihood keeps the floor.
+    raw <- m$G(z1)
+    i   <- which(raw < eps | raw > 1 - eps)
+    log_G[i] <- m$logG(z1[i]); log_1_G[i] <- m$logGc(z1[i])
+    raw <- .tox_p(m, z2)
+    j   <- which(raw < eps | raw > 1 - eps)
+    lF  <- if (is.null(m$tox)) stats::plogis else m$tox$F
+    log_H[j]   <- lF(z2[j], log.p = TRUE)
+    log_1_H[j] <- lF(z2[j], lower.tail = FALSE, log.p = TRUE)
+    # 0 patients x log(0) contributes nothing
+    log_1_G[sim_data$n1 == 0] <- 0; log_G[sim_data$n2 == 0] <- 0
+    log_1_H[sim_data$n1 + sim_data$n2 == 0] <- 0; log_H[sim_data$n3 == 0] <- 0
+  }
   ll <- sum(sim_data$n1 * (log_1_G + log_1_H) +
               sim_data$n2 * (log_G   + log_1_H) +
               sim_data$n3 *  log_H)
@@ -496,11 +536,26 @@ estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1") {
   )
   fit <- search(theta_init)
   m <- resolve_model(model)
-  if (!is.null(m$tox)) {
-    # flat curve through the observed toxicity rate
-    rate <- (sum(sim_data$n3) + 0.5) / (sum(n_k) + 1)
-    flat <- search(c(theta_init[1:2], .tox_q(m, rate), 0))
-    if (flat$value < fit$value) fit <- flat
+  bounded <- !is.na(m$glm_link)                        # all but M3
+  if (bounded || !is.null(m$tox)) {
+    # flat curve through the observed toxicity rate, and flat in both curves
+    qt <- .tox_q(m, (sum(sim_data$n3) + 0.5) / (sum(n_k) + 1))
+    starts <- list(c(theta_init[1:2], qt, 0))
+    if (bounded) {
+      re <- (sum(sim_data$n2) + 0.5) / (sum(sim_data$n1 + sim_data$n2) + 1)
+      qe <- switch(m$glm_link, logit = stats::qlogis(re),
+                   probit = stats::qnorm(re), cloglog = log(-log1p(-re)))
+      starts <- c(starts, list(c(qe, 0, qt, 0)))
+    }
+    # another peak counts only if it is higher by more than search noise
+    for (s in starts) {
+      alt <- search(s)
+      if (alt$value < fit$value - 1e-5) fit <- alt
+    }
+  }
+  if (bounded && fit$convergence != 0) {               # ran out of iterations
+    again <- search(fit$par)
+    if (again$value <= fit$value) fit <- again
   }
   list(theta_est = fit$par,
        valid     = all(is.finite(fit$par)) && fit$convergence == 0)
@@ -589,6 +644,9 @@ pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
     # Correct rounding so sum(n_k) == n_val exactly
     n_k <- round(n_val * rho_k)
     n_k[length(n_k)] <- n_val - sum(n_k[-length(n_k)])
+    if (any(n_k < 0))
+      stop(sprintf("n = %s is too small for a design with %d doses.",
+                   n_val, length(n_k)))
 
     # Chunked purely so progress_callback can fire while this runs. Generation
     # is sequential in the CALLING process (that is the whole point — see the
@@ -613,6 +671,9 @@ pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
 #' Seed a named generator and return the function that puts the caller's
 #' generator and random state back
 .seed_rng <- function(seed, stream = NULL) {
+  if (!is.null(stream) &&
+      !(length(stream) == 1 && isTRUE(stream >= 0 && stream == round(stream))))
+    stop("a stream number must be a whole number, 0 or more")
   old  <- globalenv()$.Random.seed
   kind <- RNGkind()
   set.seed(seed, normal.kind = "Inversion", sample.kind = "Rejection",
@@ -932,7 +993,13 @@ eff_info_weight <- function(d, theta, model = "M1") {
   G1 <- pmin.int(pmax.int(m$G(z1), 1e-12), 1 - 1e-12)  # see calc_firth_penalty
   g1 <- m$g(z1)
   Fz <- .tox_p(m, z2)
-  (1 - Fz) * g1^2 / (G1 * (1 - G1))
+  w  <- (1 - Fz) * g1^2 / (G1 * (1 - G1))
+  if (!is.null(m$winfo)) {                             # see calc_firth_penalty
+    raw <- m$G(z1)
+    i   <- which(raw < 1e-12 | raw > 1 - 1e-12)
+    w[i] <- (1 - Fz[i]) * m$winfo(z1[i])
+  }
+  w
 }
 
 #' Elemental (per-observation) toxicity information weight at a single dose
@@ -1160,6 +1227,7 @@ solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
   list(x = xs, rho = ws,
        logdet  = dlord_logdet(xs, ws, theta_true, model),
        mtd     = mtd,
+       upper   = upper,
        max_phi = max_phi)
 }
 
@@ -1259,7 +1327,7 @@ compute_oc <- function(results, theta_true, Gamma = 0.2, Delta = 0.2,
   existence <- compute_existence(results) |>
     dplyr::select(method, n, N_Ascertained, Pr_Ascertained)
 
-  results |>
+  out <- results |>
     filter(exists == 1) |>
     pivot_longer(
       cols      = c(starts_with("theta"), "MinED", "OBD", "MTD"),
@@ -1281,7 +1349,16 @@ compute_oc <- function(results, theta_true, Gamma = 0.2, Delta = 0.2,
       RMSE     = if (is.na(first(true_val))) NA_real_ else
                    sqrt(mean((estimate - first(true_val))^2, na.rm = TRUE)),
       .groups  = "drop"
-    ) |>
+    )
+
+  # a method and sample size with no accepted trial keeps its rows, all NA
+  none <- dplyr::anti_join(existence, out, by = c("method", "n"))
+  if (nrow(none))
+    out <- dplyr::bind_rows(out, tidyr::expand_grid(
+      none[c("method", "n")], parameter = sort(names(true_vals_all)))) |>
+      dplyr::arrange(method, n, parameter)
+
+  out |>
     dplyr::left_join(existence, by = c("method", "n")) |>
     dplyr::relocate(N_Ascertained, Pr_Ascertained, .after = n)
 }
@@ -1300,7 +1377,9 @@ rmse_theta <- function(df, theta_true) {
   if (nrow(conv) < 2) return(c(RMSE1 = NA_real_, RMSE2 = NA_real_))
   diffs <- sweep(conv, 2, theta_true, "-")
   Mhat  <- crossprod(diffs) / nrow(conv)
-  c(RMSE1 = sqrt(sum(diag(Mhat))), RMSE2 = det(Mhat)^(1 / 8))
+  # fewer than 4 estimates cannot give a 4 x 4 matrix of full rank
+  c(RMSE1 = sqrt(sum(diag(Mhat))),
+    RMSE2 = if (nrow(conv) < 4) NA_real_ else det(Mhat)^(1 / 8))
 }
 
 #' RMSE1/RMSE2 of theta-hat per (method, n) — feeds plot_rmse_theta()

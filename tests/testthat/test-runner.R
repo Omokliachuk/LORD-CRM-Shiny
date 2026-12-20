@@ -44,7 +44,10 @@ test_that("out of the working model there is no theta RMSE or D-efficiency", {
   expect_null(r$rmse)
   expect_null(r$deff)
   expect_true(all(is.na(r$oc$RMSE[grepl("^theta", r$oc$parameter)])))
-  expect_false(anyNA(r$oc$RMSE[!grepl("^theta", r$oc$parameter)]))
+  target <- !grepl("^theta", r$oc$parameter)
+  expect_false(anyNA(r$oc$RMSE[target & r$oc$N_Ascertained > 0]))
+  # MLE has no accepted trial here: its rows stay, blank
+  expect_true(any(r$oc$method == "MLE" & r$oc$N_Ascertained == 0))
 })
 
 test_that("the runner and the app give the same numbers for the same inputs", {
