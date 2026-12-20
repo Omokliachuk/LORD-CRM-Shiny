@@ -6,12 +6,14 @@
 #   * a trial is accepted if both slopes are positive and MED, OBD and MTD all
 #     lie in [-8.176, 12.740] on the log-dose scale
 #   * design doses stay in [x_L, min(x_U, MTD)]
-# FMLE starts at theta0, as in the app.
+# FMLE starts at theta0, as in the app. M3 is computed as in the draft, with the
+# smoothed link M3_SMOOTH (JBS$m3_link <- "exact" gives the paper's formula,
+# under which some truths of Section 6.1 have no D-optimal design).
 #
 #   Rscript run_jbs.R <output dir> [M1,M2,M4] [N_sim]
 #
 # M3 is left out by default: the paper and the draft use different exponential
-# links, and which one to keep is not decided.
+# links, and which one the paper keeps is not decided.
 # =============================================================================
 
 JBS <- list(
@@ -21,10 +23,15 @@ JBS <- list(
   Gamma  = 0.2,
   Delta  = 0.2,
   window = c(-1.204, 5.768) + c(-1, 1) * (5.768 + 1.204),
-  seed   = 12345
+  seed   = 12345,
+  m3_link = "smooth"
 )
 JBS_NAMES <- c(M1 = "Logistic", M2 = "Probit", M3 = "Exponential",
                M4 = "NegExtreme")
+
+# The engine's model for one of the study's labels
+.jbs_model <- function(mk)
+  if (identical(mk, "M3") && JBS$m3_link == "smooth") M3_SMOOTH else mk
 
 .jbs_csv <- function(x, out, file) {
   dir.create(out, showWarnings = FALSE, recursive = TRUE)
@@ -35,7 +42,7 @@ JBS_NAMES <- c(M1 = "Logistic", M2 = "Probit", M3 = "Exponential",
 }
 
 .jbs_lord <- function(theta, model)
-  solve_dlord(theta, JBS$x_L, JBS$Gamma, model, x_U = JBS$x_U)
+  solve_dlord(theta, JBS$x_L, JBS$Gamma, .jbs_model(model), x_U = JBS$x_U)
 
 .jbs_data <- function(design, truth, n_sizes, N_sim, seed)
   pregenerate_datasets(N_sim, n_sizes, design$x, design$rho, truth$theta,
@@ -46,7 +53,7 @@ JBS_NAMES <- c(M1 = "Logistic", M2 = "Probit", M3 = "Exponential",
   run_simulation(method, sim_data = sim, x_k = design$x,
                  theta_start = JBS$theta0, Gamma = JBS$Gamma, Delta = JBS$Delta,
                  stability_lim = Inf, window = JBS$window, n_cores = n_cores,
-                 model = model)
+                 model = .jbs_model(model))
 
 .jbs_estimates <- function(fit) {
   e <- fit[c(paste0("theta", 1:4), "MinED", "OBD", "MTD")]
@@ -70,7 +77,7 @@ jbs_section5 <- function(out, models = c("M1", "M2", "M4"), N_sim = 5000,
     "true_params.csv")
   .jbs_csv(do.call(rbind, lapply(models, function(mk)
     data.frame(scenario = "A", target = c("MinED", "OBD", "MTD"), model = mk,
-               value = unname(get_target_doses(th, JBS$Gamma, JBS$Delta, mk)),
+               value = unname(get_target_doses(th, JBS$Gamma, JBS$Delta, .jbs_model(mk))),
                description = JBS_NAMES[[mk]]))), out, "target_doses.csv")
   .jbs_csv(do.call(rbind, lapply(models, function(mk) {
     d <- lords[[mk]]
@@ -81,7 +88,8 @@ jbs_section5 <- function(out, models = c("M1", "M2", "M4"), N_sim = 5000,
 
   unif <- uniform_design(th, JBS$x_L, JBS$Gamma)
   eff  <- function(design, t)
-    d_efficiency(design, th, JBS$x_L, JBS$Gamma, t, oracle = lords[[t]])$eff
+    d_efficiency(design, th, JBS$x_L, JBS$Gamma, .jbs_model(t),
+                 oracle = lords[[t]])$eff
   .jbs_csv(do.call(rbind, c(
     lapply(models, function(w) data.frame(design = w, true_model = models,
       efficiency = vapply(models, function(t) eff(lords[[w]], t), numeric(1)))),
@@ -92,7 +100,7 @@ jbs_section5 <- function(out, models = c("M1", "M2", "M4"), N_sim = 5000,
   mle <- sep <- list()
   for (mk in models) {
     d   <- lords[[mk]]
-    sim <- .jbs_data(d, make_truth(th, mk), n_sizes, N_sim, JBS$seed)
+    sim <- .jbs_data(d, make_truth(th, .jbs_model(mk)), n_sizes, N_sim, JBS$seed)
     for (method in c("MLE", "FMLE")) {
       fit <- .jbs_fit(method, sim, d, mk, n_cores)
       mle[[length(mle) + 1]] <- cbind(
@@ -165,7 +173,7 @@ jbs_param <- function(out, models = c("M1", "M2", "M4"),
   designs <- targets <- eff <- list()
   for (mk in models) for (dl in deltas) for (j in ids) {
     th_j  <- theta_of(dl, j)
-    truth <- make_truth(th_j, mk)
+    truth <- make_truth(th_j, .jbs_model(mk))
     ref   <- lords[[key(mk, dl, j)]]
     designs[[length(designs) + 1]] <- data.frame(
       model = mk, delta = dl, id = j, x = ref$x, w = ref$rho, lb = JBS$x_L,
@@ -185,7 +193,7 @@ jbs_param <- function(out, models = c("M1", "M2", "M4"),
       eff[[length(eff) + 1]] <- data.frame(
         model = mk, delta = dl, true_id = j, design_id = i,
         design = if (i == 0) "Uniform" else "LORD",
-        efficiency = d_efficiency(d, th_j, JBS$x_L, JBS$Gamma, mk,
+        efficiency = d_efficiency(d, th_j, JBS$x_L, JBS$Gamma, .jbs_model(mk),
                                   oracle = ref)$eff,
         max_tox = s$max_ptox, exp_tox = s$exp_tox, w_above_mtd = s$share_above,
         description = JBS_NAMES[[mk]])
@@ -201,7 +209,7 @@ jbs_param <- function(out, models = c("M1", "M2", "M4"),
     res <- list()
     for (j in ids) {
       message(sprintf("parameter study: %s, truth %d", mk, j))
-      truth <- make_truth(theta_of(delta_sim, j), mk)
+      truth <- make_truth(theta_of(delta_sim, j), .jbs_model(mk))
       configs <- list(Nominal = nominal,
                       Oracle  = lords[[key(mk, delta_sim, j)]], Uniform = unif)
       if (j == 1) configs$Oracle <- NULL        # nominal is the oracle there

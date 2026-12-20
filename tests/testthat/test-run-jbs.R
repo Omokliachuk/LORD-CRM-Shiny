@@ -48,3 +48,14 @@ test_that("the functional-form study reproduces the draft's design numbers", {
   s <- read.csv(file.path(out, "robust_form_sim.csv.gz"))
   expect_identical(nrow(s), 12L)                     # 4 schemes x 3
 })
+
+test_that("M3 is run with the draft's smoothed link, including truths 4/8/12/16", {
+  out <- withr::local_tempdir()
+  suppressMessages(jbs_param(out, models = "M3", deltas = 0.2, ids = c(1, 4),
+                             N_sim = 3, n_cores = 2))
+  d <- read.csv(file.path(out, "robust_param_designs.csv"))
+  expect_equal(d$x[d$id == 4], c(-0.96915, 1.40477, 4.03513), tolerance = 2e-3)
+  e <- read.csv(file.path(out, "robust_param_efficiency.csv"))
+  expect_equal(e$efficiency[e$true_id == 4 & e$design_id == 1], 0.49972,
+               tolerance = 2e-3)
+})
