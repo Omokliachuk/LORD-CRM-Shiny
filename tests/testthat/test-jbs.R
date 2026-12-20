@@ -101,3 +101,51 @@ test_that("working_limit is where the working-model fit converges", {
   expect_equal(working_limit(truth, d, "M1"),
                c(1.64135, 1.13501, -14.6556, 2.79596), tolerance = 1e-3)
 })
+
+# The draft computes M3 with a smoothed link, the paper states the exact one.
+# The smoothed link is offered next to the exact one, not instead of it.
+
+test_that("M3_SMOOTH is the draft's link and leaves M3 as it was", {
+  expect_equal(M3_SMOOTH$G(0), 1 - 2^(-1 / 30))
+  # the draft's saved probability at x = -1.5621 (z = -0.0291)
+  expect_equal(M3_SMOOTH$G(TH0[1] + TH0[2] * -1.562055213840182),
+               0.0115602595, tolerance = 1e-6)
+  z <- c(-0.2, -0.05, 0, 0.05, 0.2, 1)
+  num <- (M3_SMOOTH$G(z + 1e-6) - M3_SMOOTH$G(z - 1e-6)) / 2e-6
+  expect_equal(M3_SMOOTH$g(z), num, tolerance = 1e-6)
+  expect_true(all(is.finite(M3_SMOOTH$G(c(-100, 100)))))
+  expect_true(all(is.finite(M3_SMOOTH$g(c(-100, 100)))))
+  expect_identical(CR_MODELS$M3$G(c(-1, 0)), c(0, 0))
+})
+
+test_that("the OBD of a steep smoothed curve is not the search edge", {
+  th <- c(1, 3, -5.7, 1)
+  pi2 <- function(x) M3_SMOOTH$G(th[1] + th[2] * x) *
+    (1 - plogis(th[3] + th[4] * x))
+  ref <- optimize(pi2, c(-1, 10), maximum = TRUE, tol = 1e-10)$maximum
+  obd <- get_target_doses(th, model = M3_SMOOTH)[["OBD"]]
+  expect_equal(obd, ref, tolerance = 1e-3)
+})
+
+test_that("the smoothed link has a design where the exact link has none", {
+  th4 <- c(0.684, 0.6792, -4.6144, 0.8)       # threshold at -1.007, inside X
+  expect_error(solve_dlord(th4, XL, 0.2, "M3", x_U = XU),
+               class = "dlord_illposed")
+  d <- solve_dlord(th4, XL, 0.2, M3_SMOOTH, x_U = XU)
+  expect_equal(d$x,   c(-0.96915, 1.40477, 4.03513), tolerance = 2e-3)
+  expect_equal(d$rho, c(0.34776, 0.31836, 0.33389), tolerance = 2e-3)
+})
+
+test_that("a smoothed-link truth and fit run through the simulation", {
+  truth <- make_truth(TH0, M3_SMOOTH)
+  expect_equal(unname(truth$probs(-1.562055213840182)[, "pi2"]) /
+                 (1 - plogis(TH0[3] + TH0[4] * -1.562055213840182)),
+               0.0115602595, tolerance = 1e-6)
+  d <- solve_dlord(TH0, XL, 0.2, M3_SMOOTH)
+  s <- pregenerate_datasets(4, 90, d$x, d$rho, TH0, seed = 3, truth = truth,
+                            allocation = "random")
+  r <- sim_quiet("FMLE", sim_data = s, x_k = d$x, theta_start = TH0,
+                 n_cores = 2, model = M3_SMOOTH)
+  expect_identical(unique(r$model), "M3")
+  expect_true(all(r$exists == 1))
+})

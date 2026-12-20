@@ -126,6 +126,22 @@ CR_MODELS <- list(
   )
 )
 
+# --- The smoothed exponential link --------------------------------------------
+# G(z) = 1 - (1 + e^{30z})^{-1/30}, a smooth version of M3 without its kink at
+# z = 0. It is NOT the paper's M3: it is what the draft of Sections 5-7 computes
+# with, and is passed as a model in its own right (model = M3_SMOOTH).
+# Below z_search the curve is numerically zero, so no optimum is looked for
+# there.
+.log1pexp <- function(t) pmax.int(t, 0) + log1p(exp(-abs(t)))
+M3_SMOOTH <- list(
+  label    = "Exponential",
+  G        = function(z) -expm1(-.log1pexp(30 * z) / 30),
+  g        = function(z) exp(30 * z - 31 / 30 * .log1pexp(30 * z)),
+  glm_link = NA_character_,
+  z_lower  = -Inf,
+  z_search = -0.5
+)
+
 #' Resolve a model argument (registry key "M1".."M4", a label, or an already
 #' resolved list) to a CR_MODELS entry. Defaults to M1 (logistic).
 resolve_model <- function(model = "M1") {
@@ -194,7 +210,8 @@ get_target_doses <- function(theta, Gamma = 0.2, Delta = 0.2, model = "M1") {
   # For links with bounded support (M3) restrict the lower search bound to the
   # valid domain (z1 > z_lower) to avoid the flat g==0 region.
   lo <- -15
-  if (is.finite(m$z_lower) && t2 > 0) lo <- max(lo, (m$z_lower - t1) / t2 + 1e-6)
+  z_floor <- if (is.null(m$z_search)) m$z_lower else m$z_search
+  if (is.finite(z_floor) && t2 > 0) lo <- max(lo, (z_floor - t1) / t2 + 1e-6)
   obd <- tryCatch(
     uniroot(function(d) {
       z1 <- t1 + t2 * d; z2 <- t3 + t4 * d
@@ -749,7 +766,7 @@ run_simulation <- function(
     "get_target_doses", "filter_reason",
     "estimate_mle", "estimate_fmle", "fit_eff_optim", ".is_separated",
     "calc_firth_penalty", "neg_penalized_ll",
-    "resolve_model", "CR_MODELS", "F_tox", "f_tox",
+    "resolve_model", "CR_MODELS", "F_tox", "f_tox", ".log1pexp",
     ".tox_p", ".tox_q", ".tox_h", ".tox_weight"
   )
   list2env(mget(exports, envir = .pack_for_workers(exports, environment())),

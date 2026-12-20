@@ -35,7 +35,10 @@ make_truth <- function(theta, model = "M1", kappa = 0, upsilon = 0, p_max = 1,
     stop("theta must be four finite numbers.")
   # resolve_model() falls back to M1 on an unknown key. For the truth that
   # would silently simulate the wrong study, so refuse instead.
-  if (!is.character(model) || length(model) != 1 || !model %in% names(CR_MODELS))
+  # A model entry (list with G, e.g. M3_SMOOTH) is taken as it stands.
+  entry <- if (is.list(model) && is.function(model$G)) model
+  if (is.null(entry) &&
+      (!is.character(model) || length(model) != 1 || !model %in% names(CR_MODELS)))
     stop("model of the truth must be one of: ",
          paste(names(CR_MODELS), collapse = ", "), ".")
   if (!isTRUE(is.finite(kappa)) || !isTRUE(is.finite(upsilon)))
@@ -44,7 +47,7 @@ make_truth <- function(theta, model = "M1", kappa = 0, upsilon = 0, p_max = 1,
     stop("p_max must lie in (0, 1].")
 
   theta <- unname(as.numeric(theta))
-  G_fun <- CR_MODELS[[model]]$G
+  G_fun <- if (is.null(entry)) CR_MODELS[[model]]$G else entry$G
   F_fun <- switch(tox_link,
                   logit   = F_tox,
                   probit  = stats::pnorm,
