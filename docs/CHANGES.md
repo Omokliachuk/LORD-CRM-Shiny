@@ -1,0 +1,127 @@
+# What changed in the code, and why
+
+Branch `LORDS_sensitivity` against `main`. `main` produced the figures of the
+submitted paper.
+
+## 1. Changes that move numbers of the submitted paper
+
+The old and new estimators were run on the same simulated trials: the submitted
+paper's designs, fixed allocation, seed 42, the rule |target| <= 30, 5000 trials
+per cell. These settings are a reconstruction, not the original run files.
+"Changed" means that a target dose moved by more than 0.05 or that acceptance
+flipped.
+
+**M1 and M2: unchanged** (at most 0.02% of trials, MLE and FMLE).
+
+### M3, MLE
+
+The exponential link is zero below its threshold. The code floored that zero at
+1e-12, so each responder below the threshold cost a fixed penalty, and the
+search could write off every responder at the lowest dose. Such parameter values
+now have zero likelihood.
+
+| n | trials changed | RMSE MED, old -> new | RMSE OBD, old -> new |
+|---|---|---|---|
+| 30 | 9.3% | 0.84 -> 0.73 | 0.71 -> 0.98 |
+| 45 | 19.4% | 0.76 -> 0.65 | 0.61 -> 0.75 |
+| 60 | 24.6% | 0.69 -> 0.58 | 0.49 -> 0.61 |
+| 90 | 30.6% | 0.62 -> 0.48 | 0.44 -> 0.48 |
+
+The OBD error is larger with the corrected likelihood. The old estimates gave
+observed responders zero probability, so they were not maximum likelihood
+estimates. Acceptance rates are unchanged.
+
+### M3, FMLE
+
+The penalty is half the log-determinant of the information matrix. R's
+`determinant()` returned rounding noise for nearly singular 2x2 matrices, which
+could make the penalised likelihood hundreds of units too high. The determinant
+is now computed from the Cauchy-Binet sum, which has no cancellation.
+
+| n | trials changed | accepted, old -> new | RMSE MTD, old -> new |
+|---|---|---|---|
+| 30 | 17.3% | 77.1% -> 90.1% | 1.37 -> 1.49 |
+| 45 | 7.2% | 93.0% -> 96.6% | 1.50 -> 1.56 |
+| 60 | 3.9% | 96.3% -> 98.9% | 1.52 -> 1.49 |
+| 90 | 0.4% | 99.6% -> 99.9% | 1.15 -> 1.15 |
+
+At n = 30 and 45 the MTD error is larger. More trials are accepted now, so the
+two errors are not over the same trials.
+
+### M4, FMLE
+
+The penalised likelihood can have several local maxima. One Nelder-Mead search
+from the nominal value missed the highest one. At n = 30, 2.4% of trials change
+(RMSE OBD 0.89 -> 0.84, MTD 5.06 -> 4.94); at n = 45, 1.5%; from n = 60, none
+to speak of.
+
+## 2. Defects in code written for Sections 5-7
+
+These never affected the submitted paper; they were found and fixed before any
+number of the new sections was final.
+
+| Defect | Effect |
+|---|---|
+| The smoothed M3 link had no exact log-probabilities, so they were floored at 1e-12 | an estimate could be 160 log-likelihood units below the maximum on a constructed dataset; rare in simulation |
+| Its OBD was not looked for below z = -0.5 | some valid trials were rejected |
+| The FMLE with a probit toxicity link could stop at the lower of two maxima | Section 6.2 |
+| Sample sizes shared random draws in Section 6.2; values of theta shared one stream in 6.1 | results for different cells were correlated |
+| Sections 6.2 and 5 used the same stream | not independent replications |
+| A source edit that was not committed did not trigger a rerun; units with different trial counts could be combined | provenance |
+
+## 3. How the FMLE searches now
+
+Starts: the nominal value, a flat toxicity curve, flat curves in both, a
+regression fit with 0.5 added to each count, and the best points of two fixed
+lattices (slopes at one end dose; probabilities at both end doses). Nelder-Mead
+runs from each and the highest maximum is kept. A search that runs out of
+iterations is restarted once.
+
+The exact M3 link (the app's simulator) is searched from the nominal value and
+the flat toxicity start only: without any responder at the lowest dose its
+penalised likelihood has no finite maximum, and a wider search would chase it.
+
+Evidence that the maximum is found:
+
+- an independent re-implementation, written from the text alone, agreed on all
+  1500 datasets it was given (M1-M4 and probit toxicity, n = 30 and 60);
+- on separate datasets, no estimate was short of the best of 80 further starts
+  by more than 0.001.
+
+## 4. Other changes
+
+- Seeds are tied to named random-number generators, and a run leaves the
+  caller's random state alone.
+- New: random allocation, a target window, a cap on the design range, a probit
+  toxicity link, the smoothed M3 link, D-efficiency and safety of designs under
+  other parameter values.
+- New scripts `paper_sim.R` and `paper_figs.R` and an app page for Figures 3-8
+  and Tables 2-4.
+
+## 5. Where the code differs from the draft text of Sections 5-7
+
+The authors need to change the text or ask for the code to change.
+
+- The text says Nelder-Mead from theta = 0, at most 1000 iterations. That
+  misses the maximum in 5.6% of M4 trials at n = 30 (0.5% at n = 60), and in
+  almost none for M1-M3. In the independent check it also missed it in 7% of
+  probit-toxicity datasets. The code searches as described in section 3.
+- The text does not mention that the penalised likelihood can have several
+  local maxima.
+- M3 is computed with G(z) = 1 - (1 + e^{30z})^{-1/30}. The text describes the
+  exact link with a threshold. The constant 30 matters and is not in the text.
+- The text finds target doses on a grid with step 0.1 on [-20, 60]; the code
+  solves for the root on [-15, 20]. A target outside [-15, 20] is outside the
+  acceptance window anyway.
+- "The FMLE always exists": the code counts a fit that does not converge as no
+  estimate. The results report how often that happens.
+
+## 6. Known and not changed
+
+- The MLE is accepted whether or not `glm` converged, as on `main`. In all
+  Section 5 data it did converge.
+- With the exact M3 link the app can still report an FMLE that depends on where
+  the search started.
+- The information weights lose precision for toxicity probabilities within
+  1e-16 of one, where the fit is heavily penalised anyway.
+- The app's simulator still numbers its figures as the submitted paper does.

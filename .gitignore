@@ -68,3 +68,8 @@ Scenarios/*
 !tests/
 !tests/**
 *.bak
+
+# What changed against the submitted paper, and why
+!docs/
+docs/*
+!docs/CHANGES.md
