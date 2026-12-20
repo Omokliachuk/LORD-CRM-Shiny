@@ -132,11 +132,14 @@ CR_MODELS <- list(
 # with, and is passed as a model in its own right (model = M3_SMOOTH).
 # Below z_search the curve is numerically zero, so no optimum is looked for
 # there.
-.log1pexp <- function(t) pmax.int(t, 0) + log1p(exp(-abs(t)))
+# G and g spell out log(1 + e^{30z}) themselves: they must run on a parallel
+# worker that has nothing but base packages.
 M3_SMOOTH <- list(
   label    = "Exponential",
-  G        = function(z) -expm1(-.log1pexp(30 * z) / 30),
-  g        = function(z) exp(30 * z - 31 / 30 * .log1pexp(30 * z)),
+  G        = function(z)
+    -expm1(-(pmax.int(30 * z, 0) + log1p(exp(-abs(30 * z)))) / 30),
+  g        = function(z)
+    exp(30 * z - 31 / 30 * (pmax.int(30 * z, 0) + log1p(exp(-abs(30 * z))))),
   glm_link = NA_character_,
   z_lower  = -Inf,
   z_search = -0.5
@@ -780,7 +783,7 @@ run_simulation <- function(
     "get_target_doses", "filter_reason",
     "estimate_mle", "estimate_fmle", "fit_eff_optim", ".is_separated",
     "calc_firth_penalty", "neg_penalized_ll",
-    "resolve_model", "CR_MODELS", "F_tox", "f_tox", ".log1pexp",
+    "resolve_model", "CR_MODELS", "F_tox", "f_tox",
     ".tox_p", ".tox_q", ".tox_h", ".tox_weight"
   )
   list2env(mget(exports, envir = .pack_for_workers(exports, environment())),

@@ -149,3 +149,14 @@ test_that("a smoothed-link truth and fit run through the simulation", {
   expect_identical(unique(r$model), "M3")
   expect_true(all(r$exists == 1))
 })
+
+# A model handed to run_simulation() reaches the workers without the engine's
+# other definitions when the engine was sourced into the global environment, as
+# run_jbs.R does. Its functions must therefore stand on their own.
+test_that("M3_SMOOTH works where only base packages are visible", {
+  for (f in M3_SMOOTH[c("G", "g")]) {
+    alone <- f
+    environment(alone) <- new.env(parent = baseenv())
+    expect_equal(alone(c(-1, 0, 1)), f(c(-1, 0, 1)))
+  }
+})
