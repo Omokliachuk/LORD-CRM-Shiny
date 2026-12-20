@@ -29,3 +29,11 @@ baseline_pipeline <- function(mk) {
               model = mk)
   }))
 }
+
+# The one place this branch is meant to differ from main: main's M3 MLE stopped
+# at infeasible estimates (see test-estimation.R). Drops those rows, and only
+# those, before a comparison with a fixture produced by main's engine.
+without_m3_mle <- function(x) {
+  if (!is.data.frame(x) || !all(c("model", "method") %in% names(x))) return(x)
+  x[!(x$model == "M3" & x$method == "MLE"), ]
+}

@@ -15,14 +15,18 @@ stored <- function(r) {
        design_rmse = r$design_cmp$rmse_all)
 }
 
+# main's fixture and today's run, both without the M3 MLE rows
+expect_as_main <- function(r, fixture) {
+  expect_identical(lapply(stored(r), without_m3_mle),
+                   lapply(fixture, without_m3_mle))
+}
+
 test_that("panel off: the server stores exactly what main's server stored", {
-  expect_identical(stored(run_app(app_inputs())), base$single)
-  expect_identical(stored(run_app(app_inputs(run_uniform = TRUE))),
-                   base$uniform)
-  expect_identical(
-    stored(run_app(app_inputs(cr_model = "COMPARE", N_sim = 40,
-                              n_vals = "30", run_uniform = TRUE))),
-    base$compare)
+  expect_as_main(run_app(app_inputs()), base$single)
+  expect_as_main(run_app(app_inputs(run_uniform = TRUE)), base$uniform)
+  expect_as_main(run_app(app_inputs(cr_model = "COMPARE", N_sim = 40,
+                                    n_vals = "30", run_uniform = TRUE)),
+                 base$compare)
 })
 
 test_that("panel on: data are drawn from, and scored against, the truth", {

@@ -304,17 +304,34 @@ neg_penalized_ll <- function(theta, sim_data, x_k, n_k, model = "M1") {
 
 # --- 2b. Single-replicate estimator functions --------------------------------
 
-#' Fit a 2-parameter binary regression under an arbitrary efficacy link by
-#' direct likelihood maximisation. Used for the MLE efficacy sub-model when
-#' the link is not a standard GLM family (M3 exponential).
+#' Exact maximum likelihood for the M3 exponential efficacy link, the one link
+#' that is not a standard GLM family.
+#'
+#' G(z) = 0 for z <= 0, so a dose with a responder needs z > 0: those theta have
+#' likelihood zero and are returned as Inf. Flooring G at a small number instead
+#' prices each such responder at a constant, and the search can then write off
+#' every responder at the lowest dose. The exact log-likelihood is concave, so
+#' the only job is to stay in the feasible set and not stall on a kink: start at
+#' the constant fit (G = mean(y) at every dose, always feasible) and restart
+#' Nelder-Mead until it stops improving.
 fit_eff_optim <- function(y, x, G) {
   nll <- function(b) {
-    p <- pmin.int(pmax.int(G(b[1] + b[2] * x), 1e-12), 1 - 1e-12)  # see calc_firth_penalty
-    -sum(y * log(p) + (1 - y) * log(1 - p))
+    p <- G(b[1] + b[2] * x)
+    if (any(p[y == 1] <= 0)) return(Inf)
+    p <- pmin.int(p, 1 - 1e-12)
+    -sum(log(p[y == 1])) - sum(log1p(-p[y == 0]))
   }
-  start <- tryCatch(unname(coef(glm(y ~ x, family = binomial()))),
-                    error = function(e) c(0, 0))
-  unname(optim(start, nll, method = "Nelder-Mead")$par)
+  search <- function(start)
+    optim(start, nll, method = "Nelder-Mead",
+          control = list(maxit = 5000, reltol = 1e-12))
+
+  best <- search(c(-log1p(-mean(y)), 0))
+  for (i in 1:10) {
+    again <- search(best$par)
+    if (again$value > best$value - 1e-10) break
+    best <- again
+  }
+  unname(best$par)
 }
 
 #' Is a one-covariate binary regression separated?
