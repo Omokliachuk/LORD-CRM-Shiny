@@ -8,6 +8,9 @@ suppressWarnings(suppressPackageStartupMessages({
 }))
 
 EXTRA_OUTPUTS <- FALSE
+# the server calls the paper page's module, so load it as app.R does
+source("../../paper_figs.R", local = TRUE)
+source("../../shiny_paper.R", local = TRUE)
 source("../../shiny_const.R", local = TRUE)
 source("../../shiny_server.R", local = TRUE)
 
