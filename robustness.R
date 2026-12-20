@@ -144,9 +144,9 @@ targets_from_truth <- function(truth, Gamma = 0.2, Delta = 0.2,
 #' @return list(eff, eff_in_range, eff_capped, oracle). eff_in_range is 0 when a
 #'   single dose is left (singular information) and NA when none is.
 d_efficiency <- function(design, theta_true, x_L, Gamma = 0.2, model = "M1",
-                         oracle = NULL) {
+                         oracle = NULL, x_U = Inf) {
   if (is.null(oracle))
-    oracle <- solve_dlord(theta_true, x_L, Gamma, model)
+    oracle <- solve_dlord(theta_true, x_L, Gamma, model, x_U = x_U)
   eff_of <- function(x, rho) {
     exp((dlord_logdet(x, rho, theta_true, model) - oracle$logdet) / 4)
   }
@@ -165,6 +165,33 @@ d_efficiency <- function(design, theta_true, x_L, Gamma = 0.2, model = "M1",
 
   list(eff = eff_of(design$x, design$rho), eff_in_range = in_range,
        eff_capped = capped, oracle = oracle)
+}
+
+#' Large-sample limit of the working-model fit
+#'
+#' The theta a fit of `model` converges to when trials follow `design` and the
+#' data come from `truth`: maximum likelihood on the expected outcome
+#' proportions. Efficacy and toxicity are fitted separately, as the likelihood
+#' factorises.
+#'
+#' @param truth  "cr_truth" from make_truth()
+#' @param design list(x, rho)
+#' @return numeric(4)
+working_limit <- function(truth, design, model = "M1") {
+  m <- resolve_model(model)
+  if (is.na(m$glm_link))
+    stop("working_limit() is not available for the exponential link yet.")
+  P <- unname(truth$probs(design$x))
+  w <- design$rho
+  x <- design$x
+  # quasibinomial: same estimates as binomial, no complaint about fractions
+  fit <- function(yes, no, link)
+    unname(stats::coef(stats::glm(cbind(yes, no) ~ x,
+                                  family = stats::quasibinomial(link),
+                                  control = list(epsilon = 1e-12, maxit = 100))))
+  c(fit(w * P[, 2], w * P[, 1], m$glm_link),
+    fit(w * P[, 3], w * (P[, 1] + P[, 2]),
+        if (is.null(m$tox)) "logit" else m$tox$link))
 }
 
 #' What a design does to patients under the true mechanism

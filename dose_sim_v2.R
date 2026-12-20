@@ -138,6 +138,34 @@ resolve_model <- function(model = "M1") {
   CR_MODELS[["M1"]]
 }
 
+#' A working model whose toxicity link is not the logistic one
+#'
+#' The entry carries the link in `tox`; without it every function below uses
+#' F_tox, so "M1".."M4" mean what they always did. Probit is what the paper's
+#' functional-form study needs.
+with_tox_link <- function(model = "M1", link = c("logit", "probit")) {
+  link <- match.arg(link)
+  m <- resolve_model(model)
+  m$tox <- if (link == "probit")
+    list(link = "probit", F = stats::pnorm, f = stats::dnorm, q = stats::qnorm)
+  m
+}
+
+# Toxicity probability, quantile, hazard f/(1-F) and per-observation
+# information f^2/(F(1-F)) of a resolved model entry. The logistic branches
+# keep the arithmetic the engine has always used.
+.tox_p <- function(m, z) if (is.null(m$tox)) F_tox(z) else m$tox$F(z)
+.tox_q <- function(m, p) if (is.null(m$tox)) log(p / (1 - p)) else m$tox$q(p)
+.tox_h <- function(m, z) {
+  if (is.null(m$tox)) return(F_tox(z))
+  exp(m$tox$f(z, log = TRUE) - m$tox$F(z, lower.tail = FALSE, log.p = TRUE))
+}
+.tox_weight <- function(m, z) {
+  if (is.null(m$tox)) { Fz <- F_tox(z); return(Fz * (1 - Fz)) }
+  Fz <- pmin.int(pmax.int(m$tox$F(z), 1e-12), 1 - 1e-12)
+  m$tox$f(z)^2 / (Fz * (1 - Fz))
+}
+
 
 # =============================================================================
 # SECTION 1 — Shared Analytical Helpers
@@ -157,11 +185,12 @@ get_target_doses <- function(theta, Gamma = 0.2, Delta = 0.2, model = "M1") {
   G  <- m$G; g <- m$g
   t1 <- theta[1]; t2 <- theta[2]; t3 <- theta[3]; t4 <- theta[4]
 
-  # MTD: closed form of logit(Gamma) = t3 + t4*d  (logistic toxicity)
-  mtd <- (log(Gamma / (1 - Gamma)) - t3) / t4
+  # MTD: closed form of F^-1(Gamma) = t3 + t4*d
+  mtd <- (.tox_q(m, Gamma) - t3) / t4
 
-  # OBD: root of d/dd pi2(d) = 0.  With logistic toxicity the first-order
-  # condition simplifies to  g(z1)*t2 - G(z1)*F(z2)*t4 = 0.
+  # OBD: root of d/dd pi2(d) = 0.  The first-order condition is
+  # g(z1)*t2 - G(z1)*h(z2)*t4 = 0 with h the toxicity hazard, which for the
+  # logistic link is F itself.
   # For links with bounded support (M3) restrict the lower search bound to the
   # valid domain (z1 > z_lower) to avoid the flat g==0 region.
   lo <- -15
@@ -169,7 +198,7 @@ get_target_doses <- function(theta, Gamma = 0.2, Delta = 0.2, model = "M1") {
   obd <- tryCatch(
     uniroot(function(d) {
       z1 <- t1 + t2 * d; z2 <- t3 + t4 * d
-      g(z1) * t2 - G(z1) * F_tox(z2) * t4
+      g(z1) * t2 - G(z1) * .tox_h(m, z2) * t4
     }, interval = c(lo, 20))$root,
     error = function(e) NA_real_
   )
@@ -178,7 +207,7 @@ get_target_doses <- function(theta, Gamma = 0.2, Delta = 0.2, model = "M1") {
   mined <- tryCatch(
     uniroot(function(d) {
       z1 <- t1 + t2 * d; z2 <- t3 + t4 * d
-      (1 - G(z1)) * (1 - F_tox(z2)) - Delta
+      (1 - G(z1)) * (1 - .tox_p(m, z2)) - Delta
     }, interval = c(-15, 20))$root,
     error = function(e) NA_real_
   )
@@ -205,7 +234,7 @@ generate_data <- function(theta_true, x_k, n_k, model = "M1", truth = NULL) {
   z1 <- theta_true[1] + theta_true[2] * x_k
   z2 <- theta_true[3] + theta_true[4] * x_k
   G  <- m$G(z1)                       # efficacy link (model-specific)
-  H  <- F_tox(z2)                     # toxicity link (logistic)
+  H  <- .tox_p(m, z2)                 # toxicity link
 
   counts <- mapply(
     function(g, h, n) rmultinom(1, n, c((1-g)*(1-h), g*(1-h), h)),
@@ -228,8 +257,9 @@ generate_data <- function(theta_true, x_k, n_k, model = "M1", truth = NULL) {
 #'   way, which is what keeps N_Ascertained a single number across all seven
 #'   estimands.
 #' @return TRUE if the replicate is ascertained
-passes_filter <- function(theta_est, targets, stability_limit = Inf) {
-  filter_reason(theta_est, targets, stability_limit) == 0L
+passes_filter <- function(theta_est, targets, stability_limit = Inf,
+                          window = NULL) {
+  filter_reason(theta_est, targets, stability_limit, window) == 0L
 }
 
 #' Which test of the acceptance rule a replicate failed
@@ -239,9 +269,13 @@ passes_filter <- function(theta_est, targets, stability_limit = Inf) {
 #'
 #' @return integer: 0 accepted, 2 a slope <= 0, 3 a target missing or beyond
 #'   the stability limit. Slopes are tested first.
-filter_reason <- function(theta_est, targets, stability_limit = Inf) {
+filter_reason <- function(theta_est, targets, stability_limit = Inf,
+                          window = NULL) {
   if (theta_est[2] <= 0 || theta_est[4] <= 0)            return(2L)
   if (any(is.na(targets)))                               return(3L)
+  # window = c(lower, upper): the log-dose range a target must fall in
+  if (!is.null(window) &&
+      any(targets < window[1] | targets > window[2]))     return(3L)
   if (is.finite(stability_limit) &&
       any(abs(targets) > stability_limit))               return(3L)
   0L
@@ -276,9 +310,9 @@ calc_firth_penalty <- function(theta, x_k, n_k, model = "M1") {
   z2  <- theta[3] + theta[4] * x_k
   G1  <- pmin.int(pmax.int(m$G(z1), 1e-12), 1 - 1e-12)
   g1  <- m$g(z1)
-  Fz  <- F_tox(z2)
+  Fz  <- .tox_p(m, z2)
   w_e <- (1 - Fz) * (g1^2 / (G1 * (1 - G1)))
-  w_t <- Fz * (1 - Fz)
+  w_t <- .tox_weight(m, z2)
   X   <- cbind(1, x_k)
   Me  <- t(X) %*% (n_k * w_e * X)
   Mt  <- t(X) %*% (n_k * w_t * X)
@@ -293,7 +327,7 @@ neg_penalized_ll <- function(theta, sim_data, x_k, n_k, model = "M1") {
   z2      <- theta[3] + theta[4] * sim_data$x
   eps     <- 1e-12
   G1      <- pmin.int(pmax.int(m$G(z1), eps), 1 - eps)   # efficacy link (model-specific)
-  Fz      <- pmin.int(pmax.int(F_tox(z2), eps), 1 - eps) # toxicity link (logistic)
+  Fz      <- pmin.int(pmax.int(.tox_p(m, z2), eps), 1 - eps) # toxicity link
   log_G   <- log(G1);   log_1_G <- log(1 - G1)
   log_H   <- log(Fz);   log_1_H <- log(1 - Fz)
   ll <- sum(sim_data$n1 * (log_1_G + log_1_H) +
@@ -398,8 +432,9 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
   x_eff <- c(rep(sim_data$x, sim_data$n1),
              rep(sim_data$x, sim_data$n2))
 
-  # Toxicity sub-model: always logistic
-  est_tox <- unname(coef(glm(y_tox ~ x_tox, family = binomial())))
+  # Toxicity sub-model: logistic unless the model says otherwise
+  tox_link <- if (is.null(m$tox)) "logit" else m$tox$link
+  est_tox <- unname(coef(glm(y_tox ~ x_tox, family = binomial(tox_link))))
 
   # Efficacy sub-model: link-specific
   est_eff <- if (!is.na(m$glm_link)) {
@@ -481,14 +516,30 @@ estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1") {
 pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
                                  model = "M1", seed = NULL,
                                  progress_callback = NULL,
-                                 progress_chunk = 100, truth = NULL) {
+                                 progress_chunk = 100, truth = NULL,
+                                 allocation = c("fixed", "random")) {
+  allocation <- match.arg(allocation)
   if (!is.null(seed)) set.seed(seed)
+  if (allocation == "random") {
+    probs <- if (!is.null(truth)) unname(truth$probs(x_k)) else {
+      m <- resolve_model(model)
+      G <- m$G(theta_true[1] + theta_true[2] * x_k)
+      H <- .tox_p(m, theta_true[3] + theta_true[4] * x_k)
+      cbind((1 - G) * (1 - H), G * (1 - H), H)
+    }
+  }
 
   out <- vector("list", length(n_sizes))
   names(out) <- as.character(n_sizes)
 
   for (idx in seq_along(n_sizes)) {
     n_val <- n_sizes[idx]
+    if (allocation == "random") {
+      out[[idx]] <- lapply(seq_len(N_sim), function(s)
+        .random_dataset(x_k, rho_k, probs, n_val))
+      if (!is.null(progress_callback)) progress_callback(N_sim, n_val)
+      next
+    }
     # Correct rounding so sum(n_k) == n_val exactly
     n_k <- round(n_val * rho_k)
     n_k[length(n_k)] <- n_val - sum(n_k[-length(n_k)])
@@ -511,6 +562,20 @@ pregenerate_datasets <- function(N_sim, n_sizes, x_k, rho_k, theta_true,
     out[[idx]] <- datasets
   }
   out
+}
+
+#' One trial with each patient randomised to dose k with probability rho_k
+#'
+#' The dose and the outcome each come from one uniform per patient, whatever the
+#' design or the truth, so equal seeds give common random numbers across them.
+#' The result keeps every dose of the design, empty ones included.
+.random_dataset <- function(x_k, rho_k, probs, n) {
+  K    <- length(x_k)
+  dose <- pmin.int(findInterval(stats::runif(n), cumsum(rho_k)) + 1L, K)
+  u    <- stats::runif(n)
+  y    <- 1L + (u > probs[dose, 1]) + (u > probs[dose, 1] + probs[dose, 2])
+  data.frame(x = x_k, n1 = tabulate(dose[y == 1L], K),
+             n2 = tabulate(dose[y == 2L], K), n3 = tabulate(dose[y == 3L], K))
 }
 
 #' Default worker count when `n_cores` is left unspecified (the UI's "0 = auto")
@@ -652,7 +717,8 @@ run_simulation <- function(
     n_cores        = NULL,
     model          = "M1",
     progress_callback = NULL,
-    progress_chunk     = NULL
+    progress_chunk     = NULL,
+    window             = NULL
 ) {
   method <- match.arg(toupper(method), c("MLE", "FMLE"))
 
@@ -683,7 +749,8 @@ run_simulation <- function(
     "get_target_doses", "filter_reason",
     "estimate_mle", "estimate_fmle", "fit_eff_optim", ".is_separated",
     "calc_firth_penalty", "neg_penalized_ll",
-    "resolve_model", "CR_MODELS", "F_tox", "f_tox"
+    "resolve_model", "CR_MODELS", "F_tox", "f_tox",
+    ".tox_p", ".tox_q", ".tox_h", ".tox_weight"
   )
   list2env(mget(exports, envir = .pack_for_workers(exports, environment())),
            envir = environment())
@@ -722,10 +789,12 @@ run_simulation <- function(
       ) %dopar% {
 
         # --- Estimation (method-specific) on already-generated data ---
+        # Randomly allocated datasets carry their own per-dose sizes.
+        nk  <- if (is.null(n_k)) d$n1 + d$n2 + d$n3 else n_k
         est <- if (method == "MLE") {
-          estimate_mle(d, x_k, n_k, model = model)
+          estimate_mle(d, x_k, nk, model = model)
         } else {
-          estimate_fmle(d, x_k, n_k, theta_init = theta_start, model = model)
+          estimate_fmle(d, x_k, nk, theta_init = theta_start, model = model)
         }
 
         # Test 1 of the acceptance rule: a finite theta-hat came back.
@@ -738,7 +807,7 @@ run_simulation <- function(
 
         # Tests 2 and 3: monotone slopes, and every target present and within
         # the stability limit. One rule, both methods, one flag.
-        why <- filter_reason(est$theta_est, targets, stability_lim)
+        why <- filter_reason(est$theta_est, targets, stability_lim, window)
         if (why != 0L)
           return(c(exists = 0L, fail = why, rep(NA_real_, 7)))
 
@@ -785,15 +854,13 @@ eff_info_weight <- function(d, theta, model = "M1") {
   z2 <- theta[3] + theta[4] * d
   G1 <- pmin.int(pmax.int(m$G(z1), 1e-12), 1 - 1e-12)  # see calc_firth_penalty
   g1 <- m$g(z1)
-  Fz <- F_tox(z2)
+  Fz <- .tox_p(m, z2)
   (1 - Fz) * g1^2 / (G1 * (1 - G1))
 }
 
 #' Elemental (per-observation) toxicity information weight at a single dose
-#' (toxicity is always logistic, so f(z) = F(z)(1-F(z)))
-tox_info_weight <- function(d, theta) {
-  Fz <- F_tox(theta[3] + theta[4] * d)
-  Fz * (1 - Fz)
+tox_info_weight <- function(d, theta, model = "M1") {
+  .tox_weight(resolve_model(model), theta[3] + theta[4] * d)
 }
 
 #' 2x2 efficacy/toxicity FIM blocks for a design {x_k, rho_k}
@@ -802,7 +869,7 @@ design_fim_blocks <- function(x_k, rho_k, theta, model = "M1") {
   for (i in seq_along(x_k)) {
     xv <- c(1, x_k[i])
     ME <- ME + rho_k[i] * eff_info_weight(x_k[i], theta, model) * outer(xv, xv)
-    MT <- MT + rho_k[i] * tox_info_weight(x_k[i], theta)        * outer(xv, xv)
+    MT <- MT + rho_k[i] * tox_info_weight(x_k[i], theta, model) * outer(xv, xv)
   }
   list(ME = ME, MT = MT)
 }
@@ -815,7 +882,7 @@ design_fim_blocks <- function(x_k, rho_k, theta, model = "M1") {
 dlord_logdet <- function(x, rho, theta, model = "M1") {
   X  <- cbind(1, x)
   ME <- crossprod(X, (rho * eff_info_weight(x, theta, model)) * X)
-  MT <- crossprod(X, (rho * tox_info_weight(x, theta))        * X)
+  MT <- crossprod(X, (rho * tox_info_weight(x, theta, model)) * X)
   dE <- tryCatch(determinant(ME, logarithm = TRUE)$modulus, error = function(e) NA_real_)
   dT <- tryCatch(determinant(MT, logarithm = TRUE)$modulus, error = function(e) NA_real_)
   if (!is.finite(dE) || !is.finite(dT)) return(NA_real_)
@@ -887,9 +954,11 @@ dlord_logdet <- function(x, rho, theta, model = "M1") {
 #'         failed to converge (callers should surface that rather than trust it)
 solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
                         n_grid = 801, max_iter = 1200,
-                        w_tol = 1e-4, merge_tol = 5e-2) {
-  mtd <- (log(Gamma / (1 - Gamma)) - theta_true[3]) / theta_true[4]
-  if (!is.finite(mtd) || mtd <= x_L)
+                        w_tol = 1e-4, merge_tol = 5e-2, x_U = Inf) {
+  mtd <- (.tox_q(resolve_model(model), Gamma) - theta_true[3]) / theta_true[4]
+  # Design doses also stay inside the dose range under study.
+  upper <- min(mtd, x_U)
+  if (!is.finite(mtd) || upper <= x_L)
     stop("MTD is not finite or does not exceed x_L; no restricted domain exists.")
 
   # ---- Well-posedness check for links with bounded z-support (M3) ----------
@@ -908,14 +977,14 @@ solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
   m_reg <- resolve_model(model)
   d_c   <- .link_support_dose(theta_true, model)
   if (!is.na(d_c)) {
-    if (d_c >= mtd)
+    if (d_c >= upper)
       stop(structure(class = c("dlord_illposed", "error", "condition"), list(
         message = sprintf(paste0(
           "No D-optimal design exists for %s at this theta: the efficacy model ",
           "carries zero information over the whole restricted domain (its ",
           "support starts at d = %.3f, at or above the MTD %.3f), so the ",
           "efficacy information matrix is singular everywhere."),
-          m_reg$label, d_c, mtd), call = NULL)))
+          m_reg$label, d_c, upper), call = NULL)))
     if (d_c > x_L)
       stop(structure(class = c("dlord_illposed", "error", "condition"), list(
         message = sprintf(paste0(
@@ -925,12 +994,12 @@ solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
           "unbounded above, so the optimum is not attained. Choose a different ",
           "efficacy model, or a theta/dose range that keeps d = %.3f at or ",
           "below d_min."),
-          m_reg$label, d_c, x_L, mtd, d_c), call = NULL)))
+          m_reg$label, d_c, x_L, upper, d_c), call = NULL)))
   }
 
-  grid <- seq(x_L, mtd, length.out = n_grid)
+  grid <- seq(x_L, upper, length.out = n_grid)
   we   <- eff_info_weight(grid, theta_true, model)
-  wt   <- tox_info_weight(grid, theta_true)
+  wt   <- tox_info_weight(grid, theta_true, model)
   X    <- cbind(1, grid)
   p    <- 4                       # length(theta)
 
@@ -973,7 +1042,7 @@ solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
   k <- length(xs)
   if (k >= 2) {
     neg <- function(par) {
-      xx <- x_L + (mtd - x_L) / (1 + exp(-par[1:k]))
+      xx <- x_L + (upper - x_L) / (1 + exp(-par[1:k]))
       e  <- exp(par[(k + 1):(2 * k - 1)])
       rr <- c(e, 1) / (sum(e) + 1)
       v  <- dlord_logdet(xx, rr, theta_true, model)
@@ -981,7 +1050,7 @@ solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
       -v
     }
     # Deterministic start: logit of the current support, equal-ish weights.
-    u   <- pmin(pmax((xs - x_L) / (mtd - x_L), 1e-6), 1 - 1e-6)
+    u   <- pmin(pmax((xs - x_L) / (upper - x_L), 1e-6), 1 - 1e-6)
     par0 <- c(log(u / (1 - u)), log(ws[-k] / ws[k]))
     # Nelder-Mead collapses its simplex and can stall short of the optimum —
     # M4 stopped with max phi ~ 1e-3, above the GET tolerance. Restarting from
@@ -998,7 +1067,7 @@ solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
       fit <- nxt
     }
     if (!is.null(fit) && fit$value < 1e6) {
-      cand_x <- x_L + (mtd - x_L) / (1 + exp(-fit$par[1:k]))
+      cand_x <- x_L + (upper - x_L) / (1 + exp(-fit$par[1:k]))
       e      <- exp(fit$par[(k + 1):(2 * k - 1)])
       cand_r <- c(e, 1) / (sum(e) + 1)
       o      <- order(cand_x)
@@ -1059,7 +1128,7 @@ sensitivity_function <- function(d_grid, design, theta, model = "M1") {
   vapply(d_grid, function(d) {
     xv <- c(1, d)
     tE <- eff_info_weight(d, theta, model) * as.numeric(t(xv) %*% ME_inv %*% xv)
-    tT <- tox_info_weight(d, theta)        * as.numeric(t(xv) %*% MT_inv %*% xv)
+    tT <- tox_info_weight(d, theta, model) * as.numeric(t(xv) %*% MT_inv %*% xv)
     tE + tT - 4
   }, numeric(1))
 }
