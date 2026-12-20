@@ -83,7 +83,7 @@ test_that("every figure and table is written", {
 test_that("the tables hold what the text's tables hold", {
   d <- load_paper(res)
   t2 <- table2(d)
-  expect_identical(t2$id, c(1, 6, 10))
+  expect_identical(t2$id, c(1L, 6L, 10L))   # shown as 1, not 1.000, in the app
   expect_identical(t2$signs, c("0000", "--+-", "---+"))
   expect_equal(t2$MTD, c(4.3817, 6.92, 2.69), tolerance = 1e-2)
   expect_equal(t2$eff_M1[1], 1, tolerance = 1e-6)

@@ -241,7 +241,7 @@ table2 <- function(d, delta = 0.2) {
   m1  <- eff[eff$model == "M1", ][match(ids, eff$true_id[eff$model == "M1"]), ]
   tg  <- d$s61$M1$targets
   tg  <- tg[tg$delta == delta, ]
-  r <- data.frame(id = as.numeric(ids), signs = g$signs[ids],
+  r <- data.frame(id = as.integer(ids), signs = g$signs[ids],
                   MTD = tg$MTD[match(ids, tg$id)])
   for (m in PF_MODELS) {
     e <- eff[eff$model == m, ]
