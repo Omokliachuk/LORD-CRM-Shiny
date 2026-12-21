@@ -54,9 +54,42 @@
       shiny::br(), shiny::br(),
       .ui_views(paste0(part, "_view"), ...)))
 
+# The saved-results bar sits in the top-right corner, opposite the title. The
+# select's own text is left-aligned, and its open list may be wider than the box
+# and grows leftwards, so a long name still reads in full.
+.ui_saved_css <- "
+  #saved_bar .form-group { margin-bottom: 0; }
+  #saved_bar .selectize-control { margin-bottom: 0; text-align: left; }
+  #saved_bar .selectize-input { padding-right: 26px; }
+  #saved_bar .selectize-dropdown {
+    text-align: left; width: auto !important; min-width: 100%;
+    right: 0; left: auto; }
+  #saved_bar .selectize-dropdown .option { white-space: nowrap; }"
+
+.ui_saved_bar <- function()
+  shiny::div(
+    id = "saved_bar", style = "text-align:right; padding-top:26px;",
+    shiny::span(style = "font-weight:600; margin-right:6px; vertical-align:middle;",
+                "Saved results"),
+    shiny::div(style = "display:inline-block; vertical-align:middle; width:260px;",
+               # "---" is a value, not "": selectize hides an empty-valued choice
+               shiny::selectInput("saved_sel", label = NULL,
+                                  choices = c("---" = "---"), width = "100%")),
+    shiny::div(style = "display:inline-block; vertical-align:middle; margin-left:6px;",
+               shiny::actionButton("saved_save", label = NULL, class = "btn-sm",
+                                   icon = shiny::icon("floppy-disk"),
+                                   title = "Save the results for these inputs"),
+               shiny::actionButton("saved_refresh", label = NULL, class = "btn-sm",
+                                   icon = shiny::icon("arrows-rotate"),
+                                   title = "Look in the saved folder again")))
+
 ui <- shiny::fluidPage(
-  shiny::titlePanel(
-    "Locally Optimal Restricted Designs for Phase I-II Dose Finding"),
+  shiny::tags$head(shiny::tags$style(shiny::HTML(.ui_saved_css))),
+  shiny::fluidRow(
+    shiny::column(
+      7, shiny::titlePanel(
+        "Locally Optimal Restricted Designs for Phase I-II Dose Finding")),
+    shiny::column(5, .ui_saved_bar())),
   shiny::sidebarLayout(
     shiny::sidebarPanel(
       width = 3,

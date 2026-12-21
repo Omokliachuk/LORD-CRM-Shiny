@@ -45,6 +45,28 @@ shows only results computed for exactly the values on screen.
 The default is 500 trials per scenario, which is enough to try things out. Use
 more for numbers to be reported.
 
+## Saved results
+
+The bar at the top right holds saved results. A saved set is the data of a
+finished run and the inputs that made it, nothing drawn: every figure and table
+is built again when the set is opened. Pick a set to open it (the inputs change to
+its inputs and the results appear at once, without a new run), or press the disk
+button to save the results of the current inputs under a name. Changing an input
+closes the set. Sets live in `saved/`, one folder each (`saved/<name>/run` and
+`saved/<name>/saved.rds`); the folder is not part of the repository.
+
+If a set called `paper` is there, the page opens on it. To make it from the
+output folder of `paper_sim.R` (the nine unit folders), with the paper's inputs:
+
+    source("shiny_deps.R"); source("dose_sim_v2.R"); source("robustness.R")
+    source("paper_sim.R"); source("paper_figs.R"); source("shiny_run.R")
+    app_save("paper", "results/paper", app_settings(APP_DEFAULTS), 5000)
+
+`app_save()` checks that the numbers in the manifests (trials, seed, model
+values, dose range) and the sample sizes in the trials are those of the inputs,
+and refuses otherwise. A set made by several machines is shown with all their
+names and R versions.
+
 ## The M3 link
 
 M3 is the Cauchy link G(z) = 1/2 + arctan(z)/π. It is smooth, its density is

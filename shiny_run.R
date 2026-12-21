@@ -249,3 +249,132 @@ app_note_parameters <- function(d) {
       "success at the lowest dose. ", .app_no_maximum))
   if (length(out)) out else NULL
 }
+
+# ---- saved results ---------------------------------------------------------------
+# A saved set is the data of a finished run (the unit folders of paper_sim.R) and
+# the inputs that made it, nothing drawn: every figure and table is built again
+# when the set is opened. Opening copies the data to the folder that belongs to
+# those inputs, so the page then shows it like any run of its own.
+app_saved_root <- function() getOption("lord.saved", "saved")
+
+# The page's inputs for a settings list
+app_inputs_of <- function(s, nsim) list(
+  theta1 = s$theta0[1], theta2 = s$theta0[2], theta3 = s$theta0[3],
+  theta4 = s$theta0[4], Gamma = s$Gamma, Delta = s$Delta,
+  x_L = s$x_L, x_U = s$x_U,
+  n_acc = paste(s$n_s5, collapse = ", "), n_par = s$n_s61,
+  n_mod = paste(s$n_s62, collapse = ", "), nsim = nsim, seed = s$seed)
+
+app_save_name <- function(x) {
+  x <- if (length(x) == 1 && !is.na(x)) trimws(x) else ""
+  if (!grepl("^[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}$", x) || grepl("\\.\\.", x))
+    stop("Give a name of 1 to 60 letters, digits, spaces, dots, hyphens or ",
+         "underscores, starting with a letter or a digit.", call. = FALSE)
+  x
+}
+
+.app_manifest <- function(dir, unit)
+  as.list(read.dcf(file.path(dir, unit, "manifest.dcf"))[1, ])
+
+# Do the data in a run folder belong to these settings? The manifests hold the
+# values the run was made with; the sample sizes are read from the trials.
+app_data_matches <- function(dir, s, nsim) {
+  same <- function(a, b) length(a) == length(b) && all(abs(a - b) < 1e-9)
+  num <- function(x) as.numeric(strsplit(x, " ")[[1]])
+  for (u in APP_UNITS) {
+    m <- .app_manifest(dir, u)
+    ok <- identical(as.integer(m$N_sim), as.integer(nsim)) &&
+      same(as.numeric(m$seed), s$seed) && same(num(m$theta0), s$theta0) &&
+      same(as.numeric(m$x_L), s$x_L) && same(as.numeric(m$x_U), s$x_U) &&
+      same(as.numeric(m$Gamma), s$Gamma) && same(as.numeric(m$Delta), s$Delta) &&
+      same(num(m$window), s$window)
+    if (!ok) return(FALSE)
+  }
+  sizes <- function(unit) {
+    f <- file.path(dir, unit, "trials.csv")
+    if (!file.exists(f)) f <- paste0(f, ".gz")
+    sort(unique(utils::read.csv(f)$n))
+  }
+  same(sizes("s5_M1"), s$n_s5) && same(sizes("s61_M1"), s$n_s61) &&
+    same(sizes("s62"), s$n_s62)
+}
+
+app_save <- function(name, dir, s, nsim, root = app_saved_root(),
+                     overwrite = FALSE) {
+  name <- app_save_name(name)
+  nsim <- app_check_nsim(nsim)
+  if (!all(app_done(dir)))
+    stop("Only complete results can be saved, and this run is not complete.",
+         call. = FALSE)
+  if (!app_data_matches(dir, s, nsim))
+    stop("The results in this folder do not match the inputs, so they are not ",
+         "saved.", call. = FALSE)
+  target <- file.path(root, name)
+  if (dir.exists(target) && !overwrite)
+    stop("A saved set called '", name, "' already exists.", call. = FALSE)
+  dir.create(root, showWarnings = FALSE, recursive = TRUE)
+  tmp <- file.path(root, paste0(".saving-", basename(tempfile())))
+  on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
+  dir.create(file.path(tmp, "run"), recursive = TRUE)
+  ok <- file.copy(file.path(dir, APP_UNITS), file.path(tmp, "run"),
+                  recursive = TRUE)
+  if (!all(ok)) stop("The results could not be copied.", call. = FALSE)
+  saveRDS(list(name = name, inputs = app_inputs_of(s, nsim), nsim = nsim,
+               saved = Sys.time()), file.path(tmp, "saved.rds"))
+  unlink(target, recursive = TRUE)
+  if (!file.rename(tmp, target))
+    stop("The saved set could not be put in place.", call. = FALSE)
+  invisible(target)
+}
+
+app_saved_list <- function(root = app_saved_root()) {
+  none <- data.frame(name = character(0), nsim = integer(0),
+                     saved = as.POSIXct(character(0)))
+  if (!dir.exists(root)) return(none)
+  names <- list.dirs(root, full.names = FALSE, recursive = FALSE)
+  names <- names[!startsWith(names, ".") &
+                   file.exists(file.path(root, names, "saved.rds"))]
+  if (!length(names)) return(none)
+  info <- lapply(names, function(n) readRDS(file.path(root, n, "saved.rds")))
+  out <- data.frame(name = names,
+                    nsim = vapply(info, function(i) as.integer(i$nsim), 1L),
+                    saved = do.call(c, lapply(info, function(i) i$saved)))
+  out[order(out$name != "paper", out$name), , drop = FALSE]
+}
+
+# Opens a saved set: its data go to the folder of its inputs, and the inputs
+# are returned for the page to show
+app_open <- function(name, saved_root = app_saved_root(),
+                     results_root = app_root()) {
+  f <- file.path(saved_root, name, "saved.rds")
+  if (!nzchar(name) || !file.exists(f))
+    stop("There is no saved set called '", name, "'.", call. = FALSE)
+  x <- readRDS(f)
+  run <- file.path(saved_root, name, "run")
+  if (!all(app_done(run)))
+    stop("The saved set '", name, "' is not complete.", call. = FALSE)
+  inp <- x$inputs
+  inp$nsim <- as.integer(x$nsim)
+  dest <- app_run_dir(results_root, app_settings(inp), inp$nsim)
+  if (!all(app_done(dest))) {
+    unlink(file.path(dest, APP_UNITS), recursive = TRUE)
+    dir.create(dest, showWarnings = FALSE, recursive = TRUE)
+    if (!all(file.copy(file.path(run, APP_UNITS), dest, recursive = TRUE)))
+      stop("The saved results could not be copied.", call. = FALSE)
+  }
+  inp
+}
+
+# What made the data in a run folder, in one sentence
+app_saved_info <- function(dir) {
+  m <- lapply(APP_UNITS, function(u) .app_manifest(dir, u))
+  pick <- function(k) unique(vapply(m, function(x) x[[k]], ""))
+  fin <- sort(vapply(m, function(x) x$finished, ""))
+  sprintf("%s trials per scenario. Code %s; run on %s with %s; finished %s.",
+          pick("N_sim")[1], paste(pick("code_id"), collapse = ", "),
+          paste(pick("host"), collapse = ", "),
+          paste("R", paste(sub("^R version ([0-9.]+).*", "\\1", pick("r_version")),
+                           collapse = ", ")),
+          if (fin[1] == fin[length(fin)]) fin[1]
+          else paste(fin[1], "to", fin[length(fin)]))
+}

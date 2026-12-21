@@ -13,6 +13,9 @@ base_in <- list(theta1 = 0.855, theta2 = 0.566, theta3 = -5.768, theta4 = 1,
                 n_acc = "30, 45, 60, 90", n_par = 60, n_mod = "30, 60, 90",
                 nsim = 500, seed = 12345, cores = 2)
 with_in <- function(...) modifyList(base_in, list(...))
+# no page of these tests looks in a real saved folder
+withr::local_options(lord.saved = withr::local_tempdir(.local_envir = testthat::teardown_env()),
+                     .local_envir = testthat::teardown_env())
 
 test_that("the default inputs are the settings of the text, with the Cauchy M3", {
   s <- app_settings(base_in)
@@ -278,4 +281,102 @@ test_that("tables have readable headings on screen", {
   expect_true("Pr(accepted)" %in% names(table_display("table4", raw$table4)))
   expect_true("D-eff. M1" %in% names(table_display("table2", raw$table2)))
   expect_error(table_display("nothing", raw$table4), "table")
+})
+
+# ---- saved results: data only, opened again by their inputs -------------------
+test_that("a run's inputs can be rebuilt from its settings", {
+  s <- app_settings(base_in)
+  expect_identical(app_settings(app_inputs_of(s, 500)), s)
+  s2 <- app_settings(with_in(Delta = 0.3, n_acc = "30, 60", n_par = 45,
+                             n_mod = "60", seed = 7, x_U = 6))
+  expect_identical(app_settings(app_inputs_of(s2, 100)), s2)
+  expect_identical(app_inputs_of(s2, 100)$nsim, 100)
+  expect_identical(app_inputs_of(s2, 100)$n_acc, "30, 60")
+})
+
+test_that("saved names are plain", {
+  expect_identical(app_save_name("  paper run 1 "), "paper run 1")
+  expect_identical(app_save_name("a_b-c.2"), "a_b-c.2")
+  for (bad in c("", "   ", "a/b", "..", "a\\b", "x:y", strrep("a", 61)))
+    expect_error(app_save_name(bad), "name", label = bad)
+})
+
+test_that("results are saved as data, listed, and opened again", {
+  saved <- withr::local_tempdir()
+  s <- app_settings(small)
+  dir <- app_run_dir(root, s, 20)
+  expect_identical(nrow(app_saved_list(saved)), 0L)
+  app_save("small run", dir, s, 20, saved)
+  lst <- app_saved_list(saved)
+  expect_identical(lst$name, "small run")
+  expect_identical(lst$nsim, 20L)
+  # data only: nothing drawn is kept
+  files <- list.files(file.path(saved, "small run"), recursive = TRUE)
+  expect_false(any(grepl("\\.(png|pdf|tex)$", files)))
+  expect_error(app_save("small run", dir, s, 20, saved), "already")
+  expect_no_error(app_save("small run", dir, s, 20, saved, overwrite = TRUE))
+  # incomplete results are not saved
+  part <- withr::local_tempdir()
+  file.copy(file.path(dir, "s5_M1"), part, recursive = TRUE)
+  expect_error(app_save("part", part, s, 20, saved), "complete")
+  # opened in an empty results folder: the folder of those inputs is filled
+  fresh <- withr::local_tempdir()
+  inp <- app_open("small run", saved, fresh)
+  expect_equal(inp$theta1, small$theta1)
+  expect_identical(inp$nsim, 20L)
+  there <- app_run_dir(fresh, app_settings(inp), inp$nsim)
+  expect_true(all(app_done(there)))
+  expect_identical(readLines(file.path(there, "s5_M1", "manifest.dcf")),
+                   readLines(file.path(dir, "s5_M1", "manifest.dcf")))
+  expect_no_error(app_open("small run", saved, fresh))   # again: nothing breaks
+  expect_error(app_open("nothing", saved, fresh), "no saved")
+})
+
+test_that("results that do not belong to their inputs are refused", {
+  saved <- withr::local_tempdir()
+  dir <- app_run_dir(root, app_settings(small), 20)
+  expect_error(app_save("a", dir, app_settings(small), 25, saved), "do not match")
+  expect_error(app_save("b", dir, app_settings(with_in(theta1 = 0.9)), 20, saved),
+               "do not match")
+  expect_error(app_save("c", dir, app_settings(with_in(n_acc = "30, 45")), 20, saved),
+               "do not match")
+})
+
+test_that("a saved set says what made it", {
+  dir <- app_run_dir(root, app_settings(small), 20)
+  info <- app_saved_info(dir)
+  expect_match(info, "20 trials")
+  expect_match(info, APP_CODE_ID)
+  expect_match(info, "with R [0-9]+\\.[0-9]+")
+  expect_match(info, Sys.info()[["nodename"]], fixed = TRUE)
+})
+
+test_that("the page has the saved-results bar", {
+  for (id in c("saved_sel", "saved_save", "saved_refresh"))
+    expect_length(htmltools::tagQuery(ui)$find(paste0("#", id))$selectedTags(), 1)
+  expect_match(gsub("<[^>]*>", " ", as.character(ui)), "Saved results", fixed = TRUE)
+})
+
+test_that("results are saved from the page and opened from it", {
+  saved <- withr::local_tempdir()
+  withr::local_options(lord.saved = saved, lord.results = root)
+  testServer(appServer, {
+    do.call(session$setInputs, small)
+    session$elapse(3000)
+    session$setInputs(saved_name = "from the page")
+    session$setInputs(saved_confirm = 1)
+  })
+  expect_identical(app_saved_list(saved)$name, "from the page")
+  # opened in a results folder that has nothing: the inputs' folder is filled
+  fresh <- withr::local_tempdir()
+  withr::local_options(lord.results = fresh)
+  testServer(appServer, {
+    session$setInputs(saved_sel = "from the page")
+    there <- app_run_dir(fresh, app_settings(small), 20)
+    expect_true(all(app_done(there)))
+    do.call(session$setInputs, small)
+    session$elapse(3000)
+    expect_true(!is.null(output$fig3$src))
+    expect_match(output$run_status$html, "trials per scenario")
+  })
 })

@@ -186,6 +186,63 @@ appServer <- function(input, output, session) {
   numbers("s61_csv", "misspecified-parameters.csv", par)
   numbers("s62_csv", "misspecified-model.csv", mod)
 
+  # ---- saved results ----------------------------------------------------------
+  saved_choices <- function() {
+    l <- app_saved_list()
+    c("---" = "---", setNames(l$name, sprintf("%s (%d trials)", l$name, l$nsim)))
+  }
+  refresh_saved <- function(selected = "---")
+    shiny::updateSelectInput(session, "saved_sel", choices = saved_choices(),
+                             selected = selected)
+  # the page starts on the paper's results when they are there
+  session$onFlushed(function()
+    refresh_saved(if ("paper" %in% app_saved_list()$name) "paper" else "---"),
+    once = TRUE)
+  shiny::observeEvent(input$saved_refresh, refresh_saved(input$saved_sel))
+
+  opened <- shiny::reactiveVal(NA_character_)
+  shiny::observeEvent(input$saved_sel, {
+    name <- input$saved_sel
+    if (is.null(name) || identical(name, "---")) return()
+    tryCatch({
+      inp <- app_open(name)
+      opened(app_run_dir(app_root(), app_settings(inp), inp$nsim))
+      for (k in c("theta1", "theta2", "theta3", "theta4", "Gamma", "Delta",
+                  "x_L", "x_U", "n_par", "nsim", "seed"))
+        shiny::updateNumericInput(session, k, value = inp[[k]])
+      shiny::updateTextInput(session, "n_acc", value = inp$n_acc)
+      shiny::updateTextInput(session, "n_mod", value = inp$n_mod)
+    }, error = function(e) say(conditionMessage(e)))
+  })
+  # inputs that no longer lead to the opened results: no saved set is open
+  shiny::observeEvent(current()$dir, {
+    if (!identical(input$saved_sel, "---") && !identical(current()$dir, opened()))
+      shiny::updateSelectInput(session, "saved_sel", selected = "---")
+  }, ignoreInit = TRUE)
+
+  shiny::observeEvent(input$saved_save, {
+    x <- current()
+    if (!is.null(x$problem) || !all(app_done(x$dir)))
+      return(say("There are no complete results for these inputs to save. Press Run first."))
+    shiny::showModal(shiny::modalDialog(
+      title = "Save these results",
+      shiny::textInput("saved_name", "Name", value = ""),
+      shiny::helpText("The data and the inputs are saved. Figures and tables",
+                      "are built again when a saved set is opened."),
+      footer = shiny::tagList(
+        shiny::modalButton("Cancel"),
+        shiny::actionButton("saved_confirm", "Save", class = "btn-primary"))))
+  })
+  shiny::observeEvent(input$saved_confirm, {
+    x <- current()
+    tryCatch({
+      app_save(input$saved_name, x$dir, x$s, x$nsim)
+      shiny::removeModal()
+      opened(x$dir)
+      refresh_saved(app_save_name(input$saved_name))
+    }, error = function(e) say(conditionMessage(e)))
+  })
+
   # ---- running --------------------------------------------------------------
   say <- function(text) shiny::showNotification(text, type = "error",
                                                 duration = 15)
@@ -213,7 +270,9 @@ appServer <- function(input, output, session) {
       if (app_running() && mine) paste("Running.", app_progress(lines))
       else if (app_running())
         "A run for other values is going. Stop it to start this one."
-      else if (all(done)) "All results for these values are ready."
+      else if (all(done))
+        shiny::tagList("All results for these values are ready.", shiny::br(),
+                       app_saved_info(dir))
       else if (mine && !identical(job$proc$get_exit_status(), 0L))
         paste("The run stopped before the end.",
               paste(utils::tail(grep("Error|stop", lines, value = TRUE), 2),
