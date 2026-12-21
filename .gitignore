@@ -72,3 +72,6 @@ Scenarios/*
 !docs/
 docs/*
 !docs/CHANGES.md
+!fmle_fast.R
+!native/
+!native/fmle_fast.c
