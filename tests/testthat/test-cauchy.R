@@ -98,3 +98,17 @@ test_that("the paper calls the Cauchy entry M3 on every plot and in every list",
   expect_identical(paper_model_keys(modifyList(PAPER, list(m3_link = "exact"))),
                    c("M1", "M2", "M3", "M4"))
 })
+
+test_that("the panels of the design figures say M3: Cauchy", {
+  mk <- c("M1", "M3C")
+  des <- solve_dlord_all(th0, PAPER$x_L, PAPER$Gamma, mk, x_U = PAPER$x_U)
+  p1 <- plot_pi_theoretical(th0, Gamma = 0.2, Delta = 0.2, x_L = PAPER$x_L,
+                            x_U = PAPER$x_U, models = mk, designs = des)
+  p2 <- plot_sensitivity_grid(th0, PAPER$x_L, PAPER$x_U, Gamma = 0.2, Delta = 0.2,
+                              models = mk, designs = des)
+  for (p in list(p1, p2)) {
+    lab <- as.character(ggplot2::ggplot_build(p)$layout$layout$model_lab)
+    expect_true("M3: Cauchy" %in% lab)
+    expect_false(any(grepl("M3C", lab)))
+  }
+})

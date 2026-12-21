@@ -2080,7 +2080,7 @@ plot_pi_theoretical <- function(theta_true,
     m  <- resolve_model(mk)
     tt <- get_target_doses(theta_true, Gamma = Gamma, Delta = Delta, model = mk)
     data.frame(
-      model_lab = paste0(mk, ": ", m$label),
+      model_lab = .model_facet(mk),
       label     = c("MED", "OBD", "MTD"),
       d         = as.numeric(tt[c("MinED", "OBD", "MTD")]),
       color     = c(comp_colors[["pi1"]], comp_colors[["pi2"]], comp_colors[["pi3"]]),
@@ -2097,7 +2097,7 @@ plot_pi_theoretical <- function(theta_true,
     ok <- is.finite(d)
     if (!any(ok)) return(NULL)
     data.frame(
-      model_lab = paste0(mk, ": ", resolve_model(mk)$label),
+      model_lab = .model_facet(mk),
       d     = d[ok],
       y     = vapply(which(ok), function(i)
                      unname(tr$probs(d[i])[1, i]), numeric(1)),
@@ -2130,7 +2130,7 @@ plot_pi_theoretical <- function(theta_true,
     G  <- m$G(z1)
     Fz <- F_tox(z2)
     data.frame(
-      model_lab = paste0(mk, ": ", m$label),
+      model_lab = .model_facet(mk),
       d   = dose_grid,
       pi1 = (1 - G) * (1 - Fz),
       pi2 = G * (1 - Fz),
@@ -2147,7 +2147,7 @@ plot_pi_theoretical <- function(theta_true,
     if (is.null(tr)) return(NULL)
     P <- tr$probs(dose_grid)
     data.frame(
-      model_lab = paste0(mk, ": ", resolve_model(mk)$label),
+      model_lab = .model_facet(mk),
       d         = rep(dose_grid, 3),
       pi_val    = as.numeric(P),
       component = rep(c("pi1", "pi2", "pi3"), each = length(dose_grid)),
@@ -2170,7 +2170,7 @@ plot_pi_theoretical <- function(theta_true,
       if (is.null(d) || is.null(d$x)) return(NULL)
       keep <- is.finite(d$x) & is.finite(d$rho)
       if (!any(keep)) return(NULL)
-      data.frame(model_lab = paste0(mk, ": ", resolve_model(mk)$label),
+      data.frame(model_lab = .model_facet(mk),
                  dose = d$x[keep], rho = d$rho[keep])
     })
     rows <- rows[!vapply(rows, is.null, logical(1))]
