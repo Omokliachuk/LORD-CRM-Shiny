@@ -18,8 +18,13 @@ pf_model_labels <- function(d) {
   lab[["M3"]] <- switch(if (is.null(d$m3_link)) "cauchy" else d$m3_link,
     exact = "M3: Exponential", smooth = "M3: Exponential (smoothed)",
     "M3: Cauchy")
+  # the four names are those of the efficacy link; another toxicity link is added
+  if (!is.null(d$tox_link) && !d$tox_link %in% c("logit", "unknown"))
+    lab <- setNames(paste0(lab, ", ", PF_TOX_LABEL[[d$tox_link]], " toxicity"),
+                    names(lab))
   lab
 }
+PF_TOX_LABEL <- c(probit = "probit", cauchit = "Cauchy", cloglog = "cloglog")
 PF_SCHEME <- c(Oracle = "Oracle", DesignMisspec = "Misspecified design only",
                AnalysisMisspec = "Misspecified analysis only",
                FullMisspec = "Misspecified design and analysis")
@@ -113,9 +118,9 @@ relative_efficiency <- function(oracle, other, target, truth) {
 
 # `parts` picks the studies to read, so that a finished one can be shown while
 # the others are still running
-load_paper <- function(dir, parts = c("s5", "s61", "s62")) {
-  units <- c(if ("s5" %in% parts) paste0("s5_", PF_MODELS),
-             if ("s61" %in% parts) paste0("s61_", PF_MODELS),
+load_paper <- function(dir, parts = c("s5", "s61", "s62"), models = PF_MODELS) {
+  units <- c(if ("s5" %in% parts) paste0("s5_", models),
+             if ("s61" %in% parts) paste0("s61_", models),
              if ("s62" %in% parts) "s62")
   done  <- file.exists(file.path(dir, units, "manifest.dcf"))
   if (!all(done))
@@ -127,21 +132,22 @@ load_paper <- function(dir, parts = c("s5", "s61", "s62")) {
   settings <- function(k)
     vapply(info, function(i) if (is.null(i[[k]])) "unknown" else i[[k]],
            character(1))
-  for (k in c("N_sim", "seed", "theta0", "window", "m3_link", "code_id",
-              "source")) {
+  for (k in c("N_sim", "seed", "theta0", "window", "m3_link", "tox_link",
+              "code_id", "source")) {
     if (length(unique(settings(k))) > 1)
       stop("the units disagree on ", k, ": ",
            paste(unique(settings(k)), collapse = " / "))
   }
   list(dir = dir, info = info, m3_link = info[[1]]$m3_link,
+       tox_link = if (is.null(info[[1]]$tox_link)) "logit" else info[[1]]$tox_link,
        theta0 = as.numeric(strsplit(info[[1]]$theta0, " ")[[1]]),
-       s5 = if ("s5" %in% parts) lapply(setNames(PF_MODELS, PF_MODELS), function(m) {
+       s5 = if ("s5" %in% parts) lapply(setNames(models, models), function(m) {
          u <- paste0("s5_", m)
          list(trials = .pf_read(dir, u, "trials.csv"),
               targets = .pf_read(dir, u, "targets.csv"),
               design = .pf_read(dir, u, "design.csv"))
        }),
-       s61 = if ("s61" %in% parts) lapply(setNames(PF_MODELS, PF_MODELS), function(m) {
+       s61 = if ("s61" %in% parts) lapply(setNames(models, models), function(m) {
          u <- paste0("s61_", m)
          list(trials = .pf_read(dir, u, "trials.csv"),
               targets = .pf_read(dir, u, "targets.csv"),
@@ -169,7 +175,7 @@ sec5_summary <- function(d) {
             tox_rate = mean(t$n_tox / t$n))
     }))
   }
-  r <- do.call(rbind, lapply(PF_MODELS, one))
+  r <- do.call(rbind, lapply(names(d$s5), one))
   r <- r[order(r$model, r$n, r$method), ]
   rownames(r) <- NULL
   r
@@ -201,14 +207,14 @@ sec61_simulation <- function(d) {
     if (nrow(centre)) { centre$config <- "Oracle"; r <- rbind(r, centre) }
     r
   }
-  r <- do.call(rbind, lapply(PF_MODELS, one))
+  r <- do.call(rbind, lapply(names(d$s61), one))
   r <- r[order(r$model, r$true_id, r$config), ]
   rownames(r) <- NULL
   r
 }
 
 sec61_efficiency <- function(d) {
-  r <- do.call(rbind, lapply(PF_MODELS, function(m)
+  r <- do.call(rbind, lapply(names(d$s61), function(m)
     cbind(model = m, d$s61[[m]]$efficiency)))
   rownames(r) <- NULL
   r
@@ -247,27 +253,32 @@ sec62_simulation <- function(d) {
 # -----------------------------------------------------------------------------
 # Tables
 # -----------------------------------------------------------------------------
-table2 <- function(d, delta = 0.2) {
+# `delta` is the size of the difference the trials were simulated at
+table2 <- function(d, delta = d$s61[[1]]$trials$delta[1]) {
+  models <- names(d$s61)
+  first  <- models[1]
   eff <- sec61_efficiency(d)
   eff <- eff[eff$delta == delta & eff$design == "LORD" & eff$design_id == 1, ]
   ids <- sort(unique(eff$true_id))
   g   <- .pf_grid(delta, d$theta0)
-  m1  <- eff[eff$model == "M1", ][match(ids, eff$true_id[eff$model == "M1"]), ]
-  tg  <- d$s61$M1$targets
+  m1  <- eff[eff$model == first, ]
+  m1  <- m1[match(ids, m1$true_id), ]
+  tg  <- d$s61[[first]]$targets
   tg  <- tg[tg$delta == delta, ]
   r <- data.frame(id = as.integer(ids), signs = g$signs[ids],
                   MTD = tg$MTD[match(ids, tg$id)])
-  for (m in PF_MODELS) {
+  for (m in models) {
     e <- eff[eff$model == m, ]
     r[[paste0("eff_", m)]] <- e$efficiency[match(ids, e$true_id)]
   }
   r$pi3_top <- m1$max_tox
   r$tox_rate <- m1$exp_tox
   r$above_MTD <- m1$w_above_mtd
-  for (m in PF_MODELS[-1]) {
+  for (m in models[-1]) {
     e <- eff[eff$model == m, ]
     r[[paste0("above_MTD_", m)]] <- e$w_above_mtd[match(ids, e$true_id)]
   }
+  attr(r, "first_model") <- first
   r
 }
 
@@ -280,9 +291,11 @@ table3 <- function(d) {
               format(round(s$w[1], 3)))
     else paste(sprintf("%.2f (%.3f)", s$x, s$w), collapse = "; ")
   }, character(1))
-  list(models = d$s62$models,
-       designs = cbind(d$s62$efficiency[1], support = unname(support),
-                       d$s62$efficiency[-1]))
+  designs <- cbind(d$s62$efficiency[1], support = unname(support),
+                   d$s62$efficiency[-1])
+  # the link pairs of the truth and of the working model, for the LaTeX labels
+  attr(designs, "pairs") <- sub("^\\S+: (\\S+).*", "\\1", d$s62$models$model[1:2])
+  list(models = d$s62$models, designs = designs)
 }
 
 table4 <- function(d) {
@@ -321,6 +334,8 @@ PF_TABLE_HEADINGS <- list(
 table_display <- function(key, x) {
   h <- PF_TABLE_HEADINGS[[key]]
   if (is.null(h)) stop("No table called ", key, ".", call. = FALSE)
+  if (key == "table2" && !is.null(attr(x, "first_model")))
+    h[["above_MTD"]] <- paste("Above MTD,", attr(x, "first_model"))
   miss <- setdiff(names(x), names(h))
   if (length(miss))
     stop("No heading for ", paste(miss, collapse = ", "), " in ", key,
@@ -355,21 +370,23 @@ table_display <- function(key, x) {
 }
 
 tex_table2 <- function(t2) {
+  models <- sub("^eff_", "", grep("^eff_", names(t2), value = TRUE))
+  k <- length(models)
   body <- cbind(t2$id, paste0("$", t2$signs, "$"), .f(t2$MTD),
-                .f(t2$eff_M1), .f(t2$eff_M2), .f(t2$eff_M3), .f(t2$eff_M4),
+                do.call(cbind, lapply(t2[paste0("eff_", models)], .f)),
                 .f(t2$pi3_top), .f(t2$tox_rate), .f(t2$above_MTD))
-  .tex_table("rcrrrrrrrr", c(
-    paste("& & & \\multicolumn{4}{c}{$\\effD$ of nominal D-LORD} &",
-          "\\multicolumn{3}{c}{Safety (M1)} \\\\"),
-    "\\cmidrule(lr){4-7}\\cmidrule(lr){8-10}",
-    paste("id & signs & $\\MTD$ & M1 & M2 & M3 & M4 & $\\pi_3$(top) &",
-          "tox.\\ rate & above $\\MTD$ \\\\")),
+  .tex_table(paste0("rcr", strrep("r", k + 3)), c(
+    paste0("& & & \\multicolumn{", k, "}{c}{$\\effD$ of nominal D-LORD} & ",
+           "\\multicolumn{3}{c}{Safety (", models[1], ")} \\\\"),
+    paste0("\\cmidrule(lr){4-", 3 + k, "}\\cmidrule(lr){", 4 + k, "-", 6 + k, "}"),
+    paste("id & signs & $\\MTD$ &", paste(models, collapse = " & "),
+          "& $\\pi_3$(top) &", "tox.\\ rate & above $\\MTD$ \\\\")),
     body, rules = which(t2$id %in% c(2, 6, 10, 14)) - 1)
 }
 
 tex_table3a <- function(m) {
-  label <- c("Truth: probit/probit", "Working: logit/logit at $\\btheta_0$",
-             "Working: limit $\\btheta^*$")
+  label <- sub("theta0", "$\\btheta_0$", m$model, fixed = TRUE)
+  label <- sub("theta*", "$\\btheta^*$", label, fixed = TRUE)
   body <- cbind(label, .f(m$theta1, 3), .f(m$theta2, 3), .f(m$theta3, 3),
                 .f(m$theta4, 3), .f(m$MinED), .f(m$OBD), .f(m$MTD),
                 .f(m$pi2_true_at_OBD_rel, 3), .f(m$pi3_true_at_MTD, 3))
@@ -380,7 +397,10 @@ tex_table3a <- function(m) {
 }
 
 tex_table3b <- function(des) {
-  label <- c("Oracle D-LORD (probit/probit)", "Working D-LORD (logit/logit)",
+  pairs <- attr(des, "pairs")
+  if (is.null(pairs)) pairs <- c("probit/probit", "logit/logit")
+  label <- c(paste0("Oracle D-LORD (", pairs[1], ")"),
+             paste0("Working D-LORD (", pairs[2], ")"),
              "D-optimal for the truth on the working $\\XR$",
              "Uniform on the working $\\XR$")
   body <- cbind(label, gsub("-([0-9])", "$-$\\1", des$support),

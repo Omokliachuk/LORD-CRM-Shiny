@@ -409,7 +409,9 @@ paper_run <- function(out, units = paper_units(), N_sim = 5000, n_cores = NULL,
   settings <- PAPER
   settings$seed <- seed
   for (unit in units) {
-    dir      <- file.path(out, unit)
+    # `out` is one folder, or one per study, named s5, s61 and s62
+    dir      <- file.path(if (is.null(names(out))) out
+                          else out[[sub("_.*", "", unit)]], unit)
     manifest <- file.path(dir, "manifest.dcf")
     stamp    <- .paper_stamp(unit, N_sim, settings, code_id,
                              .paper_source_id(source_files), ids, deltas)
@@ -458,7 +460,8 @@ if (sys.nframe() == 0) {
   code_id <- opt("code-id", tryCatch(
     system2("git", c("rev-parse", "--short", "HEAD"), stdout = TRUE),
     error = function(e) "unknown", warning = function(w) "unknown"))
-  paper_run(opt("out", "results/paper"),
+  paper_run(if (!is.null(PAPER$out_dirs)) PAPER$out_dirs
+            else opt("out", "results/paper"),
             units = strsplit(opt("units", paste(paper_units(), collapse = ",")),
                              ",")[[1]],
             N_sim = as.integer(opt("nsim", "5000")),

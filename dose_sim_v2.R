@@ -2246,7 +2246,8 @@ plot_pi_theoretical <- function(theta_true,
                                 dose_grid = NULL,
                                 models    = PAPER_MODEL_KEYS,
                                 designs   = NULL,
-                                truth     = NULL) {
+                                truth     = NULL,
+                                tox       = "logit") {
   # truth: a "cr_truth" (robustness.R), or a list of them named by model when
   #   the facets have different truths. Adds its curves dashed and its target
   #   doses as hollow circles. NULL draws the figure exactly as before.
@@ -2262,8 +2263,8 @@ plot_pi_theoretical <- function(theta_true,
 
   # --- Target doses per model (closed-form / root-finding; no simulation) --
   targets_all <- do.call(rbind, lapply(models, function(mk) {
-    m  <- resolve_model(mk)
-    tt <- get_target_doses(theta_true, Gamma = Gamma, Delta = Delta, model = mk)
+    m  <- with_tox_link(mk, tox)
+    tt <- get_target_doses(theta_true, Gamma = Gamma, Delta = Delta, model = with_tox_link(mk, tox))
     data.frame(
       model_lab = .model_facet(mk),
       label     = c("MED", "OBD", "MTD"),
@@ -2309,11 +2310,11 @@ plot_pi_theoretical <- function(theta_true,
 
   # --- Curves per model on the shared grid ----------------------------------
   curves_all <- do.call(rbind, lapply(models, function(mk) {
-    m  <- resolve_model(mk)
+    m  <- with_tox_link(mk, tox)
     z1 <- theta_true[1] + theta_true[2] * dose_grid
     z2 <- theta_true[3] + theta_true[4] * dose_grid
     G  <- m$G(z1)
-    Fz <- F_tox(z2)
+    Fz <- .tox_p(m, z2)
     data.frame(
       model_lab = .model_facet(mk),
       d   = dose_grid,
@@ -2856,9 +2857,10 @@ LABEL_PAD <- unit(0.10, "lines")
 #'         Callers must handle the error form — an ill-posed model must not
 #'         abort the whole sweep, it just loses its panel.
 solve_dlord_all <- function(theta_true, x_L, Gamma = 0.2,
-                            models = PAPER_MODEL_KEYS, ...) {
+                            models = PAPER_MODEL_KEYS, ..., tox = "logit") {
   out <- lapply(models, function(mk)
-    tryCatch(solve_dlord(theta_true, x_L = x_L, Gamma = Gamma, model = mk, ...),
+    tryCatch(solve_dlord(theta_true, x_L = x_L, Gamma = Gamma,
+                         model = with_tox_link(mk, tox), ...),
              dlord_illposed = function(e) list(error = conditionMessage(e)),
              error          = function(e) list(error = conditionMessage(e))))
   names(out) <- models
@@ -2871,9 +2873,10 @@ solve_dlord_all <- function(theta_true, x_L, Gamma = 0.2,
 #'                re-solving when the caller already has it.
 #' @return ggplot object
 plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
-                                  models = PAPER_MODEL_KEYS, designs = NULL) {
+                                  models = PAPER_MODEL_KEYS, designs = NULL,
+                                  tox = "logit") {
   if (is.null(designs))
-    designs <- solve_dlord_all(theta_true, x_L, Gamma, models)
+    designs <- solve_dlord_all(theta_true, x_L, Gamma, models, tox = tox)
 
   # Two separate reasons a model loses its panel.
   #
@@ -2887,7 +2890,7 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
   # this function is also called with designs supplied by the caller — the app
   # passes the editable tables — so the test has to be repeated here.
   illposed <- vapply(models, function(mk) {
-    d_c <- .link_support_dose(theta_true, mk)
+    d_c <- .link_support_dose(theta_true, with_tox_link(mk, tox))
     !is.na(d_c) && d_c > x_L
   }, logical(1), USE.NAMES = FALSE)
   usable <- vapply(models, function(mk) is.null(designs[[mk]]$error),
@@ -2908,7 +2911,7 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
         "there; that dose is inside [%.2f, MTD], so |M| is unbounded above",
         "and phi has a pole rather than a maximum. Lower theta1/theta2 to",
         "push it to or below d_min."),
-        resolve_model(mk)$label, .link_support_dose(theta_true, mk), x_L)
+        with_tox_link(mk, tox)$label, .link_support_dose(theta_true, with_tox_link(mk, tox)), x_L)
     } else if (!usable[i]) {
       reason[mk] <- sprintf(paste(
         "No design for this model: %s"), designs[[mk]]$error)
@@ -2923,12 +2926,12 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
     d  <- designs[[mk]]
     gr <- seq(x_L, min(d$mtd, x_U), length.out = 400)   # the restricted range
     data.frame(model_lab = .model_facet(mk), d = gr,
-               phi = sensitivity_function(gr, d, theta_true, mk))
+               phi = sensitivity_function(gr, d, theta_true, with_tox_link(mk, tox)))
   }))
   pts <- bind(lapply(ok, function(mk) {
     d <- designs[[mk]]
     data.frame(model_lab = .model_facet(mk), d = d$x,
-               phi = sensitivity_function(d$x, d, theta_true, mk))
+               phi = sensitivity_function(d$x, d, theta_true, with_tox_link(mk, tox)))
   }))
   # Support points already named by a reference line below (d_min, d_max, MTD)
   # do not get a second label at the top of the panel — the same rule the
@@ -2936,7 +2939,7 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
   # "-1.20" and "4.38" directly above labels saying d_min and MTD 4.38.
   pts_lab <- bind(lapply(ok, function(mk) {
     d   <- designs[[mk]]
-    phi <- sensitivity_function(d$x, d, theta_true, mk)
+    phi <- sensitivity_function(d$x, d, theta_true, with_tox_link(mk, tox))
     keep <- !apply(abs(outer(d$x, c(x_L, x_U, d$mtd), "-")) < 1e-3, 1, any)
     data.frame(model_lab = .model_facet(mk), d = d$x, phi = phi)[keep, , drop = FALSE]
   }))
@@ -2952,7 +2955,7 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
   # different dose, which is half the point of the comparison.
   comp_colors <- c(MED = "#2c7fb8", OBD = "#27ae60", MTD = "#c0392b")
   targets <- if (length(ok)) do.call(rbind, lapply(ok, function(mk) {
-    tt <- get_target_doses(theta_true, Gamma = Gamma, Delta = Delta, model = mk)
+    tt <- get_target_doses(theta_true, Gamma = Gamma, Delta = Delta, model = with_tox_link(mk, tox))
     data.frame(model_lab = .model_facet(mk),
                label = c("MED", "OBD", "MTD"),
                d     = as.numeric(tt[c("MinED", "OBD", "MTD")]),
