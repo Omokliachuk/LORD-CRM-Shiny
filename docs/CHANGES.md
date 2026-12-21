@@ -99,6 +99,27 @@ the smoothed link. They have not been repeated for the exact one.
 
 So the search is not exhaustive: a missed maximum is rare, but possible.
 
+## 3b. The search in C
+
+The FMLE search (section 3) now runs in C when a C compiler is available
+(`native/fmle_fast.c`, built on first use): the objective of `.make_npll()` and
+R's own Nelder-Mead routine, with R's distribution functions and the same
+order of operations, so that the estimates are the same numbers and not merely
+close to them. Against the R search: 3,200 fits and nine complete 5,000-trial
+parts byte-identical on the laptop (R 4.5.2); 120,000 fits of random count
+tables on Linux (R 4.6.1), 12,000 on a second Linux machine (R 4.6.2), and a
+further 64,000 with probit toxicity, with no difference. Results from different
+machines still differ in rare trials (a few in 100,000 by more than 0.001),
+as before. The data-independent part of the screening of the lattice starts is
+computed once per design, and replicates go to the workers in blocks; neither
+changes a number. The nine parts take about 20 minutes on one laptop instead
+of about four hours on three machines.
+
+A smaller set of starts (nominal, two flat, regression) was tried and not
+adopted: on 100,000 datasets per link the estimate changed by more than 0.001
+in 3 to 104 of them (M1-M4), and by up to 1.4% of datasets with the nominal
+start alone.
+
 ## 4. Other changes
 
 - Seeds are tied to named random-number generators, and a run leaves the

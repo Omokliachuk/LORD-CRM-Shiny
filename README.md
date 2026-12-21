@@ -92,6 +92,7 @@ both effects for a run that used it, but the app's default is the Cauchy link.
 | `shiny_deps.R` | installs and attaches the required packages |
 | `dose_sim_v2.R` | simulation engine: models, design solver, estimators, design plots |
 | `robustness.R` | a truth that differs from the design's values or links |
+| `native/fmle_fast.c` | the FMLE search in C (see Speed); built on first use |
 | `paper_sim.R` | the simulation studies: trial-level data, one folder per part |
 | `paper_figs.R` | their figures and tables |
 | `shiny_run.R` | inputs, result folders, the background run |
@@ -107,6 +108,26 @@ The studies can also be run from a terminal:
 Rscript paper_sim.R --out results/mine --nsim 500
 Rscript paper_figs.R --in results/mine
 ```
+
+## Speed
+
+The penalised-likelihood search is most of the run time. `native/fmle_fast.c`
+carries it out in C, with R's own Nelder-Mead routine and distribution
+functions, in the same order of operations as the R code, so the estimates are
+the same numbers: every file of a 5,000-trial run came out byte-identical, and
+120,000 fits of random count tables on Linux (R 4.6) and the laptop's tests
+agree estimate by estimate. A fit takes about 3 ms instead of 41 ms, and the
+nine parts of the 5,000-trial run take about 20 minutes on one 8-core laptop.
+
+The library is built with `R CMD SHLIB` the first time it is needed (a C
+compiler is required: Rtools on Windows, gcc on Linux and macOS) and is loaded on
+every worker. Where it cannot be built, or for a link it has no code for (the
+exact exponential link, a toxicity link other than logit and probit), the R
+search runs instead, with the same numbers, and a message says so once. The
+library is looked for in `native/` of the working folder (`options(lord.native
+= "<folder>")` to change); `LORD_FAST=0` in the environment, or
+`options(lord.fast = FALSE)`, turns it off. The C file is part of the
+fingerprint of a run, like the R files.
 
 ## Reproducibility
 
