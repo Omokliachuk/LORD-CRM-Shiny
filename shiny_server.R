@@ -50,8 +50,7 @@ appServer <- function(input, output, session) {
                   error = function(e) e)
     if (inherits(s, "error"))
       shiny::validate(shiny::need(FALSE, conditionMessage(s)))
-    list(s = s, d = solve_dlord_all(s$theta0, s$x_L, s$Gamma, PAPER_MODELS,
-                                    x_U = s$x_U))
+    list(s = s, d = app_designs(s))
   })
 
   # ---- results: the folder of the current inputs ----------------------------
@@ -115,14 +114,15 @@ appServer <- function(input, output, session) {
     fig1 = {
       x <- design()
       plot_pi_theoretical(x$s$theta0, Gamma = x$s$Gamma, Delta = x$s$Delta,
-                          x_L = x$s$x_L, x_U = x$s$x_U, models = PAPER_MODELS,
+                          x_L = x$s$x_L, x_U = x$s$x_U, models = names(x$d),
                           designs = lapply(x$d, function(d)
                             if (length(d$x) >= 1) d))
     },
     fig2 = {
       x <- design()
       plot_sensitivity_grid(x$s$theta0, x$s$x_L, x$s$x_U, Gamma = x$s$Gamma,
-                            Delta = x$s$Delta, designs = x$d)
+                            Delta = x$s$Delta, models = names(x$d),
+                            designs = x$d)
     },
     fig3 = fig3(acc()$d, acc()$sum),
     fig4 = fig4(acc()$d, acc()$sum),

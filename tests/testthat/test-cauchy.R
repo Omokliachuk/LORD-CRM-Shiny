@@ -70,7 +70,8 @@ test_that("the paper's M3 can be set to mean it, and a unit runs", {
   s <- modifyList(PAPER, list(m3_link = "cauchy"))
   expect_identical(.paper_model("M3", s), "M3C")
   expect_identical(.paper_model("M1", s), "M1")
-  expect_identical(.paper_model("M3", PAPER), "M3")
+  expect_identical(.paper_model("M3", modifyList(PAPER, list(m3_link = "exact"))),
+                   "M3")
   expect_identical(.paper_model("M3", modifyList(PAPER, list(m3_link = "smooth"))),
                    M3_SMOOTH)
   out <- withr::local_tempdir()
@@ -87,4 +88,13 @@ test_that("the paper's M3 can be set to mean it, and a unit runs", {
 
 test_that("the default list of models for the grids stays the paper's four", {
   expect_identical(eval(formals(solve_dlord_all)$models), c("M1", "M2", "M3", "M4"))
+})
+
+test_that("the paper calls the Cauchy entry M3 on every plot and in every list", {
+  expect_identical(.model_facet("M3C"), "M3: Cauchy")
+  expect_identical(.model_facet("M3"), "M3: Exponential")      # the original
+  expect_identical(.model_facet("M1"), "M1: Logistic")
+  expect_identical(paper_model_keys(PAPER), c("M1", "M2", "M3C", "M4"))
+  expect_identical(paper_model_keys(modifyList(PAPER, list(m3_link = "exact"))),
+                   c("M1", "M2", "M3", "M4"))
 })

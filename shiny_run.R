@@ -95,7 +95,7 @@ app_design_problem <- function(s) {
       format(round(s$window[2], 2)), ". Target doses are only searched from ",
       APP_SEARCH[1], " to ", APP_SEARCH[2],
       " (log-dose), the search range. Narrow the dose range."))
-  models <- c(setNames(as.list(PAPER_MODELS), PAPER_MODELS),
+  models <- c(setNames(as.list(paper_model_keys(s)), PAPER_MODELS),
               list("probit/probit" = with_tox_link("M2", "probit")))
   bad <- names(models)[vapply(models, function(m)
     is.null(.paper_lord_or_null(s$theta0, m, s)), logical(1))]
@@ -104,6 +104,10 @@ app_design_problem <- function(s) {
          paste(bad, collapse = ", "),
          ". Change the model values or the dose range.")
 }
+
+# D-optimal designs for the four models, M3 being the link the settings name
+app_designs <- function(s)
+  solve_dlord_all(s$theta0, s$x_L, s$Gamma, paper_model_keys(s), x_U = s$x_U)
 
 # ---- result folders -----------------------------------------------------------
 app_root <- function() getOption("lord.results", "results/app")
@@ -185,11 +189,16 @@ app_progress <- function(lines) {
 # ---- what the M3 results leave out, in words ------------------------------------
 .app_pct <- function(x) sprintf("%.0f%%", 100 * x)
 
+# Only the original exponential link (m3_link "exact") has trials with no finite
+# maximum and designs that do not exist; the Cauchy link, the default, has neither.
+.app_exact_m3 <- function(d) identical(d$m3_link, "exact")
+
 .app_no_maximum <- paste(
   "The penalised likelihood then has no finite maximum, and the FMLE used is",
   "where the search from the nominal values stopped.")
 
 app_note_accuracy <- function(d) {
+  if (!.app_exact_m3(d)) return(NULL)
   t <- d$s5$M3$trials
   t <- t[t$method == "FMLE", ]
   if (!length(t$eff_low)) return(NULL)
@@ -234,7 +243,7 @@ app_note_parameters <- function(d) {
       ". Efficiency and oracle results are left empty there."))
   }
   t <- d$s61$M3$trials
-  if (length(t$eff_low) && any(t$eff_low == 0))
+  if (.app_exact_m3(d) && length(t$eff_low) && any(t$eff_low == 0))
     out <- c(out, paste0(
       "M3: ", .app_pct(mean(t$eff_low == 0)), " of these trials had no ",
       "success at the lowest dose. ", .app_no_maximum))

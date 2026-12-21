@@ -146,6 +146,7 @@ CR_MODELS <- list(
   # parallel worker has.
   M3C = list(
     label    = "Cauchy",
+    code     = "M3",           # what the paper calls it, on plots and in lists
     G        = function(z) stats::pcauchy(z),
     g        = function(z) stats::dcauchy(z),
     glm_link = "cauchit",
@@ -2601,7 +2602,8 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
 #' the paper's, not decoration: M1-M4 are all "contingent response models" and
 #' differ only in the CONDITIONAL EFFICACY link, which is what the strip names.
 .model_facet <- function(mk, wrap = Inf) {
-  s <- paste0(mk, ": ", resolve_model(mk)$label)
+  m <- resolve_model(mk)
+  s <- paste0(if (is.null(m$code)) mk else m$code, ": ", m$label)
   if (is.finite(wrap)) paste(strwrap(s, width = wrap), collapse = "\n") else s
 }
 

@@ -11,7 +11,15 @@
 
 PF_MODELS <- c("M1", "M2", "M3", "M4")
 PF_MODEL_LABEL <- c(M1 = "M1: Logistic", M2 = "M2: Probit",
-                    M3 = "M3: Exponential", M4 = "M4: Negative extreme")
+                    M3 = "M3: Cauchy", M4 = "M4: Negative extreme")
+# the panel labels of a run: M3 is named after the link that run used
+pf_model_labels <- function(d) {
+  lab <- PF_MODEL_LABEL
+  lab[["M3"]] <- switch(if (is.null(d$m3_link)) "cauchy" else d$m3_link,
+    exact = "M3: Exponential", smooth = "M3: Exponential (smoothed)",
+    "M3: Cauchy")
+  lab
+}
 PF_SCHEME <- c(Oracle = "Oracle", DesignMisspec = "Misspecified design only",
                AnalysisMisspec = "Misspecified analysis only",
                FullMisspec = "Misspecified design and analysis")
@@ -125,7 +133,7 @@ load_paper <- function(dir, parts = c("s5", "s61", "s62")) {
       stop("the units disagree on ", k, ": ",
            paste(unique(settings(k)), collapse = " / "))
   }
-  list(dir = dir, info = info,
+  list(dir = dir, info = info, m3_link = info[[1]]$m3_link,
        theta0 = as.numeric(strsplit(info[[1]]$theta0, " ")[[1]]),
        s5 = if ("s5" %in% parts) lapply(setNames(PF_MODELS, PF_MODELS), function(m) {
          u <- paste0("s5_", m)
@@ -423,10 +431,10 @@ PF_DESIGN_LABEL <- c(Oracle = "Oracle D-LORD (true \u03b8)",
                    legend.text = ggplot2::element_text(face = "plain"))
 }
 
-.pf_model_factor <- function(m) factor(PF_MODEL_LABEL[m], levels = PF_MODEL_LABEL)
+.pf_model_factor <- function(m, lab = PF_MODEL_LABEL) factor(lab[m], levels = lab)
 
 fig3 <- function(d, s5 = sec5_summary(d)) {
-  s5$model <- .pf_model_factor(s5$model)
+  s5$model <- .pf_model_factor(s5$model, pf_model_labels(d))
   s5$method <- factor(s5$method, levels = names(PF_METHOD_COL))
   s5$n_lab <- factor(paste0("n=", s5$n), levels = paste0("n=", sort(unique(s5$n))))
   dodge <- ggplot2::position_dodge(width = 0.95)
@@ -441,8 +449,8 @@ fig3 <- function(d, s5 = sec5_summary(d)) {
     .pf_theme()
 }
 
-.pf_method_lines <- function(long, ylab, scales) {
-  long$model <- .pf_model_factor(long$model)
+.pf_method_lines <- function(long, ylab, scales, lab = PF_MODEL_LABEL) {
+  long$model <- .pf_model_factor(long$model, lab)
   long$method <- factor(long$method, levels = names(PF_METHOD_COL))
   ggplot2::ggplot(long, ggplot2::aes(n, value, colour = method,
                                      shape = method)) +
@@ -465,11 +473,11 @@ fig3 <- function(d, s5 = sec5_summary(d)) {
 
 fig4 <- function(d, s5 = sec5_summary(d))
   .pf_method_lines(.pf_long(s5, c("rmse1", "rmse2"), c("RMSE1", "RMSE2")),
-                   "RMSE(\u03b8)", "free_y")
+                   "RMSE(\u03b8)", "free_y", pf_model_labels(d))
 
 fig5 <- function(d, s5 = sec5_summary(d))
   .pf_method_lines(.pf_long(s5, paste0(names(PF_DOSE), "_rmse"), unname(PF_DOSE)),
-                   "RMSE (log-dose)", "free_y")
+                   "RMSE (log-dose)", "free_y", pf_model_labels(d))
 
 .pf_id_axis <- function(delta, theta0) {
   g <- .pf_grid(delta, theta0)
@@ -484,7 +492,7 @@ fig6 <- function(d) {
   e$unsafe <- factor(e$w_above_mtd > 1e-9, levels = c(FALSE, TRUE),
                      labels = c("all doses \u2264 true MTD",
                                 "doses above true MTD"))
-  e$model <- .pf_model_factor(e$model)
+  e$model <- .pf_model_factor(e$model, pf_model_labels(d))
   e$dlab <- factor(paste0("\u03b4 = ", e$delta))
   e$id <- factor(e$true_id)
   col <- c(Nominal = "steelblue", Uniform = "darkorange")
@@ -508,7 +516,8 @@ fig6 <- function(d) {
 
 fig7 <- function(d, s61 = sec61_simulation(d)) {
   long <- do.call(rbind, lapply(names(PF_DOSE), function(z) data.frame(
-    model = .pf_model_factor(s61$model), id = factor(s61$true_id),
+    model = .pf_model_factor(s61$model, pf_model_labels(d)),
+    id = factor(s61$true_id),
     config = factor(s61$config, levels = names(PF_DESIGN_LABEL)),
     dose = factor(PF_DOSE[[z]], levels = PF_DOSE),
     value = s61[[paste0(z, "_rmse")]])))

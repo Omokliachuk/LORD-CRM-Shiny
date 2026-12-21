@@ -136,6 +136,30 @@ lies inside the search range):
 - A cell with no accepted trial gives empty efficiencies (not NaN) and a note
   on screen.
 
+## 4b. M3 is the Cauchy link
+
+The authors agreed to replace M3. The Cauchy distribution function
+G(z) = 1/2 + arctan(z)/pi is the default (`m3_link = "cauchy"`, engine key
+`M3C`, called M3 on every plot and table). Reasons:
+
+- The exponential link has a kink at z = 0 and a support that depends on the
+  parameters, so the regularity conditions for the asymptotics of the MLE and
+  FMLE and for the information-based D-optimal designs do not hold. The Cauchy
+  link is infinitely differentiable with a positive density and finite
+  information.
+- With the Cauchy link all 51 true sets of Section 6.1 have a D-optimal design
+  (the exponential link had 8 without), and no FMLE lacks a finite maximum.
+- It is not log-concave (log G is convex in the left tail), so uniqueness of the
+  maximum is not guaranteed. The FMLE search was compared with a much wider one
+  over 1,680 fits (nominal, uniform and oracle designs, truths 1, 4, 8, 10, 14,
+  n = 30 and 60): no fit was short.
+- M1, M2, M4 and Section 6.2 are unchanged: their output files are byte-identical
+  to those of the exact-M3 run.
+
+The exponential link (`"exact"`) and its smoothed version (`"smooth"`) remain
+available for reproducing the earlier runs; the notes about missing designs and
+missing maxima appear only for a run that used the exponential link.
+
 ## 5. Where the code differs from the draft text of Sections 5-7
 
 The authors need to change the text or ask for the code to change.
@@ -146,8 +170,9 @@ The authors need to change the text or ask for the code to change.
   probit-toxicity datasets. The code searches as described in section 3.
 - The text does not mention that the penalised likelihood can have several
   local maxima.
-- M3 is computed with the exact link 1 - exp(-z), z > 0, as the text describes
-  it. The draft's numbers came from the smooth version 1 - (1 + e^{30z})^{-1/30}.
+- M3 is now the Cauchy link (section 4b). The rest of this item concerns the
+  exact link 1 - exp(-z), z > 0, which the draft text describes; the draft's
+  numbers came from the smooth version 1 - (1 + e^{30z})^{-1/30}.
   With the exact link:
   - some true parameter sets have no D-optimal design (ids 4, 8, 12 and 16 at
     delta = 0.2 and 0.3), so their M3 efficiency and oracle entries are empty;

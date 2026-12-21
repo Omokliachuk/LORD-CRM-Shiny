@@ -11,7 +11,7 @@ values** and **Simulation**) — drives four steps:
 
 | Step | What it shows |
 |---|---|
-| **Design** | Outcome probability curves with the restricted D-optimal design and the target doses, and the sensitivity functions, for four conditional-efficacy links (M1 logistic, M2 probit, M3 exponential, M4 negative extreme value) with a logistic toxicity link |
+| **Design** | Outcome probability curves with the restricted D-optimal design and the target doses, and the sensitivity functions, for four conditional-efficacy links (M1 logistic, M2 probit, M3 Cauchy, M4 negative extreme value) with a logistic toxicity link |
 | **Accuracy** | Maximum likelihood (MLE) against Firth-penalised likelihood (FMLE): chance of an acceptable estimate, error of the parameters and of the estimated MED, OBD and MTD |
 | **Misspecified parameters** | The design when the true values differ from the nominal ones: D-efficiency, safety and accuracy |
 | **Misspecified model** | The design and analysis when the true links are probit and the working links are logistic |
@@ -47,14 +47,20 @@ more for numbers to be reported.
 
 ## The M3 link
 
-M3 is the exponential link G(z) = 1 − exp(−z) for z > 0, and 0 otherwise. Two
-things follow from the threshold at z = 0, and the app says so where they apply:
+M3 is the Cauchy link G(z) = 1/2 + arctan(z)/π. It is smooth, its density is
+positive everywhere and the support does not depend on the parameters, so the
+usual regularity conditions (two derivatives, finite information) hold. Every
+true parameter set of the study has a D-optimal design. Unlike the logistic,
+probit and complementary log-log links it is not log-concave, so the likelihood
+can in principle have several maxima; the FMLE search was checked against a much
+wider one (1,680 fits, none short).
 
-* For some true parameter sets the threshold falls inside the dose range, and no
-  D-optimal design exists. Efficiency and oracle results are left empty there.
-* In a trial with no success at the lowest dose, the penalised likelihood has no
-  finite maximum, and the FMLE used is where the search from the nominal values
-  stopped. The share of such trials is stated under the results.
+The earlier M3, the exponential link G(z) = 1 − exp(−z) for z > 0 and 0 otherwise,
+has a kink at z = 0 and a support that depends on the parameters. For some true
+sets no D-optimal design exists, and in a trial with no success at the lowest
+dose the penalised likelihood has no finite maximum. It is still in the code
+(`m3_link = "exact"`, and the smoothed version `"smooth"`), and the app reports
+both effects for a run that used it, but the app's default is the Cauchy link.
 
 ## Files
 
