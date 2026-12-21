@@ -12,7 +12,17 @@ APP_DEFAULTS <- list(
   Gamma = PAPER$Gamma, Delta = PAPER$Delta, x_L = PAPER$x_L, x_U = PAPER$x_U,
   n_acc = paste(PAPER$n_s5, collapse = ", "), n_par = PAPER$n_s61,
   n_mod = paste(PAPER$n_s62, collapse = ", "),
-  nsim = 500, seed = PAPER$seed)
+  nsim = 500, seed = PAPER$seed,
+  tox_link = PAPER$tox_link, eff = "All",
+  deltas = paste(PAPER$deltas, collapse = ", "), delta_sim = PAPER$delta_sim,
+  true_tox = PAPER$true_tox, true_eff = PAPER$true_eff)
+
+# The choices of the link inputs, as the page names them
+APP_TOX <- c("M1: logistic" = "logit", "M2: probit" = "probit",
+             "M3: Cauchy" = "cauchit", "M4: cloglog" = "cloglog")
+APP_TRUE_EFF <- c("M1: logistic" = "M1", "M2: probit" = "M2",
+                  "M3: Cauchy" = "M3", "M4: cloglog" = "M4")
+APP_EFF <- c("All (M1-M4)" = "All", APP_TRUE_EFF)
 
 # The three studies behind the result steps, and the order they are run in:
 # the slow one last, so that the others appear early
@@ -20,6 +30,15 @@ APP_PARTS <- list(s5  = paste0("s5_", PAPER_MODELS),
                   s62 = "s62",
                   s61 = paste0("s61_", PAPER_MODELS))
 APP_UNITS <- unlist(APP_PARTS, use.names = FALSE)
+
+# The efficacy models a selection stands for, and the units it needs
+app_models <- function(s)
+  if (is.null(s$eff) || s$eff == "All") PAPER_MODELS else s$eff
+
+app_units <- function(s) {
+  m <- app_models(s)
+  list(s5 = paste0("s5_", m), s62 = "s62", s61 = paste0("s61_", m))
+}
 
 # Results are kept by their inputs and by the engine's own fingerprint; a commit
 # that leaves the engine alone must not make them look out of date
@@ -33,6 +52,23 @@ APP_SOURCES <- c("dose_sim_v2.R", "robustness.R", "paper_sim.R",
 APP_SEARCH <- c(-15, 20)
 
 # ---- inputs -----------------------------------------------------------------
+.app_choice <- function(x, choices, default, label) {
+  if (is.null(x)) return(default)
+  if (length(x) != 1 || !x %in% choices)
+    stop(label, " is not one of the choices.", call. = FALSE)
+  unname(x)
+}
+
+.app_deltas <- function(x) {
+  parts <- strsplit(trimws(paste(x, collapse = ",")), "[,; ]+")[[1]]
+  v <- suppressWarnings(as.numeric(parts))
+  if (!length(v) || length(v) > 3 || any(!is.finite(v)) || any(v <= 0) ||
+      any(v >= 1))
+    stop("\u03b4 for D-efficiency: give up to 3 values between 0 and 1.",
+         call. = FALSE)
+  sort(unique(v))
+}
+
 .app_number <- function(x, label) {
   if (length(x) != 1 || !is.numeric(x) || !is.finite(x))
     stop(label, " needs a number.", call. = FALSE)
@@ -77,6 +113,21 @@ app_settings <- function(inp) {
   s$n_s61  <- .app_sizes(inp$n_par, "Sample size for misspecified parameters",
                          max_values = 1)
   s$n_s62  <- .app_sizes(inp$n_mod, "Sample sizes for a misspecified model")
+  s$tox_link <- .app_choice(inp$tox_link, APP_TOX, PAPER$tox_link,
+                            "The toxicity link")
+  s$eff      <- .app_choice(inp$eff, APP_EFF, "All", "The efficacy link")
+  # under "All" the misspecified-model study keeps the logistic efficacy link
+  s$work_eff <- if (s$eff == "All") "M1" else s$eff
+  s$true_tox <- .app_choice(inp$true_tox, APP_TOX, PAPER$true_tox,
+                            "The true toxicity link")
+  s$true_eff <- .app_choice(inp$true_eff, APP_TRUE_EFF, PAPER$true_eff,
+                            "The true efficacy link")
+  if (!is.null(inp$deltas)) s$deltas <- .app_deltas(inp$deltas)
+  if (!is.null(inp$delta_sim)) {
+    s$delta_sim <- .app_number(inp$delta_sim, "\u03b4 for simulated trials")
+    if (s$delta_sim <= 0 || s$delta_sim >= 1)
+      stop("\u03b4 must be between 0 and 1.", call. = FALSE)
+  }
   s
 }
 
@@ -96,8 +147,14 @@ app_design_problem <- function(s) {
       format(round(s$window[2], 2)), ". Target doses are only searched from ",
       APP_SEARCH[1], " to ", APP_SEARCH[2],
       " (log-dose), the search range. Narrow the dose range."))
-  models <- c(setNames(as.list(paper_model_keys(s)), PAPER_MODELS),
-              list("probit/probit" = with_tox_link("M2", "probit")))
+  keys <- setNames(paper_model_keys(s), PAPER_MODELS)[app_models(s)]
+  models <- lapply(keys, with_tox_link, link = s$tox_link)
+  eff_key <- function(mk) setNames(paper_model_keys(s), PAPER_MODELS)[[mk]]
+  truth <- with_tox_link(eff_key(s$true_eff), s$true_tox)
+  work  <- with_tox_link(eff_key(s$work_eff), s$tox_link)
+  models[[paste("the true links", paper_pair_name(s$true_tox, s$true_eff))]] <- truth
+  models[[paste("the working links",
+                paper_pair_name(s$tox_link, s$work_eff))]] <- work
   bad <- names(models)[vapply(models, function(m)
     is.null(.paper_lord_or_null(s$theta0, m, s)), logical(1))]
   if (!length(bad)) return(NULL)
@@ -108,13 +165,23 @@ app_design_problem <- function(s) {
 
 # D-optimal designs for the four models, M3 being the link the settings name
 app_designs <- function(s)
-  solve_dlord_all(s$theta0, s$x_L, s$Gamma, paper_model_keys(s), x_U = s$x_U)
+  solve_dlord_all(s$theta0, s$x_L, s$Gamma,
+                  paper_model_keys(s)[PAPER_MODELS %in% app_models(s)],
+                  x_U = s$x_U, tox = s$tox_link)
 
 # ---- result folders -----------------------------------------------------------
 app_root <- function() getOption("lord.results", "results/app")
 
-app_run_id <- function(s, nsim) {
-  text <- c(deparse(s[sort(names(s))], control = "digits17"),
+.APP_KEYS <- c("theta0", "Gamma", "Delta", "x_L", "x_U", "window", "seed",
+               "m3_link", "tox_link")
+.APP_PART_KEYS <- list(s5 = "n_s5", s61 = c("n_s61", "deltas", "delta_sim"),
+                       s62 = c("n_s62", "work_eff", "true_tox", "true_eff"))
+
+# `part` is a study, or "all" for the whole set of inputs
+app_run_id <- function(s, nsim, part = "all") {
+  keys <- c(.APP_KEYS, if (part == "all") c(unlist(.APP_PART_KEYS), "eff")
+                       else .APP_PART_KEYS[[part]])
+  text <- c(part, deparse(s[sort(unname(keys))], control = "digits17"),
             as.character(as.integer(nsim)), .paper_source_id(APP_SOURCES))
   tmp <- tempfile()
   on.exit(unlink(tmp))
@@ -122,20 +189,30 @@ app_run_id <- function(s, nsim) {
   substr(unname(tools::md5sum(tmp)), 1, 16)
 }
 
-app_run_dir <- function(root, s, nsim) file.path(root, app_run_id(s, nsim))
+# The folder of each study
+app_run_dir <- function(root, s, nsim)
+  vapply(setNames(names(APP_PARTS), names(APP_PARTS)), function(p)
+    file.path(root, app_run_id(s, nsim, p)), character(1))
 
-# Which studies are complete in a folder
-app_done <- function(dir)
-  vapply(APP_PARTS, function(units)
-    all(file.exists(file.path(dir, units, "manifest.dcf"))), logical(1))
+# `dirs` is app_run_dir()'s, or one folder that holds every study
+.part_dir <- function(dirs, part)
+  if (is.null(names(dirs))) dirs else dirs[[part]]
+
+# Which studies are complete
+app_done <- function(dirs, s = NULL) {
+  units <- if (is.null(s)) APP_PARTS else app_units(s)
+  vapply(names(APP_PARTS), function(p)
+    all(file.exists(file.path(.part_dir(dirs, p), units[[p]], "manifest.dcf"))),
+    logical(1))
+}
 
 # ---- the background run ---------------------------------------------------------
 # One at a time, shared by every page of this app process
 APP_JOBS <- new.env()
 
-app_run_args <- function(dir, nsim, cores) {
+app_run_args <- function(dir, nsim, cores, units = APP_UNITS) {
   c("paper_sim.R", "--out", dir, "--nsim", as.character(app_check_nsim(nsim)),
-    "--units", paste(APP_UNITS, collapse = ","),
+    "--units", paste(units, collapse = ","),
     "--settings", file.path(dir, "settings.rds"), "--code-id", APP_CODE_ID,
     if (isTRUE(is.finite(cores)))
       c("--cores", as.character(max(1L, as.integer(cores)))))
@@ -144,18 +221,26 @@ app_run_args <- function(dir, nsim, cores) {
 app_running <- function()
   !is.null(APP_JOBS$current) && APP_JOBS$current$proc$is_alive()
 
-app_start <- function(dir, s, nsim, cores) {
+# The job folder holds the settings and the log; the results go to the studies'
+# own folders
+app_job_dir <- function(root, s, nsim)
+  file.path(root, paste0("job-", app_run_id(s, nsim)))
+
+app_start <- function(root, s, nsim, cores) {
   if (app_running()) stop("A run is already going. Stop it first.",
                           call. = FALSE)
-  args <- app_run_args(dir, nsim, cores)
+  dir   <- app_job_dir(root, s, nsim)
+  units <- unlist(app_units(s), use.names = FALSE)
+  args  <- app_run_args(dir, nsim, cores, units)
   dir.create(dir, showWarnings = FALSE, recursive = TRUE)
+  s$out_dirs <- app_run_dir(root, s, nsim)
   saveRDS(s, file.path(dir, "settings.rds"))
   exe <- file.path(R.home("bin"),
                    if (.Platform$OS.type == "windows") "Rscript.exe"
                    else "Rscript")
   proc <- processx::process$new(exe, args, stdout = file.path(dir, "run.log"),
                                 stderr = "2>&1", cleanup_tree = TRUE)
-  APP_JOBS$current <- list(proc = proc, dir = dir)
+  APP_JOBS$current <- list(proc = proc, dir = dir, units = units)
   invisible(dir)
 }
 
@@ -165,20 +250,20 @@ app_stop <- function() {
 }
 
 # The log of a run, in words
-app_progress <- function(lines) {
+app_progress <- function(lines, units = APP_UNITS) {
   done <- sum(grepl("^== \\S+:? (done|already done)", lines))
   last <- utils::tail(grep("^(== |parameter study|functional form)", lines,
                            value = TRUE), 1)
   if (!length(last)) return("Starting.")
-  count <- sprintf("%d of %d parts done.", done, length(APP_UNITS))
-  if (done >= length(APP_UNITS)) return(count)
+  count <- sprintf("%d of %d parts done.", done, length(units))
+  if (done >= length(units)) return(count)
   now <- if (startsWith(last, "parameter study")) {
     at <- regmatches(last, regexec("parameter study: (\\S+), truth (\\d+)", last))[[1]]
     sprintf("Misspecified parameters, model %s, set %s of 17", at[2], at[3])
   } else if (startsWith(last, "functional form")) {
     "Misspecified model"
   } else {
-    unit <- APP_UNITS[done + 1]
+    unit <- units[done + 1]
     if (startsWith(unit, "s5_"))
       paste0("Accuracy, model ", sub("s5_", "", unit))
     else if (unit == "s62") "Misspecified model"
@@ -201,6 +286,7 @@ app_progress <- function(lines) {
 app_note_accuracy <- function(d) {
   if (!.app_exact_m3(d)) return(NULL)
   t <- d$s5$M3$trials
+  if (is.null(t)) return(NULL)
   t <- t[t$method == "FMLE", ]
   if (!length(t$eff_low)) return(NULL)
   share <- vapply(split(t$eff_low == 0, t$n), mean, numeric(1))
@@ -220,6 +306,10 @@ app_note_model <- function(d) {
     out <- c(out, paste0(
       "For ", paste0(none$scheme, " at n = ", none$n, collapse = "; "),
       " no trial was accepted. Their errors and efficiencies are left empty."))
+  links <- sub("^\\S+: (\\S+).*", "\\1", d$s62$models$model[1:2])
+  if (identical(links[1], links[2]))
+    out <- c(out, paste0("The truth and the working model have the same links, ",
+                         "so nothing is misspecified."))
   obd <- d$s62$models$OBD[1]
   if (is.na(obd))
     out <- c(out, paste0(
@@ -230,7 +320,7 @@ app_note_model <- function(d) {
 
 app_note_parameters <- function(d) {
   out <- character(0)
-  for (m in PAPER_MODELS) {
+  for (m in names(d$s61)) {
     u <- d$s61[[m]]
     all_ids <- unique(u$targets[c("delta", "id")])
     missing <- all_ids[!paste(all_ids$delta, all_ids$id) %in%
@@ -264,7 +354,10 @@ app_inputs_of <- function(s, nsim) list(
   theta4 = s$theta0[4], Gamma = s$Gamma, Delta = s$Delta,
   x_L = s$x_L, x_U = s$x_U,
   n_acc = paste(s$n_s5, collapse = ", "), n_par = s$n_s61,
-  n_mod = paste(s$n_s62, collapse = ", "), nsim = nsim, seed = s$seed)
+  n_mod = paste(s$n_s62, collapse = ", "), nsim = nsim, seed = s$seed,
+  tox_link = s$tox_link, eff = s$eff,
+  deltas = paste(s$deltas, collapse = ", "), delta_sim = s$delta_sim,
+  true_tox = s$true_tox, true_eff = s$true_eff)
 
 app_save_name <- function(x) {
   x <- if (length(x) == 1 && !is.na(x)) trimws(x) else ""
@@ -277,26 +370,36 @@ app_save_name <- function(x) {
 .app_manifest <- function(dir, unit)
   as.list(read.dcf(file.path(dir, unit, "manifest.dcf"))[1, ])
 
-# Do the data in a run folder belong to these settings? The manifests hold the
-# values the run was made with; the sample sizes are read from the trials.
-app_data_matches <- function(dir, s, nsim) {
+# Do the data in the run folders belong to these settings? The manifests hold
+# the values the run was made with; the sample sizes are read from the trials.
+# Manifests written before the links could be chosen have the paper's.
+app_data_matches <- function(dirs, s, nsim) {
   same <- function(a, b) length(a) == length(b) && all(abs(a - b) < 1e-9)
   num <- function(x) as.numeric(strsplit(x, " ")[[1]])
-  for (u in APP_UNITS) {
-    m <- .app_manifest(dir, u)
+  said <- function(m, k, default) if (is.null(m[[k]])) default else m[[k]]
+  units <- app_units(s)
+  for (p in names(units)) for (u in units[[p]]) {
+    m <- .app_manifest(.part_dir(dirs, p), u)
     ok <- identical(as.integer(m$N_sim), as.integer(nsim)) &&
       same(as.numeric(m$seed), s$seed) && same(num(m$theta0), s$theta0) &&
       same(as.numeric(m$x_L), s$x_L) && same(as.numeric(m$x_U), s$x_U) &&
       same(as.numeric(m$Gamma), s$Gamma) && same(as.numeric(m$Delta), s$Delta) &&
-      same(num(m$window), s$window)
+      same(num(m$window), s$window) &&
+      identical(said(m, "tox_link", "logit"), s$tox_link)
+    if (ok && p == "s61")
+      ok <- same(as.numeric(said(m, "delta_sim", "0.2")), s$delta_sim)
+    if (ok && p == "s62")
+      ok <- identical(said(m, "work_eff", "M1"), s$work_eff) &&
+        identical(said(m, "true_tox", "probit"), s$true_tox) &&
+        identical(said(m, "true_eff", "M2"), s$true_eff)
     if (!ok) return(FALSE)
   }
-  sizes <- function(unit) {
-    f <- file.path(dir, unit, "trials.csv")
+  sizes <- function(p) {
+    f <- file.path(.part_dir(dirs, p), units[[p]][1], "trials.csv")
     if (!file.exists(f)) f <- paste0(f, ".gz")
     sort(unique(utils::read.csv(f)$n))
   }
-  same(sizes("s5_M1"), s$n_s5) && same(sizes("s61_M1"), s$n_s61) &&
+  same(sizes("s5"), s$n_s5) && same(sizes("s61"), s$n_s61) &&
     same(sizes("s62"), s$n_s62)
 }
 
@@ -304,7 +407,7 @@ app_save <- function(name, dir, s, nsim, root = app_saved_root(),
                      overwrite = FALSE) {
   name <- app_save_name(name)
   nsim <- app_check_nsim(nsim)
-  if (!all(app_done(dir)))
+  if (!all(app_done(dir, s)))
     stop("Only complete results can be saved, and this run is not complete.",
          call. = FALSE)
   if (!app_data_matches(dir, s, nsim))
@@ -317,8 +420,10 @@ app_save <- function(name, dir, s, nsim, root = app_saved_root(),
   tmp <- file.path(root, paste0(".saving-", basename(tempfile())))
   on.exit(unlink(tmp, recursive = TRUE), add = TRUE)
   dir.create(file.path(tmp, "run"), recursive = TRUE)
-  ok <- file.copy(file.path(dir, APP_UNITS), file.path(tmp, "run"),
-                  recursive = TRUE)
+  units <- app_units(s)
+  ok <- unlist(lapply(names(units), function(p)
+    file.copy(file.path(.part_dir(dir, p), units[[p]]), file.path(tmp, "run"),
+              recursive = TRUE)))
   if (!all(ok)) stop("The results could not be copied.", call. = FALSE)
   saveRDS(list(name = name, inputs = app_inputs_of(s, nsim), nsim = nsim,
                saved = Sys.time()), file.path(tmp, "saved.rds"))
@@ -352,23 +457,32 @@ app_open <- function(name, saved_root = app_saved_root(),
     stop("There is no saved set called '", name, "'.", call. = FALSE)
   x <- readRDS(f)
   run <- file.path(saved_root, name, "run")
-  if (!all(app_done(run)))
-    stop("The saved set '", name, "' is not complete.", call. = FALSE)
+  # inputs a set saved earlier does not record are the paper's
   inp <- x$inputs
+  for (k in setdiff(names(APP_DEFAULTS), names(inp)))
+    inp[[k]] <- APP_DEFAULTS[[k]]
   inp$nsim <- as.integer(x$nsim)
-  dest <- app_run_dir(results_root, app_settings(inp), inp$nsim)
-  if (!all(app_done(dest))) {
-    unlink(file.path(dest, APP_UNITS), recursive = TRUE)
-    dir.create(dest, showWarnings = FALSE, recursive = TRUE)
-    if (!all(file.copy(file.path(run, APP_UNITS), dest, recursive = TRUE)))
+  s <- app_settings(inp)
+  if (!all(app_done(run, s)))
+    stop("The saved set '", name, "' is not complete.", call. = FALSE)
+  dest <- app_run_dir(results_root, s, inp$nsim)
+  units <- app_units(s)
+  for (p in names(units)) for (u in units[[p]]) {
+    if (file.exists(file.path(dest[[p]], u, "manifest.dcf"))) next
+    unlink(file.path(dest[[p]], u), recursive = TRUE)
+    dir.create(dest[[p]], showWarnings = FALSE, recursive = TRUE)
+    if (!file.copy(file.path(run, u), dest[[p]], recursive = TRUE))
       stop("The saved results could not be copied.", call. = FALSE)
   }
   inp
 }
 
 # What made the data in a run folder, in one sentence
-app_saved_info <- function(dir) {
-  m <- lapply(APP_UNITS, function(u) .app_manifest(dir, u))
+app_saved_info <- function(dir, s = NULL) {
+  units <- if (is.null(s)) APP_PARTS else app_units(s)
+  m <- unlist(lapply(names(units), function(p)
+    lapply(units[[p]], function(u) .app_manifest(.part_dir(dir, p), u))),
+    recursive = FALSE)
   pick <- function(k) unique(vapply(m, function(x) x[[k]], ""))
   fin <- sort(vapply(m, function(x) x$finished, ""))
   sprintf("%s trials per scenario. Code %s; run on %s with %s; finished %s.",

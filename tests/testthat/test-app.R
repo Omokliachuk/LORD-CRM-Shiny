@@ -128,7 +128,7 @@ test_that("the inputs are on two sub-tabs and Run is on both", {
   expect_match(text, "Model values", fixed = TRUE)
   expect_match(text, "Simulation", fixed = TRUE)
   panes <- q(".tab-pane")
-  expect_length(panes, 2)
+  expect_length(panes, 3)
   where <- function(id) as.integer(unname(which(vapply(panes, function(p)
     length(htmltools::tagQuery(p)$find(paste0("#", id))$selectedTags()) > 0,
     logical(1)))))
@@ -136,7 +136,7 @@ test_that("the inputs are on two sub-tabs and Run is on both", {
                "x_L", "x_U"))
     expect_identical(where(id), 1L, label = id)
   for (id in c("n_acc", "n_par", "n_mod", "nsim", "seed", "cores"))
-    expect_identical(where(id), 2L, label = id)
+    expect_identical(where(id), 3L, label = id)
   # Run and Stop do not sit inside either sub-tab
   for (id in c("run", "stop", "run_status"))
     expect_length(where(id), 0)
@@ -205,7 +205,8 @@ test_that("the design tab uses the Cauchy link as M3", {
 
 test_that("the notes about the exponential link appear only for that link", {
   dir <- app_run_dir(root, app_settings(small), 20)
-  d <- load_paper(dir, parts = c("s5", "s61"))
+  d <- c(load_paper(dir[["s5"]], parts = "s5")[c("m3_link", "s5")],
+         load_paper(dir[["s61"]], parts = "s61")["s61"])
   expect_identical(d$m3_link, "cauchy")
   d$s5$M3$trials$eff_low[d$s5$M3$trials$method == "FMLE"][1:5] <- 0
   d$s61$M3$trials$eff_low[1:5] <- 0
@@ -218,7 +219,7 @@ test_that("the notes about the exponential link appear only for that link", {
 
 test_that("figures name M3 after the link the run used", {
   dir <- app_run_dir(root, app_settings(small), 20)
-  d <- load_paper(dir, parts = "s5")
+  d <- load_paper(dir[["s5"]], parts = "s5")
   lev <- function(d) levels(ggplot2::ggplot_build(fig3(d))$layout$layout$model)
   expect_true("M3: Cauchy" %in% lev(d))
   d$m3_link <- "exact"
@@ -227,7 +228,7 @@ test_that("figures name M3 after the link the run used", {
 
 test_that("a cell with no accepted trial is empty and the page says so", {
   dir <- app_run_dir(root, app_settings(small), 20)
-  d <- load_paper(dir, parts = "s62")
+  d <- load_paper(dir[["s62"]], parts = "s62")
   expect_null(app_note_model(d))
   d$s62$trials$fail[d$s62$trials$n == 30 &
                       d$s62$trials$config == "DesignMisspec"] <- 1L
@@ -261,7 +262,9 @@ test_that("every sub-tab says what it shows", {
 
 test_that("tables have readable headings on screen", {
   dir <- app_run_dir(root, app_settings(small), 20)
-  d <- load_paper(dir)
+  d <- load_paper(dir[["s5"]], parts = "s5")
+  d$s61 <- load_paper(dir[["s61"]], parts = "s61")$s61
+  d$s62 <- load_paper(dir[["s62"]], parts = "s62")$s62
   raw <- list(table2 = table2(d), table3a = table3(d)$models,
               table3b = table3(d)$designs, table4 = table4(d))
   for (k in names(raw)) {
@@ -317,7 +320,7 @@ test_that("results are saved as data, listed, and opened again", {
   expect_no_error(app_save("small run", dir, s, 20, saved, overwrite = TRUE))
   # incomplete results are not saved
   part <- withr::local_tempdir()
-  file.copy(file.path(dir, "s5_M1"), part, recursive = TRUE)
+  file.copy(file.path(dir[["s5"]], "s5_M1"), part, recursive = TRUE)
   expect_error(app_save("part", part, s, 20, saved), "complete")
   # opened in an empty results folder: the folder of those inputs is filled
   fresh <- withr::local_tempdir()
@@ -326,8 +329,8 @@ test_that("results are saved as data, listed, and opened again", {
   expect_identical(inp$nsim, 20L)
   there <- app_run_dir(fresh, app_settings(inp), inp$nsim)
   expect_true(all(app_done(there)))
-  expect_identical(readLines(file.path(there, "s5_M1", "manifest.dcf")),
-                   readLines(file.path(dir, "s5_M1", "manifest.dcf")))
+  expect_identical(readLines(file.path(there[["s5"]], "s5_M1", "manifest.dcf")),
+                   readLines(file.path(dir[["s5"]], "s5_M1", "manifest.dcf")))
   expect_no_error(app_open("small run", saved, fresh))   # again: nothing breaks
   expect_error(app_open("nothing", saved, fresh), "no saved")
 })
@@ -379,4 +382,90 @@ test_that("results are saved from the page and opened from it", {
     expect_true(!is.null(output$fig3$src))
     expect_match(output$run_status$html, "trials per scenario")
   })
+})
+
+# ---- choosing the links -----------------------------------------------------------
+test_that("the link inputs default to the paper's and are checked", {
+  s <- app_settings(base_in)
+  expect_identical(c(s$tox_link, s$eff, s$work_eff, s$true_tox, s$true_eff),
+                   c("logit", "All", "M1", "probit", "M2"))
+  expect_identical(app_models(s), paste0("M", 1:4))
+  s <- app_settings(with_in(tox_link = "cauchit", eff = "M3", true_tox = "logit",
+                            true_eff = "M4", deltas = "0.3, 0.1",
+                            delta_sim = 0.1))
+  expect_identical(app_models(s), "M3")
+  expect_identical(s$work_eff, "M3")
+  expect_equal(s$deltas, c(0.1, 0.3))
+  expect_identical(app_settings(app_inputs_of(s, 20)), s)
+  expect_error(app_settings(with_in(tox_link = "identity")), "toxicity link")
+  expect_error(app_settings(with_in(eff = "M9")), "efficacy link")
+  expect_error(app_settings(with_in(deltas = "1.5")), "between 0 and 1")
+  expect_error(app_settings(with_in(delta_sim = 0)), "between 0 and 1")
+  expect_null(app_design_problem(app_settings(with_in(tox_link = "cloglog",
+                                                      true_tox = "cauchit"))))
+})
+
+test_that("a study is redone only when an input it depends on changes", {
+  at <- function(...) app_run_dir("r", app_settings(with_in(...)), 20)
+  a <- at()
+  expect_identical(at(eff = "M3")[c("s5", "s61")], a[c("s5", "s61")])
+  expect_false(at(eff = "M3")[["s62"]] == a[["s62"]])   # its working link
+  expect_identical(at(eff = "M1"), a)
+  expect_identical(at(true_tox = "logit")[c("s5", "s61")], a[c("s5", "s61")])
+  expect_false(at(true_tox = "logit")[["s62"]] == a[["s62"]])
+  expect_identical(at(delta_sim = 0.1)[c("s5", "s62")], a[c("s5", "s62")])
+  expect_false(at(delta_sim = 0.1)[["s61"]] == a[["s61"]])
+  expect_true(all(at(tox_link = "probit") != a))
+})
+
+test_that("picking one efficacy link of a finished run shows it without a run", {
+  withr::local_options(lord.results = root)
+  testServer(appServer, {
+    do.call(session$setInputs, c(small, eff = "M3"))
+    session$elapse(3000)
+    # accuracy and misspecified parameters are there; its own misspecified-model
+    # study is not
+    for (f in c("fig1", "fig2", "fig3", "fig6", "fig7"))
+      expect_true(!is.null(output[[f]]$src), label = f)
+    expect_match(output$table2, "D-eff. M3")
+    expect_false(grepl("D-eff. M1", output$table2, fixed = TRUE))
+    expect_match(output$s62_status$html, "Press Run")
+  })
+})
+
+test_that("a saved set from before the links could be chosen opens", {
+  saved <- withr::local_tempdir()
+  dir <- app_run_dir(root, app_settings(small), 20)
+  app_save("old", dir, app_settings(small), 20, saved)
+  f <- file.path(saved, "old", "saved.rds")
+  x <- readRDS(f)
+  x$inputs <- x$inputs[setdiff(names(x$inputs), c("tox_link", "eff", "deltas",
+                                                  "delta_sim", "true_tox",
+                                                  "true_eff"))]
+  saveRDS(x, f)
+  fresh <- withr::local_tempdir()
+  inp <- app_open("old", saved, fresh)
+  expect_identical(inp$eff, "All")
+  expect_true(all(app_done(app_run_dir(fresh, app_settings(inp), 20),
+                           app_settings(inp))))
+})
+
+test_that("a background run with other links writes each study to its folder", {
+  res <- withr::local_tempdir()
+  s <- app_settings(with_in(tox_link = "cauchit", eff = "M2", true_tox = "cloglog",
+                            true_eff = "M4", n_acc = "30", n_mod = "30",
+                            n_par = 30, deltas = "0.2"))
+  root_dir <- getwd()
+  withr::with_dir("../..", {
+    app_start(res, s, 4, cores = 2)
+    APP_JOBS$current$proc$wait(240000)
+  })
+  # the folder names carry the source files' fingerprint, read from the app's
+  # own folder
+  dirs <- withr::with_dir("../..", app_run_dir(res, s, 4))
+  withr::with_dir("../..", expect_true(all(app_done(dirs, s))))
+  d <- load_paper(dirs[["s62"]], parts = "s62")
+  expect_identical(d$tox_link, "cauchit")
+  expect_identical(table3(d)$models$model[1:2],
+                   c("Truth: cloglog/cloglog", "Working: cauchy/probit at theta0"))
 })
