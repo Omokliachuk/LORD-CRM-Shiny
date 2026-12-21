@@ -6,19 +6,35 @@ Response Models"** by Oleksandr Sverdlov, Yevgen Ryeznik, Oleksandr Mokliachuk,
 and Weng Kee Wong.
 
 One set of inputs — the nominal model values, the toxicity and neutrality
-limits, the dose range and the simulation settings, on two sub-tabs (**Model
-values** and **Simulation**) — drives four steps:
+limits, the dose range, the link functions and the simulation settings, on three
+sub-tabs (**Model values**, **True assumptions** and **Simulation**) — drives four
+steps:
 
 | Step | What it shows |
 |---|---|
-| **Design** | Outcome probability curves with the restricted D-optimal design and the target doses, and the sensitivity functions, for four conditional-efficacy links (M1 logistic, M2 probit, M3 Cauchy, M4 negative extreme value) with a logistic toxicity link |
+| **Design** | Outcome probability curves with the restricted D-optimal design and the target doses, and the sensitivity functions, for the chosen working links |
 | **Accuracy** | Maximum likelihood (MLE) against Firth-penalised likelihood (FMLE): chance of an acceptable estimate, error of the parameters and of the estimated MED, OBD and MTD |
 | **Misspecified parameters** | The design when the true values differ from the nominal ones: D-efficiency, safety and accuracy |
-| **Misspecified model** | The design and analysis when the true links are probit and the working links are logistic |
+| **Misspecified model** | The design and analysis when the true links differ from the working links |
 
 The **Design** step redraws as the inputs change. The other three are filled by
 **Run**. Each step has one sub-tab per figure or table, with its downloads:
 figures as PNG or PDF, tables as CSV or LaTeX, and all numbers of a step as CSV.
+
+## Choosing the links
+
+The toxicity link F and the conditional efficacy link G can each be M1 logistic,
+M2 probit, M3 Cauchy or M4 complementary log-log (negative extreme value).
+
+| Input | Tab | Default |
+|---|---|---|
+| Working F and G | Model values | logistic F; G: All four, one panel each |
+| True F and G, for the misspecified model | True assumptions | probit and probit |
+| Size δ of the differences in the misspecified parameters | True assumptions | 0.1, 0.2, 0.3 for D-efficiency; 0.2 for simulated trials |
+
+The same model values θ are used under every link, without rescaling. Under
+**All**, the misspecified model uses a logistic working G. Picking one G after a
+run with All only narrows what is shown. The defaults are those of the paper.
 
 ## Running the app
 
@@ -42,8 +58,9 @@ ends it. The accuracy study comes first, then the misspecified model, then the
 misspecified parameters, which take longest. Each step fills as soon as its part
 is done.
 
-Results are kept under `results/app/`, one folder per set of inputs, so a run
-never overwrites another and the same inputs show their results again. A step
+Results are kept under `results/app/`, one folder per study and the inputs that
+study depends on, so a run never overwrites another, the same inputs show their
+results again, and changing (say) a true link redoes only its own study. A step
 shows only results computed for exactly the values on screen.
 
 The default is 500 trials per scenario, which is enough to try things out; all

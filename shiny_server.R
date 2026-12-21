@@ -211,12 +211,17 @@ appServer <- function(input, output, session) {
   shiny::observeEvent(input$saved_refresh, refresh_saved(input$saved_sel))
 
   opened <- shiny::reactiveVal(NA_character_)
+  # the folders of these inputs with every efficacy link shown
+  whole_set <- function(s, nsim) {
+    s$eff <- "All"; s$work_eff <- "M1"
+    app_run_dir(app_root(), s, nsim)
+  }
   shiny::observeEvent(input$saved_sel, {
     name <- input$saved_sel
     if (is.null(name) || identical(name, "---")) return()
     tryCatch({
       inp <- app_open(name)
-      opened(app_run_dir(app_root(), app_settings(inp), inp$nsim))
+      opened(whole_set(app_settings(inp), inp$nsim))
       for (k in c("theta1", "theta2", "theta3", "theta4", "Gamma", "Delta",
                   "x_L", "x_U", "n_par", "nsim", "seed", "delta_sim"))
         shiny::updateNumericInput(session, k, value = inp[[k]])
@@ -229,7 +234,9 @@ appServer <- function(input, output, session) {
   # inputs that no longer lead to the opened results: no saved set is open
   # picking one efficacy link of an opened set only narrows what is shown
   shiny::observeEvent(current()$dir, {
-    if (!identical(input$saved_sel, "---") && !identical(current()$dir, opened()))
+    x <- current()
+    if (!identical(input$saved_sel, "---") &&
+        (is.null(x$dir) || !identical(whole_set(x$s, x$nsim), opened())))
       shiny::updateSelectInput(session, "saved_sel", selected = "---")
   }, ignoreInit = TRUE)
 
@@ -251,7 +258,7 @@ appServer <- function(input, output, session) {
     tryCatch({
       app_save(input$saved_name, x$dir, x$s, x$nsim)
       shiny::removeModal()
-      opened(x$dir)
+      opened(whole_set(x$s, x$nsim))
       refresh_saved(app_save_name(input$saved_name))
     }, error = function(e) say(conditionMessage(e)))
   })

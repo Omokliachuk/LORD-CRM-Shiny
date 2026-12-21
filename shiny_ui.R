@@ -58,6 +58,7 @@
 # select's own text is left-aligned, and its open list may be wider than the box
 # and grows leftwards, so a long name still reads in full.
 .ui_saved_css <- "
+  #inputs > li > a { padding-left: 8px; padding-right: 8px; }
   #saved_bar .form-group { margin-bottom: 0; }
   #saved_bar .selectize-control { margin-bottom: 0; text-align: left; }
   #saved_bar .selectize-input { padding-right: 26px; }
