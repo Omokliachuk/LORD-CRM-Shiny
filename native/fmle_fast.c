@@ -4,8 +4,8 @@
  * order, R's own distribution functions, long double accumulation as in R's
  * sum()), and the search is R's own Nelder-Mead (nmmin, the routine optim()
  * calls), so that the answer is the one estimate_fmle() gives.
- * Links: 1 logistic, 2 probit, 3 Cauchy, 4 complementary log-log; logistic
- * toxicity.  Anything else stays in R.
+ * Efficacy links: 1 logistic, 2 probit, 3 Cauchy, 4 complementary log-log;
+ * toxicity links: 1 logistic, 2 probit.  Anything else stays in R.
  */
 #include <R.h>
 #include <Rinternals.h>
@@ -19,7 +19,7 @@
 #define TOP (1 - 1e-12)
 
 typedef struct {
-  int link, K, k, same, np;
+  int link, tox, K, k, same, np;
   const double *xd, *n1, *n2, *n3, *xk, *nk;
   int I[MAXK * MAXK], J[MAXK * MAXK];
   double D2[MAXK * MAXK];
@@ -72,6 +72,24 @@ static double effWinfo(int link, double z) {
   }
 }
 
+static double toxF(int tox, double z) {
+  return tox == 1 ? plogis(z, 0, 1, 1, 0) : pnorm(z, 0, 1, 1, 0);
+}
+static double toxLogF(int tox, double z) {
+  return tox == 1 ? plogis(z, 0, 1, 1, 1) : pnorm(z, 0, 1, 1, 1);
+}
+static double toxLogFc(int tox, double z) {
+  return tox == 1 ? plogis(z, 0, 1, 0, 1) : pnorm(z, 0, 1, 0, 1);
+}
+/* .tox_weight() for the probit link: f^2 / (F (1 - F)), exact in the tails */
+static double probitWeight(double raw, double z) {
+  double Fz = raw < EPS ? EPS : (raw > TOP ? TOP : raw);
+  double f = dnorm(z, 0, 1, 0);
+  if (raw < EPS || raw > TOP)
+    return exp(2 * dnorm(z, 0, 1, 1) - pnorm(z, 0, 1, 1, 1) - pnorm(z, 0, 1, 0, 1));
+  return (f * f) / (Fz * (1 - Fz));
+}
+
 static double objective(int n, double *theta, void *ex) {
   Prob *P = (Prob *) ex;
   const int K = P->K, link = P->link;
@@ -84,7 +102,7 @@ static double objective(int n, double *theta, void *ex) {
     z1[i] = theta[0] + theta[1] * P->xd[i];
     z2[i] = theta[2] + theta[3] * P->xd[i];
     Gr[i] = effG(link, z1[i]);
-    Fr[i] = plogis(z2[i], 0, 1, 1, 0);
+    Fr[i] = toxF(P->tox, z2[i]);
     G1[i] = Gr[i];
     if (Gr[i] < EPS) { G1[i] = EPS; iG[nG++] = i; }
     else if (Gr[i] > TOP) { G1[i] = TOP; iG[nG++] = i; }
@@ -99,7 +117,7 @@ static double objective(int n, double *theta, void *ex) {
   }
   for (int m = 0; m < nF; m++) {
     int i = iF[m];
-    lH[i] = plogis(z2[i], 0, 1, 1, 1); l1H[i] = plogis(z2[i], 0, 1, 0, 1);
+    lH[i] = toxLogF(P->tox, z2[i]); l1H[i] = toxLogFc(P->tox, z2[i]);
   }
   long double s = 0.0;
   for (int i = 0; i < K; i++) {
@@ -125,7 +143,7 @@ static double objective(int n, double *theta, void *ex) {
       zz1[i] = theta[0] + theta[1] * P->xk[i];
       zz2[i] = theta[2] + theta[3] * P->xk[i];
       Gq[i] = effG(link, zz1[i]);
-      Fq[i] = plogis(zz2[i], 0, 1, 1, 0);
+      Fq[i] = toxF(P->tox, zz2[i]);
       double v = Gq[i];
       v = v < EPS ? EPS : v; v = v > TOP ? TOP : v;
       Gc[i] = v;
@@ -144,8 +162,9 @@ static double objective(int n, double *theta, void *ex) {
     int i = jG[m];
     we[i] = (1 - Fp[i]) * effWinfo(link, zd[i]);
   }
+  const double *zt = P->same ? z2 : zz2;
   for (int i = 0; i < k; i++) {
-    wt[i] = Fp[i] * (1 - Fp[i]);
+    wt[i] = P->tox == 1 ? Fp[i] * (1 - Fp[i]) : probitWeight(Fp[i], zt[i]);
     a[i] = P->nk[i] * we[i];
     b[i] = P->nk[i] * wt[i];
   }
@@ -171,13 +190,13 @@ static Fit search(Prob *P, const double *start, int maxit, double reltol) {
   return f;
 }
 
-/* fmle_fit(link, xd, n1, n2, n3, xk, nk, init, starts (4 x S), maxit, reltol)
+/* fmle_fit(link, tox, xd, n1, n2, n3, xk, nk, init, starts (4 x S), maxit, reltol)
  * -> c(par[1:4], value, convergence, objective calls) */
-SEXP fmle_fit(SEXP link, SEXP xd, SEXP n1, SEXP n2, SEXP n3, SEXP xk, SEXP nk,
+SEXP fmle_fit(SEXP link, SEXP tox, SEXP xd, SEXP n1, SEXP n2, SEXP n3, SEXP xk, SEXP nk,
               SEXP init, SEXP starts, SEXP maxit, SEXP reltol) {
   Prob *P = (Prob *) malloc(sizeof(Prob));
   if (!P) error("out of memory");
-  P->link = asInteger(link); P->K = length(xd); P->k = length(xk);
+  P->link = asInteger(link); P->tox = asInteger(tox); P->K = length(xd); P->k = length(xk);
   if (P->K > MAXK || P->k > MAXK) { free(P); error("too many doses"); }
   P->xd = REAL(xd); P->n1 = REAL(n1); P->n2 = REAL(n2); P->n3 = REAL(n3);
   P->xk = REAL(xk); P->nk = REAL(nk); P->evals = 0;

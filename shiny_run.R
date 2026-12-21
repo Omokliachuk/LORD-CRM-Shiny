@@ -24,7 +24,8 @@ APP_UNITS <- unlist(APP_PARTS, use.names = FALSE)
 # Results are kept by their inputs and by the engine's own fingerprint; a commit
 # that leaves the engine alone must not make them look out of date
 APP_CODE_ID <- "app"
-APP_SOURCES <- c("dose_sim_v2.R", "robustness.R", "paper_sim.R")
+APP_SOURCES <- c("dose_sim_v2.R", "robustness.R", "paper_sim.R",
+                  "native/fmle_fast.c")
 
 # The range in which target doses are searched, for the truth and for every
 # estimate (get_target_doses(), targets_from_truth()). An acceptance window

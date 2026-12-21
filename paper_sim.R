@@ -367,7 +367,7 @@ paper_run <- function(out, units = paper_units(), N_sim = 5000, n_cores = NULL,
                       seed = PAPER$seed, code_id = "unknown", force = FALSE,
                       ids = 1:17, deltas = PAPER$deltas,
                       source_files = c("dose_sim_v2.R", "robustness.R",
-                                       "paper_sim.R")) {
+                                       "paper_sim.R", "native/fmle_fast.c")) {
   unknown <- setdiff(units, paper_units())
   if (length(unknown)) stop("unknown unit: ", paste(unknown, collapse = ", "))
   settings <- PAPER

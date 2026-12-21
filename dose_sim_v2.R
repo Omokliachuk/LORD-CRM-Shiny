@@ -709,6 +709,147 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
   starts
 }
 
+# --- the search in C -------------------------------------------------------------
+# native/fmle_fast.c is the objective of .make_npll() and the search of
+# estimate_fmle() in C, with R's own Nelder-Mead (nmmin) and distribution
+# functions: the answer is the one the R code gives, value for value, about
+# ten times faster. It is built with R CMD SHLIB when first needed. Where it
+# cannot be built, or for a link it does not know (the exact exponential, a
+# probit toxicity link), estimate_fmle() searches in R as before.
+# options(lord.native = <folder of fmle_fast.c>); options(lord.fast = FALSE) or
+# the environment variable LORD_FAST=0 turns it off.
+.FAST <- new.env()
+.FAST_LINKS <- c("logit", "probit", "cauchit", "cloglog")
+
+# Builds and loads the library. TRUE if the C search can be used; otherwise says
+# why, once, and the R search is used.
+fast_load <- function(dir = getOption("lord.native", "native")) {
+  if (isFALSE(getOption("lord.fast")) || identical(Sys.getenv("LORD_FAST"), "0"))
+    return(FALSE)
+  if (is.loaded("fmle_fit", PACKAGE = "fmle_fast")) return(TRUE)
+  no <- function(why) {
+    if (is.null(.FAST$said)) {
+      .FAST$said <- TRUE
+      message("The C search is not used (", why, "); the R search gives the ",
+              "same numbers, more slowly.")
+    }
+    FALSE
+  }
+  src <- file.path(dir, "fmle_fast.c")
+  if (!file.exists(src)) return(no(paste("no", src)))
+  lib <- file.path(dir, paste0("fmle_fast", .Platform$dynlib.ext))
+  if (!file.exists(lib) || file.mtime(lib) < file.mtime(src)) {
+    old <- setwd(dir); on.exit(setwd(old), add = TRUE)
+    status <- tryCatch(suppressWarnings(
+      tools::Rcmd(c("SHLIB", "fmle_fast.c"), stdout = FALSE, stderr = FALSE)),
+      error = function(e) -1L)
+    setwd(old)
+    if (!identical(status, 0L) || !file.exists(lib))
+      return(no("it could not be built: is a C compiler installed?"))
+  }
+  ok <- tryCatch({ dyn.load(normalizePath(lib)); TRUE }, error = function(e) FALSE)
+  if (!ok) return(no("it could not be loaded"))
+  .FAST$lib <- normalizePath(lib)
+  TRUE
+}
+
+.fast_link <- function(m)
+  if (is.na(m$glm_link) || is.null(m$logG) || isTRUE(is.finite(m$z_lower)) ||
+      is.na(.fast_tox(m)))
+    NA_integer_ else match(m$glm_link, .FAST_LINKS)
+
+# the toxicity link: 1 logistic, 2 probit, NA anything else
+.fast_tox <- function(m) {
+  if (is.null(m$tox)) return(1L)
+  if (identical(m$tox$link, "probit")) 2L else NA_integer_
+}
+
+# estimate_fmle() with the search in C: same starting points, same search
+.estimate_fmle_native <- function(sim_data, x_k, n_k, theta_init, m, link) {
+  starts <- do.call(cbind, .search_starts_fast(sim_data, x_k, n_k, theta_init, m))
+  r <- .Call("fmle_fit", as.integer(link), .fast_tox(m), as.numeric(sim_data$x),
+             as.numeric(sim_data$n1), as.numeric(sim_data$n2),
+             as.numeric(sim_data$n3), as.numeric(x_k), as.numeric(n_k),
+             as.numeric(theta_init), starts, 2000L, 1e-8, PACKAGE = "fmle_fast")
+  list(theta_est = r[1:4],
+       valid = all(is.finite(r[1:4])) && r[6] == 0 && r[5] < 1e10)
+}
+
+# --- starting points, with what does not depend on the data kept ----------------
+# .screen_values() evaluates the two lattices of curves at the design doses for
+# every dataset. The curves and the design do not change between datasets, so
+# their link values, logs and information weights are worked out once per
+# (link, design); what is left per dataset is the same sums, in the same order,
+# over the same numbers: the result is the one .screen_values() gives.
+.LATTICE_CACHE <- new.env()
+
+.lattice_cache <- function(x_k, m) {
+  key <- paste(m$label, m$glm_link, if (is.null(m$tox)) "logit" else m$tox$link,
+               paste(format(x_k, digits = 17), collapse = ","))
+  hit <- .LATTICE_CACHE[[key]]
+  if (!is.null(hit)) return(hit)
+  inside <- function(p) { p[p < 1e-12] <- 1e-12; p[p > 1 - 1e-12] <- 1 - 1e-12; p }
+  dim_as <- function(v, like) { dim(v) <- dim(like); v }
+  L <- .search_lattices(x_k, m)
+  k <- length(x_k)
+  prep <- function(P) {
+    eta <- function(i, x) P[, i] + outer(P[, i + 1], x)
+    z1 <- eta(1, x_k); z2 <- eta(3, x_k)
+    G  <- inside(dim_as(m$G(z1), z1)); Fz <- inside(dim_as(.tox_p(m, z2), z2))
+    z1 <- eta(1, x_k); z2 <- eta(3, x_k)
+    G2 <- inside(dim_as(m$G(z1), z1)); g <- dim_as(m$g(z1), z1)
+    F2 <- dim_as(.tox_p(m, z2), z2)
+    list(P = P, lA = log(1 - G), lB = log(G), lC = log(1 - Fz), lD = log(Fz),
+         we = (1 - F2) * g^2 / (G2 * (1 - G2)),
+         wt = dim_as(.tox_weight(m, z2), z2))
+  }
+  out <- lapply(L, prep)
+  .LATTICE_CACHE[[key]] <- out
+  out
+}
+
+.screen_values_cached <- function(C, sim_data, n_k, x_k) {
+  ll <- drop(C$lA %*% sim_data$n1 + C$lB %*% sim_data$n2 +
+               C$lC %*% (sim_data$n1 + sim_data$n2) + C$lD %*% sim_data$n3)
+  k <- length(x_k); de <- 0; dt <- 0
+  for (i in seq_len(k - 1)) for (j in (i + 1):k) {
+    d  <- n_k[i] * n_k[j] * (x_k[i] - x_k[j])^2
+    de <- de + d * C$we[, i] * C$we[, j]
+    dt <- dt + d * C$wt[, i] * C$wt[, j]
+  }
+  v <- -(ll + 0.5 * (log(de) + log(dt)))
+  v[!is.finite(v)] <- 1e10
+  v
+}
+
+# .search_starts() with the cached screening; the same list, value for value
+.search_starts_fast <- function(sim_data, x_k, n_k, theta_init, m) {
+  if (!identical(as.numeric(sim_data$x), as.numeric(x_k)))
+    return(.search_starts(sim_data, x_k, n_k, theta_init, m))
+  qt <- .tox_q(m, (sum(sim_data$n3) + 0.5) / (sum(n_k) + 1))
+  re <- (sum(sim_data$n2) + 0.5) / (sum(sim_data$n1 + sim_data$n2) + 1)
+  starts <- list(c(theta_init[1:2], qt, 0), c(.eff_q(m, re), 0, qt, 0))
+  fit <- function(yes, no, link) {
+    b <- suppressWarnings(stats::glm.fit(
+      cbind(1, sim_data$x), cbind(yes + 0.5, no + 0.5),
+      family = stats::binomial(link))$coefficients)
+    b <- unname(b); b[!is.finite(b)] <- 0; b
+  }
+  starts <- c(starts, list(c(
+    fit(sim_data$n2, sim_data$n1,
+        if (is.na(m$glm_link)) "cloglog" else m$glm_link),
+    fit(sim_data$n3, sim_data$n1 + sim_data$n2,
+        if (is.null(m$tox)) "logit" else m$tox$link))))
+  L <- .lattice_cache(x_k, m)
+  take <- c(slope = 6L, level = 3L)
+  for (name in names(take)) {
+    best <- order(.screen_values_cached(L[[name]], sim_data, n_k, x_k))
+    starts <- c(starts, lapply(best[seq_len(take[[name]])],
+                               function(i) L[[name]]$P[i, ]))
+  }
+  starts
+}
+
 #' FMLE estimator for one replicate
 #'
 #' Jointly optimises the Firth-penalised log-likelihood over all four
@@ -729,8 +870,12 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
 #' that is a theorem about logistic regression (Heinze & Schemper, 2002), while
 #' this is a joint four-parameter penalised likelihood and Nelder-Mead is a
 #' local search with a finite iteration cap.
-estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1") {
+estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1",
+                          native = TRUE) {
   m   <- resolve_model(model)
+  if (native && is.loaded("fmle_fit", PACKAGE = "fmle_fast") &&
+      !is.na(link <- .fast_link(m)))
+    return(.estimate_fmle_native(sim_data, x_k, n_k, theta_init, m, link))
   nll <- .make_npll(sim_data, x_k, n_k, m)
   search <- function(start) optim(
     par = start, fn = nll, method = "Nelder-Mead",
@@ -1075,6 +1220,8 @@ run_simulation <- function(
   cl    <- makeCluster(cores)
   registerDoParallel(cl)
   on.exit(stopCluster(cl), add = TRUE)   # always clean up, even on error
+  if (method == "FMLE" && fast_load())   # the C search, loaded on every worker
+    parallel::clusterCall(cl, function(p) { dyn.load(p); NULL }, .FAST$lib)
 
   # Functions / objects that workers need (data generation is NOT among them —
   # workers only ever estimate already-generated data). Packed into a compact
@@ -1089,7 +1236,10 @@ run_simulation <- function(
     "estimate_mle", "estimate_fmle", "fit_eff_optim", ".is_separated",
     "calc_firth_penalty", ".logdet_info", "neg_penalized_ll",
     ".make_npll", ".eff_q", ".search_lattices", ".screen_values",
-    ".search_starts",
+    ".search_starts", ".estimate_fmle_native", ".search_starts_fast",
+    ".lattice_cache", ".screen_values_cached", ".LATTICE_CACHE", ".fast_link",
+    ".fast_tox",
+    ".FAST_LINKS",
     "resolve_model", "CR_MODELS", "F_tox", "f_tox",
     ".tox_p", ".tox_q", ".tox_h", ".tox_weight"
   )
@@ -1117,17 +1267,27 @@ run_simulation <- function(
     # .progress_chunk_for() for the measurements and for why the size is
     # derived from the replicate count rather than fixed.
     n_d           <- length(datasets)
-    chunk         <- if (is.null(progress_chunk)) .progress_chunk_for(n_d)
-                     else as.integer(progress_chunk)
+    # Without a progress callback nothing needs the master between chunks, so
+    # the whole n is one chunk (one barrier instead of four).
+    chunk         <- if (!is.null(progress_chunk)) as.integer(progress_chunk)
+                     else if (is.null(progress_callback)) n_d
+                     else .progress_chunk_for(n_d)
     chunk_starts  <- seq(1, n_d, by = chunk)
     chunk_results <- vector("list", length(chunk_starts))
     for (ci in seq_along(chunk_starts)) {
       lo <- chunk_starts[ci]; hi <- min(lo + chunk - 1, n_d)
+      # Replicates go to the workers in blocks (about six per worker, in order),
+      # not one message each: a fit takes milliseconds, a message about as long.
+      # Rows come back in replicate order, as with one replicate per task.
+      rows   <- lo:hi
+      blocks <- unname(split(datasets[rows],
+                             ceiling(seq_along(rows) / ceiling(length(rows) / (6 * cores)))))
       chunk_results[[ci]] <- foreach(
-        d         = datasets[lo:hi],
+        db        = blocks,
         .combine  = rbind,
         .packages = pkgs
       ) %dopar% {
+       do.call(rbind, lapply(db, function(d) {
 
         # --- Estimation (method-specific) on already-generated data ---
         # Randomly allocated datasets carry their own per-dose sizes.
@@ -1155,6 +1315,7 @@ run_simulation <- function(
                    else rep(NA_real_, 7)))
 
         c(exists = 1L, fail = 0L, est$theta_est, targets)
+       }))
       }
       if (!is.null(progress_callback)) progress_callback(hi - lo + 1)
     }
