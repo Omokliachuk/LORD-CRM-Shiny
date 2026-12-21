@@ -39,6 +39,10 @@ PAPER <- list(
   window    = c(-1.204, 5.768) + c(-1, 1) * (5.768 + 1.204),
   seed      = 12345,
   m3_link   = "cauchy",
+  tox_link  = "logit",   # working toxicity link
+  work_eff  = "M1",      # working efficacy link of the misspecified-model study
+  true_tox  = "probit",  # true links of that study
+  true_eff  = "M2",
   n_s5      = c(30, 45, 60, 90),
   deltas    = c(0.1, 0.2, 0.3),
   delta_sim = 0.2,
@@ -57,16 +61,30 @@ paper_units <- function()
 .paper_model <- function(mk, settings = PAPER) {
   if (!settings$m3_link %in% c("exact", "smooth", "cauchy"))
     stop("m3_link must be exact, smooth or cauchy.", call. = FALSE)
-  if (!identical(mk, "M3")) return(mk)
-  switch(settings$m3_link, smooth = M3_SMOOTH, cauchy = "M3C", mk)
+  # a resolved model already carries its links
+  if (is.list(mk)) return(mk)
+  m <- if (!identical(mk, "M3")) mk
+       else switch(settings$m3_link, smooth = M3_SMOOTH, cauchy = "M3C", mk)
+  tox <- .tox_of(settings)
+  if (tox == "logit") m else with_tox_link(m, tox)
 }
+
+# a setting that sets saved before it existed do not have
+.set <- function(settings, k) if (is.null(settings[[k]])) PAPER[[k]] else settings[[k]]
+.tox_of <- function(settings) .set(settings, "tox_link")
+
+# a link pair as the tables write it: toxicity/efficacy
+PAPER_LINK_NAMES <- c(logit = "logit", probit = "probit", cauchit = "cauchy",
+                      cloglog = "cloglog")
+PAPER_EFF_NAMES <- c(M1 = "logit", M2 = "probit", M3 = "cauchy", M4 = "cloglog")
+paper_pair_name <- function(tox, eff)
+  paste0(PAPER_LINK_NAMES[[tox]], "/", PAPER_EFF_NAMES[[eff]])
 
 # The engine's keys for the four models of the paper: M3 becomes "M3C" under
 # the Cauchy link, and M1, M2, M4 stay as they are
 paper_model_keys <- function(settings = PAPER)
   vapply(PAPER_MODELS, function(mk) {
-    m <- .paper_model(mk, settings)
-    if (is.character(m)) m else mk
+    if (mk == "M3" && settings$m3_link == "cauchy") "M3C" else mk
   }, character(1), USE.NAMES = FALSE)
 
 .paper_lord <- function(theta, model, settings = PAPER)
@@ -158,7 +176,8 @@ paper_s5 <- function(mk, N_sim, settings, n_cores) {
   th    <- settings$theta0
   model <- .paper_model(mk, settings)
   d     <- .paper_lord(th, mk, settings)
-  trials <- .paper_trials(d, make_truth(th, model), model, settings$n_s5,
+  truth  <- make_truth(th, model, tox_link = .tox_of(settings))
+  trials <- .paper_trials(d, truth, model, settings$n_s5,
                           N_sim, settings, n_cores,
                           methods = c("MLE", "FMLE"))
   tg <- get_target_doses(th, settings$Gamma, settings$Delta, model)
@@ -180,15 +199,18 @@ paper_s61 <- function(mk, N_sim, settings, n_cores, ids = 1:17,
   key <- function(delta, id) paste(delta, id)
 
   lords <- list()
-  for (dl in deltas) for (j in unique(c(1, ids)))
+  for (dl in unique(c(deltas, settings$delta_sim))) for (j in unique(c(1, ids)))
     lords[[key(dl, j)]] <- .paper_lord_or_null(theta_of(dl, j), mk, settings)
   unif <- uniform_design(settings$theta0, settings$x_L, settings$Gamma,
-                         x_U = settings$x_U)
+                         x_U = settings$x_U, model = model)
+  tox    <- .tox_of(settings)
+  # the simulated size of the difference is always among those evaluated
+  deltas <- sort(unique(c(deltas, settings$delta_sim)))
 
   designs <- targets <- eff <- list()
   for (dl in deltas) for (j in ids) {
     th_j  <- theta_of(dl, j)
-    truth <- make_truth(th_j, model)
+    truth <- make_truth(th_j, model, tox_link = tox)
     ref   <- lords[[key(dl, j)]]
     if (!is.null(ref))
       designs[[length(designs) + 1]] <-
@@ -218,7 +240,7 @@ paper_s61 <- function(mk, N_sim, settings, n_cores, ids = 1:17,
   trials  <- list()
   for (j in ids) {
     message(sprintf("parameter study: %s, truth %d", mk, j))
-    truth   <- make_truth(theta_of(dl, j), model)
+    truth   <- make_truth(theta_of(dl, j), model, tox_link = tox)
     configs <- list(Nominal = nominal,
                     Oracle = .paper_lord_or_null(theta_of(dl, j), mk, settings),
                     Uniform = unif)
@@ -243,18 +265,25 @@ paper_s61 <- function(mk, N_sim, settings, n_cores, ids = 1:17,
 }
 
 # -----------------------------------------------------------------------------
-# Section 6.2: truth with probit efficacy and probit toxicity at theta0, working
-# model M1 (logit, logit) at the same theta0
+# Section 6.2: truth and working model differ in their links, at the same theta0.
+# The defaults are the paper's: probit/probit truth, logit/logit working model.
 paper_s62 <- function(N_sim, settings, n_cores) {
   th     <- settings$theta0
-  truth  <- make_truth(th, "M2", tox_link = "probit")
-  m_true <- with_tox_link("M2", "probit")
+  t_tox  <- .set(settings, "true_tox")
+  t_eff  <- .set(settings, "true_eff")
+  w_eff  <- .set(settings, "work_eff")
+  w_tox  <- .tox_of(settings)
+  eff_of <- function(mk)
+    .paper_model(mk, modifyList(settings, list(tox_link = "logit")))
+  truth  <- make_truth(th, eff_of(t_eff), tox_link = t_tox)
+  m_true <- with_tox_link(eff_of(t_eff), t_tox)
+  m_work <- .paper_model(w_eff, settings)
   d_true <- .paper_lord(th, m_true, settings)
-  d_work <- .paper_lord(th, "M1", settings)
+  d_work <- .paper_lord(th, w_eff, settings)
   d_on_work <- solve_dlord(th, settings$x_L, settings$Gamma, m_true,
                            x_U = min(d_work$mtd, settings$x_U))
   unif <- uniform_design(th, settings$x_L, settings$Gamma,  # on the working X_R
-                         x_U = settings$x_U)
+                         x_U = settings$x_U, model = m_work)
 
   eff_row <- function(label, d) {
     s <- design_safety(d, truth, Gamma = settings$Gamma)
@@ -284,16 +313,17 @@ paper_s62 <- function(N_sim, settings, n_cores) {
                pi3_true_at_MTD = tox_at(tt[["MTD"]]))
   }
   models <- rbind(
-    model_row("Truth: probit/probit", th, m_true),
-    model_row("Working: logit/logit at theta0", th, "M1"),
+    model_row(paste("Truth:", paper_pair_name(t_tox, t_eff)), th, m_true),
+    model_row(paste("Working:", paper_pair_name(w_tox, w_eff), "at theta0"),
+              th, m_work),
     model_row("Working: limit theta*",
-              working_limit(truth, d_work, "M1"), "M1"))
+              working_limit(truth, d_work, m_work), m_work))
 
   schemes <- list(
     Oracle          = list(d_true, m_true),
     DesignMisspec   = list(d_work, m_true),
-    AnalysisMisspec = list(d_true, "M1"),
-    FullMisspec     = list(d_work, "M1"))
+    AnalysisMisspec = list(d_true, m_work),
+    FullMisspec     = list(d_work, m_work))
   trials <- list()
   # one seed for the four schemes: they share their random numbers
   for (s in names(schemes)) {
@@ -340,13 +370,19 @@ paper_s62 <- function(N_sim, settings, n_cores) {
 # What a unit's numbers depend on, as text
 .paper_stamp <- function(unit, N_sim, settings, code_id, source, ids, deltas) {
   s61 <- startsWith(unit, "s61_")
+  s62 <- unit == "s62"
   # not format(): it pads, and read.dcf() drops leading blanks
   num <- function(x) paste(sprintf("%.10g", x), collapse = " ")
   c(unit = unit, N_sim = as.character(N_sim), seed = as.character(settings$seed),
     theta0 = num(settings$theta0), x_L = num(settings$x_L),
     x_U = num(settings$x_U), Gamma = num(settings$Gamma),
     Delta = num(settings$Delta), window = num(settings$window),
-    m3_link = settings$m3_link, code_id = code_id, source = source,
+    m3_link = settings$m3_link, tox_link = .tox_of(settings),
+    work_eff = if (s62) .set(settings, "work_eff") else "-",
+    true_tox = if (s62) .set(settings, "true_tox") else "-",
+    true_eff = if (s62) .set(settings, "true_eff") else "-",
+    delta_sim = if (s61) num(settings$delta_sim) else "-",
+    code_id = code_id, source = source,
     ids = if (s61) num(ids) else "-", deltas = if (s61) num(deltas) else "-")
 }
 
