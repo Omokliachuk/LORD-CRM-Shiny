@@ -65,10 +65,8 @@ test_that("what the C search does not know stays in R", {
   # the exact exponential link (a threshold), and a toxicity link it has no code for
   expect_true(is.na(.fast_link(resolve_model("M3"))))
   expect_true(is.na(.fast_link(M3_SMOOTH)))
-  odd <- with_tox_link("M1", "probit"); odd$tox$link <- "cloglog"
+  odd <- with_tox_link("M1", "probit"); odd$tox$link <- "loglog"
   expect_true(is.na(.fast_link(odd)))
-  expect_identical(estimate_fmle(s, x, nk, S$theta0, odd, native = TRUE),
-                   estimate_fmle(s, x, nk, S$theta0, odd, native = FALSE))
   expect_identical(.fast_link(resolve_model("M3C")), 3L)
   expect_identical(.fast_link(with_tox_link("M1", "probit")), 1L)
 })

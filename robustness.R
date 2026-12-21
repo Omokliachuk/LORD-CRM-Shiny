@@ -25,11 +25,11 @@
 #' @param kappa    Quadratic term in the efficacy predictor
 #' @param upsilon  Quadratic term in the toxicity predictor
 #' @param p_max    Efficacy plateau, in (0, 1]
-#' @param tox_link True toxicity link; the working models always assume "logit"
+#' @param tox_link True toxicity link
 #' @return object of class "cr_truth"; its probs(x) gives an n x 3 matrix
 #'         (pi1 neutral, pi2 success, pi3 toxicity)
 make_truth <- function(theta, model = "M1", kappa = 0, upsilon = 0, p_max = 1,
-                       tox_link = c("logit", "probit", "cloglog")) {
+                       tox_link = c("logit", "probit", "cauchit", "cloglog")) {
   tox_link <- match.arg(tox_link)
   if (!is.numeric(theta) || length(theta) != 4 || !all(is.finite(theta)))
     stop("theta must be four finite numbers.")
@@ -48,10 +48,7 @@ make_truth <- function(theta, model = "M1", kappa = 0, upsilon = 0, p_max = 1,
 
   theta <- unname(as.numeric(theta))
   G_fun <- if (is.null(entry)) CR_MODELS[[model]]$G else entry$G
-  F_fun <- switch(tox_link,
-                  logit   = F_tox,
-                  probit  = stats::pnorm,
-                  cloglog = CR_MODELS[["M4"]]$G)
+  F_fun <- if (tox_link == "logit") F_tox else TOX_LINKS[[tox_link]]$F
   force(kappa); force(upsilon); force(p_max)
 
   # Same operations in the same order as generate_data() for an in-class truth,

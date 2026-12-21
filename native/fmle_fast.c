@@ -5,7 +5,7 @@
  * sum()), and the search is R's own Nelder-Mead (nmmin, the routine optim()
  * calls), so that the answer is the one estimate_fmle() gives.
  * Efficacy links: 1 logistic, 2 probit, 3 Cauchy, 4 complementary log-log;
- * toxicity links: 1 logistic, 2 probit.  Anything else stays in R.
+ * toxicity links: the same four codes.  Anything else stays in R.
  */
 #include <R.h>
 #include <Rinternals.h>
@@ -72,21 +72,43 @@ static double effWinfo(int link, double z) {
   }
 }
 
+/* The toxicity links: the same expressions as TOX_LINKS in R */
 static double toxF(int tox, double z) {
-  return tox == 1 ? plogis(z, 0, 1, 1, 0) : pnorm(z, 0, 1, 1, 0);
+  switch (tox) {
+  case 1: return plogis(z, 0, 1, 1, 0);
+  case 2: return pnorm(z, 0, 1, 1, 0);
+  case 3: return pcauchy(z, 0, 1, 1, 0);
+  default: return -expm1(-exp(z));
+  }
 }
 static double toxLogF(int tox, double z) {
-  return tox == 1 ? plogis(z, 0, 1, 1, 1) : pnorm(z, 0, 1, 1, 1);
+  switch (tox) {
+  case 1: return plogis(z, 0, 1, 1, 1);
+  case 2: return pnorm(z, 0, 1, 1, 1);
+  case 3: return pcauchy(z, 0, 1, 1, 1);
+  default: return z < -30 ? z : log(-expm1(-exp(z)));
+  }
 }
 static double toxLogFc(int tox, double z) {
-  return tox == 1 ? plogis(z, 0, 1, 0, 1) : pnorm(z, 0, 1, 0, 1);
+  switch (tox) {
+  case 1: return plogis(z, 0, 1, 0, 1);
+  case 2: return pnorm(z, 0, 1, 0, 1);
+  case 3: return pcauchy(z, 0, 1, 0, 1);
+  default: return -exp(z > 700 ? 700 : z);
+  }
 }
-/* .tox_weight() for the probit link: f^2 / (F (1 - F)), exact in the tails */
-static double probitWeight(double raw, double z) {
+static double toxf(int tox, double z, int lg) {       /* links 2, 3, 4 */
+  if (tox == 2) return dnorm(z, 0, 1, lg);
+  if (tox == 3) return dcauchy(z, 0, 1, lg);
+  double zz = z > 700 ? 700 : z;
+  return lg ? zz - exp(zz) : exp(zz - exp(zz));
+}
+/* .tox_weight() for a non-logistic link: f^2 / (F (1 - F)), exact in the tails */
+static double toxWeight(int tox, double raw, double z) {
   double Fz = raw < EPS ? EPS : (raw > TOP ? TOP : raw);
-  double f = dnorm(z, 0, 1, 0);
+  double f = toxf(tox, z, 0);
   if (raw < EPS || raw > TOP)
-    return exp(2 * dnorm(z, 0, 1, 1) - pnorm(z, 0, 1, 1, 1) - pnorm(z, 0, 1, 0, 1));
+    return exp(2 * toxf(tox, z, 1) - toxLogF(tox, z) - toxLogFc(tox, z));
   return (f * f) / (Fz * (1 - Fz));
 }
 
@@ -164,7 +186,7 @@ static double objective(int n, double *theta, void *ex) {
   }
   const double *zt = P->same ? z2 : zz2;
   for (int i = 0; i < k; i++) {
-    wt[i] = P->tox == 1 ? Fp[i] * (1 - Fp[i]) : probitWeight(Fp[i], zt[i]);
+    wt[i] = P->tox == 1 ? Fp[i] * (1 - Fp[i]) : toxWeight(P->tox, Fp[i], zt[i]);
     a[i] = P->nk[i] * we[i];
     b[i] = P->nk[i] * wt[i];
   }

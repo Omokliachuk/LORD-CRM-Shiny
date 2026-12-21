@@ -212,15 +212,38 @@ resolve_model <- function(model = "M1") {
 #' A working model whose toxicity link is not the logistic one
 #'
 #' The entry carries the link in `tox`; without it every function below uses
-#' F_tox, so "M1".."M4" mean what they always did. Probit is what the paper's
-#' functional-form study needs.
-with_tox_link <- function(model = "M1", link = c("logit", "probit")) {
+#' F_tox, so "M1".."M4" mean what they always did.
+with_tox_link <- function(model = "M1",
+                          link = c("logit", "probit", "cauchit", "cloglog")) {
   link <- match.arg(link)
   m <- resolve_model(model)
-  m$tox <- if (link == "probit")
-    list(link = "probit", F = stats::pnorm, f = stats::dnorm, q = stats::qnorm)
+  m$tox <- if (link != "logit") TOX_LINKS[[link]]
   m
 }
+
+# The toxicity links other than the logistic, named as in binomial(). The
+# complementary log-log functions have no environment of their own, so that they
+# travel to a parallel worker as they are.
+TOX_LINKS <- list(
+  probit  = list(link = "probit", F = stats::pnorm, f = stats::dnorm,
+                 q = stats::qnorm),
+  cauchit = list(link = "cauchit", F = stats::pcauchy, f = stats::dcauchy,
+                 q = stats::qcauchy),
+  cloglog = list(
+    link = "cloglog",
+    F = function(z, lower.tail = TRUE, log.p = FALSE) {
+      if (!log.p) return(if (lower.tail) -expm1(-exp(z)) else exp(-exp(z)))
+      if (!lower.tail) return(-exp(pmin.int(z, 700)))
+      ifelse(z < -30, z, log(-expm1(-exp(z))))
+    },
+    f = function(z, log = FALSE) {
+      z <- pmin.int(z, 700)
+      if (log) z - exp(z) else exp(z - exp(z))
+    },
+    q = function(p) base::log(-log1p(-p))))
+environment(TOX_LINKS$cloglog$F) <- baseenv()
+environment(TOX_LINKS$cloglog$f) <- baseenv()
+environment(TOX_LINKS$cloglog$q) <- baseenv()
 
 # Toxicity probability, quantile, hazard f/(1-F) and per-observation
 # information f^2/(F(1-F)) of a resolved model entry. The logistic branches
@@ -719,7 +742,7 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
 # options(lord.native = <folder of fmle_fast.c>); options(lord.fast = FALSE) or
 # the environment variable LORD_FAST=0 turns it off.
 .FAST <- new.env()
-.FAST_LINKS <- c("logit", "probit", "cauchit", "cloglog")
+.FAST_LINKS <- c("logit", "probit", "cauchit", "cloglog")   # codes 1-4 in C
 
 # Builds and loads the library. TRUE if the C search can be used; otherwise says
 # why, once, and the R search is used.
@@ -758,10 +781,10 @@ fast_load <- function(dir = getOption("lord.native", "native")) {
       is.na(.fast_tox(m)))
     NA_integer_ else match(m$glm_link, .FAST_LINKS)
 
-# the toxicity link: 1 logistic, 2 probit, NA anything else
+# the toxicity link, coded as the efficacy links are; NA anything else
 .fast_tox <- function(m) {
   if (is.null(m$tox)) return(1L)
-  if (identical(m$tox$link, "probit")) 2L else NA_integer_
+  match(m$tox$link, .FAST_LINKS)
 }
 
 # estimate_fmle() with the search in C: same starting points, same search
@@ -1617,8 +1640,9 @@ UNIFORM_N_DOSES <- 5
 #' @return list(x, rho, mtd), shaped like solve_dlord()'s return so callers can
 #'   treat the two designs interchangeably
 uniform_design <- function(theta_true, x_L, Gamma = 0.2, k = UNIFORM_N_DOSES,
-                           x_U = Inf) {
-  mtd <- (log(Gamma / (1 - Gamma)) - theta_true[3]) / theta_true[4]
+                           x_U = Inf, model = "M1") {
+  # only the toxicity link of `model` matters: it sets the MTD
+  mtd <- (.tox_q(resolve_model(model), Gamma) - theta_true[3]) / theta_true[4]
   # The restricted range is [x_L, min(MTD, x_U)], as for solve_dlord(); with
   # the default x_U = Inf it is [x_L, MTD].
   top <- min(mtd, x_U)
