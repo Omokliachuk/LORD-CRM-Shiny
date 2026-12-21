@@ -30,6 +30,10 @@ shiny::runApp()
 ```
 
 Missing packages are installed on first launch (`shiny_deps.R` has the list).
+The first run also builds a small C library for the likelihood search (see
+Speed); this needs a C compiler (Rtools on Windows, gcc or clang on Linux and
+macOS). If the library cannot be built the app still runs, with the same
+search written in R, which takes longer.
 
 ## Runs
 
@@ -42,8 +46,9 @@ Results are kept under `results/app/`, one folder per set of inputs, so a run
 never overwrites another and the same inputs show their results again. A step
 shows only results computed for exactly the values on screen.
 
-The default is 500 trials per scenario, which is enough to try things out. Use
-more for numbers to be reported.
+The default is 500 trials per scenario, which is enough to try things out; all
+three studies together take about 5 minutes on a laptop. Use more (the paper uses
+5,000) for numbers to be reported.
 
 ## Saved results
 
@@ -111,29 +116,53 @@ Rscript paper_figs.R --in results/mine
 
 ## Speed
 
-The penalised-likelihood search is most of the run time. `native/fmle_fast.c`
-carries it out in C, with R's own Nelder-Mead routine and distribution
-functions, in the same order of operations as the R code, so the estimates are
-the same numbers: every file of a 5,000-trial run came out byte-identical, and
-120,000 fits of random count tables on Linux (R 4.6) and the laptop's tests
-agree estimate by estimate. A fit takes about 3 ms instead of 41 ms, and the
-nine parts of the 5,000-trial run take about 20 minutes on one 8-core laptop.
+Most of a run is spent finding the maximum of the penalised likelihood. That
+search is written in C (`native/fmle_fast.c`) and called from R. It uses R's own
+Nelder-Mead routine and distribution functions and evaluates the likelihood in
+the same order of operations as the R code, so the estimates are the same
+numbers, not just close ones. `tests/testthat/test-native.R` checks this, and so
+did a complete 5,000-trial run (every file identical) and about 200,000 fits of
+random count tables on two Linux machines.
 
-The library is built with `R CMD SHLIB` the first time it is needed (a C
-compiler is required: Rtools on Windows, gcc on Linux and macOS) and is loaded on
-every worker. Where it cannot be built, or for a link it has no code for (the
-exact exponential link, a toxicity link other than logit and probit), the R
-search runs instead, with the same numbers, and a message says so once. The
-library is looked for in `native/` of the working folder (`options(lord.native
-= "<folder>")` to change); `LORD_FAST=0` in the environment, or
-`options(lord.fast = FALSE)`, turns it off. The C file is part of the
-fingerprint of a run, like the R files.
+One fit, n = 60, one core of a laptop (R 4.5.2):
+
+| Efficacy link | M1 logistic | M2 probit | M3 Cauchy | M4 negative extreme |
+|---|---|---|---|---|
+| Time per fit | 3.1 ms | 3.6 ms | 2.7 ms | 4.5 ms |
+
+Whole parts at 5,000 trials per scenario, design calculation included:
+
+| Part | 1 core (laptop) | Laptop, 14 workers | Linux server, 22 workers |
+|---|---|---|---|
+| Misspecified parameters, M3 | 16.0 min | 3.8 min | 4.7 min |
+| Misspecified parameters, M4 | – | 4.6 min | 5.0 min |
+| Misspecified parameters, M1 / M2 | – | 3.8 / 4.1 min | – |
+| Misspecified model | – | 0.9 min | – |
+| Accuracy, one model | – | 0.3 min | – |
+| All nine parts | – | 18.5 min | – |
+
+The laptop has 16 logical cores; the server has 24. With the default 500 trials
+all nine parts take about 5 minutes on the laptop, most of it the design
+calculations and the start of the workers, which do not grow with the number of
+trials.
+
+The library is built with `R CMD SHLIB` the first time it is needed and is
+loaded on every worker. For a model it has no code for (the exact exponential
+link, a toxicity link other than logit and probit) or where it cannot be built,
+the search written in R runs instead, with the same numbers, and a message says
+so once. The library is looked for in `native/` of the working folder
+(`options(lord.native = "<folder>")` to change); `LORD_FAST=0` in the
+environment, or `options(lord.fast = FALSE)`, turns it off. The C file is part
+of the fingerprint of a run, like the R files.
 
 ## Reproducibility
 
 All random numbers are drawn from the seed before estimation starts, so results
 do not depend on the number of cores. Within a scenario, MLE and FMLE use the
-same simulated trials.
+same simulated trials. The same seed gives the same numbers on the same
+machine; on another machine (another R version or compiler) the estimates of
+a very few trials, under 0.1% in the runs compared, differ in the last digits
+or occasionally by more; no failure flag changed.
 
 ## License
 
@@ -143,5 +172,5 @@ of the Software, subject to the conditions in the license file.
 
 ## Availability
 
-This is unpublished work in progress, circulated privately pending
-publication. Questions and feedback are welcome — please contact the authors.
+This is unpublished work in progress. Questions and feedback are welcome —
+please contact the authors.
