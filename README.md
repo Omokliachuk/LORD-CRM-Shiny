@@ -23,8 +23,9 @@ figures as PNG or PDF, tables as CSV or LaTeX, and all numbers of a step as CSV.
 
 ## Choosing the links
 
-The toxicity link F and the conditional efficacy link G can each be M1 logistic,
-M2 probit, M3 Cauchy or M4 complementary log-log (negative extreme value). On
+The toxicity link F and the conditional efficacy link G can each be M1 Logistic,
+M2 Probit, M3 Cauchy or M4 NegExtr (negative extreme value, also called
+complementary log-log). On
 the **Model values** tab, tick any of them in each list: every ticked F is run
 with every ticked G, and all the combinations are shown.
 
@@ -75,6 +76,22 @@ The default is 500 trials per scenario, which is enough to try things out; all
 three studies together take about 5 minutes on a laptop with the default ticks. Use more (the paper uses
 5,000) for numbers to be reported.
 
+## Checks on the inputs
+
+A message above **Run** follows the inputs as they are typed. In red, what stops
+a run: a slope that is not positive, Γ or Δ outside (0, 1), a dose range
+upside down or wider than the search range, an MTD not above the lowest dose, and
+sample sizes, trials, seed or CPU cores that are not whole numbers in range. In
+yellow, what a run can go ahead with but should be read with care: target doses
+out of the order MED ≤ OBD ≤ MTD, outside the doses under study, or an MTD
+above the highest dose.
+
+## Undo, redo and the log
+
+Every change of an input, a tick as much as a number, and every opened set is one
+step. The two arrow buttons, or Ctrl+Z and Ctrl+Y, go back and forward. The
+**App log** under them lists what happened, newest first.
+
 ## Saved results
 
 The bar at the top right holds saved results. A saved set is the data of a
@@ -83,11 +100,19 @@ is built again when the set is opened. Pick a set to open it (the inputs change 
 its inputs and the results appear at once, without a new run), or press the disk
 button to save the results of the current inputs under a name. Changing an input
 closes the set. Sets live in `saved/`, one folder each (`saved/<name>/run` and
-`saved/<name>/saved.rds`); the folder is not part of the repository.
+`saved/<name>/saved.rds`).
 
-If a set called `paper` is there, the page opens on it. To make it from the
+Two sets come with the app, both at 5,000 trials with logistic toxicity; sets you
+save yourself are not part of the repository.
+
+| Set | Ticked efficacy links | Misspecified model step |
+|---|---|---|
+| `paper` (the page opens on it) | all four | the four working models |
+| `paper - misspecified model` | logistic | the logistic/logistic working model, as in the paper |
+
+To make `paper` again from the
 output folder of `paper_sim.R` (the nine unit folders), with the paper's inputs
-(its misspecified model is the logistic/logistic pair):
+(such a folder holds the logistic/logistic working model only):
 
     source("shiny_deps.R"); source("dose_sim_v2.R"); source("robustness.R")
     source("paper_sim.R"); source("paper_figs.R"); source("shiny_run.R")
@@ -98,8 +123,8 @@ output folder of `paper_sim.R` (the nine unit folders), with the paper's inputs
 
 `app_save()` checks that the numbers in the manifests (trials, seed, model
 values, dose range) and the sample sizes in the trials are those of the inputs,
-and refuses otherwise. A set made by several machines is shown with all their
-names and R versions.
+and refuses otherwise. A saved set's manifests keep the R version and the date of each run,
+not the machine's name or the time of day.
 
 ## The M3 link
 

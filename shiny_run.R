@@ -18,10 +18,10 @@ APP_DEFAULTS <- list(
   true_tox = PAPER$true_tox, true_eff = PAPER$true_eff)
 
 # The choices of the link inputs, as the page names them
-APP_TOX <- c("M1: logistic" = "logit", "M2: probit" = "probit",
-             "M3: Cauchy" = "cauchit", "M4: cloglog" = "cloglog")
-APP_TRUE_EFF <- c("M1: logistic" = "M1", "M2: probit" = "M2",
-                  "M3: Cauchy" = "M3", "M4: cloglog" = "M4")
+APP_TOX <- c("M1: Logistic" = "logit", "M2: Probit" = "probit",
+             "M3: Cauchy" = "cauchit", "M4: NegExtr" = "cloglog")
+APP_TRUE_EFF <- c("M1: Logistic" = "M1", "M2: Probit" = "M2",
+                  "M3: Cauchy" = "M3", "M4: NegExtr" = "M4")
 APP_EFF <- APP_TRUE_EFF
 
 # The three studies behind the result steps, and the order they are run in:
@@ -160,8 +160,27 @@ app_check_nsim <- function(nsim) {
   as.integer(nsim)
 }
 
-# A reason why no run is possible at the nominal values, or NULL
-app_design_problem <- function(s) {
+app_check_cores <- function(cores) {
+  # empty means the run's own default
+  if (is.null(cores) || (length(cores) == 1 && is.na(cores)))
+    return(NA_integer_)
+  most <- parallel::detectCores()
+  if (is.na(most)) most <- Inf
+  if (length(cores) != 1 || !is.numeric(cores) || cores != round(cores) ||
+      cores < 1 || cores > most)
+    stop("CPU cores: give a whole number from 1 to ", most,
+         ", or leave it empty.", call. = FALSE)
+  as.integer(cores)
+}
+
+# The target doses at the model values under one pair of links
+.app_targets <- function(s, tox, m) {
+  key <- setNames(paper_model_keys(s), PAPER_MODELS)[[m]]
+  get_target_doses(s$theta0, s$Gamma, s$Delta, with_tox_link(key, tox))
+}
+
+# A reason why the dose range leaves nothing to design on, or NULL
+app_range_problem <- function(s, links = s$tox_link) {
   if (s$window[1] < APP_SEARCH[1] || s$window[2] > APP_SEARCH[2])
     return(paste0(
       "Estimated target doses are accepted within one dose range outside the ",
@@ -169,13 +188,79 @@ app_design_problem <- function(s) {
       format(round(s$window[2], 2)), ". Target doses are only searched from ",
       APP_SEARCH[1], " to ", APP_SEARCH[2],
       " (log-dose), the search range. Narrow the dose range."))
+  for (t in links) {
+    mtd <- .app_targets(s, t, app_models(s)[1])[["MTD"]]
+    if (!is.finite(mtd) || mtd <= s$x_L)
+      return(sprintf(paste0(
+        "The MTD%s is %.2f, not above the lowest dose (%.2f), so no dose is ",
+        "left for a design. Change \u03b83, \u03b84, \u0393 or the lowest ",
+        "dose."),
+        if (length(links) > 1) paste(" with", PF_TOX_NAME[[t]], "toxicity")
+        else "", mtd, s$x_L))
+  }
+  NULL
+}
+
+# What a run can go ahead with but should be read with care
+app_design_notes <- function(s) {
+  rows <- list()
+  for (t in s$tox_link) for (m in app_models(s))
+    rows[[paste0(m, if (length(s$tox_link) > 1)
+      paste(" with", PF_TOX_NAME[[t]], "toxicity"))]] <- .app_targets(s, t, m)
+  rows[[paste("the true links",
+              pf_link_names(paper_pair_name(s$true_tox, s$true_eff)))]] <-
+    .app_targets(s, s$true_tox, s$true_eff)
+  said <- function(n, which) paste(sprintf("%s %.2f", which,
+    rows[[n]][sub("MED", "MinED", which)]), collapse = ", ")
+
+  notes <- character(0)
+  lost <- names(rows)[vapply(rows, anyNA, logical(1))]
+  if (length(lost))
+    notes <- c(notes, paste0("A target dose could not be found for ",
+                             paste(lost, collapse = ", "), "."))
+  rows <- rows[!names(rows) %in% lost]
+
+  tol <- 1e-6
+  bad <- names(rows)[vapply(rows, function(x)
+    x[["MinED"]] > x[["OBD"]] + tol || x[["OBD"]] > x[["MTD"]] + tol,
+    logical(1))]
+  if (length(bad))
+    notes <- c(notes, paste0(
+      "MED \u2264 OBD \u2264 MTD does not hold for ",
+      paste(bad, collapse = ", "), " (", bad[1], ": ",
+      said(bad[1], c("MED", "OBD", "MTD")),
+      "). A run is still possible; read the target-dose results with care."))
+
+  mtd <- vapply(rows, function(x) x[["MTD"]], numeric(1))
+  high <- unique(sprintf("%.2f", mtd[mtd > s$x_U]))
+  if (length(high))
+    notes <- c(notes, sprintf(
+      "The MTD (%s) is above the highest dose (%.2f), so no design dose reaches it.",
+      paste(high, collapse = ", "), s$x_U))
+
+  out <- unlist(lapply(names(rows), function(n) {
+    x <- rows[[n]][c("MinED", "OBD")]
+    which <- c("MED", "OBD")[x < s$x_L | x > s$x_U]
+    if (length(which)) paste0(n, ": ", said(n, which))
+  }))
+  if (length(out))
+    notes <- c(notes, paste0("Target doses outside the doses under study \u2014 ",
+                             paste(out, collapse = "; "), "."))
+  notes
+}
+
+# A reason why no run is possible at the nominal values, or NULL
+app_design_problem <- function(s) {
+  why <- app_range_problem(s, unique(c(s$tox_link, s$true_tox)))
+  if (!is.null(why)) return(why)
   keys <- setNames(paper_model_keys(s), PAPER_MODELS)
   models <- list()
   for (t in s$tox_link) for (m in app_models(s))
     models[[paste0(m, if (length(s$tox_link) > 1)
-      paste(" with", PAPER_LINK_NAMES[[t]], "toxicity"))]] <-
+      paste(" with", PF_TOX_NAME[[t]], "toxicity"))]] <-
       with_tox_link(keys[[m]], t)
-  models[[paste("the true links", paper_pair_name(s$true_tox, s$true_eff))]] <-
+  models[[paste("the true links",
+               pf_link_names(paper_pair_name(s$true_tox, s$true_eff)))]] <-
     with_tox_link(keys[[s$true_eff]], s$true_tox)
   bad <- names(models)[vapply(models, function(m)
     is.null(.paper_lord_or_null(s$theta0, m, s)), logical(1))]
@@ -327,7 +412,7 @@ app_progress <- function(lines, units = APP_UNITS, tox = NULL) {
     else paste0("Misspecified parameters, model ", sub("s61_", "", unit))
   }
   if (!is.null(tox))
-    now <- paste0(now, ", ", PAPER_LINK_NAMES[[tox[done + 1]]], " toxicity")
+    now <- paste0(now, ", ", PF_TOX_NAME[[tox[done + 1]]], " toxicity")
   paste0(count, " Now: ", now, ".")
 }
 
@@ -479,6 +564,20 @@ app_data_matches <- function(plan, s, nsim) {
   else plan$unit[i]
 }
 
+# A saved set may be passed on: its manifests keep the R version and the date,
+# not the machine's name or the time of day with its time zone
+app_anonymise <- function(dir) {
+  for (f in list.files(dir, "^manifest\\.dcf$", recursive = TRUE,
+                       full.names = TRUE)) {
+    m <- read.dcf(f)
+    if ("host" %in% colnames(m)) m[, "host"] <- "not recorded"
+    for (k in intersect(c("started", "finished"), colnames(m)))
+      m[, k] <- substr(m[, k], 1, 10)
+    write.dcf(m, f)
+  }
+  invisible(dir)
+}
+
 app_save <- function(name, plan, s, nsim, root = app_saved_root(),
                      overwrite = FALSE) {
   name <- app_save_name(name)
@@ -502,6 +601,7 @@ app_save <- function(name, plan, s, nsim, root = app_saved_root(),
     file.copy(file.path(rows$dir[i], rows$unit[i]), to, recursive = TRUE)
   }, logical(1))
   if (!all(ok)) stop("The results could not be copied.", call. = FALSE)
+  app_anonymise(tmp)
   saveRDS(list(name = name, inputs = app_inputs_of(s, nsim), nsim = nsim,
                saved = Sys.time()), file.path(tmp, "saved.rds"))
   unlink(target, recursive = TRUE)
@@ -568,18 +668,56 @@ app_open <- function(name, saved_root = app_saved_root(),
   inp
 }
 
-# What made the data of a selection, in one sentence
+# What the page says of the results shown. The machines, versions and times stay
+# in the manifests of the set.
 app_saved_info <- function(plan) {
   rows <- app_ready(plan)
-  m <- lapply(seq_len(nrow(rows)), function(i)
-    .app_manifest(rows$dir[i], rows$unit[i]))
-  pick <- function(k) unique(vapply(m, function(x) x[[k]], ""))
-  fin <- sort(vapply(m, function(x) x$finished, ""))
-  sprintf("%s trials per scenario. Code %s; run on %s with %s; finished %s.",
-          pick("N_sim")[1], paste(pick("code_id"), collapse = ", "),
-          paste(pick("host"), collapse = ", "),
-          paste("R", paste(sub("^R version ([0-9.]+).*", "\\1", pick("r_version")),
-                           collapse = ", ")),
-          if (fin[1] == fin[length(fin)]) fin[1]
-          else paste(fin[1], "to", fin[length(fin)]))
+  n <- .app_manifest(rows$dir[1], rows$unit[1])$N_sim
+  sprintf("%s trials per scenario.", n)
 }
+
+# ---- history and log ----------------------------------------------------------
+# Undo and redo over the inputs. record() takes the inputs one action changed;
+# step() returns the inputs to set, or NULL when there is nothing left.
+app_history <- function(max = 100) {
+  past <- list(); future <- list(); now <- list()
+  differs <- function(a, b, keys) keys[vapply(keys, function(k)
+    !identical(as.character(a[[k]]), as.character(b[[k]])), logical(1))]
+  list(
+    record = function(values) {
+      fresh <- setdiff(names(values), names(now))
+      now[fresh] <<- values[fresh]
+      if (!length(differs(now, values, names(values)))) return(FALSE)
+      past <<- utils::head(c(list(now), past), max)
+      future <<- list()
+      now[names(values)] <<- values
+      TRUE
+    },
+    step = function(direction) {
+      from <- if (direction == "undo") past else future
+      if (!length(from)) return(NULL)
+      target <- from[[1]]
+      if (direction == "undo") {
+        past <<- past[-1]
+        future <<- c(list(now), future)
+      } else {
+        future <<- future[-1]
+        past <<- c(list(now), past)
+      }
+      changed <- differs(now, target, names(target))
+      now <<- target
+      target[changed]
+    },
+    clear = function() { past <<- list(); future <<- list() })
+}
+
+# "M1-M4", or "M1, M3"
+.app_range <- function(i) {
+  if (length(i) > 2 && all(diff(i) == 1))
+    return(paste0("M", i[1], "\u2013M", i[length(i)]))
+  paste0("M", i, collapse = ", ")
+}
+
+app_said_links <- function(s)
+  paste("efficacy", .app_range(match(s$eff, APP_EFF)), "\u00d7 toxicity",
+        .app_range(match(s$tox_link, APP_TOX)))

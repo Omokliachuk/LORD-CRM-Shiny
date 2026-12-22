@@ -53,7 +53,7 @@ test_that("nominal values without a design are refused, naming the model", {
   expect_null(app_design_problem(app_settings(base_in)))
   # the MTD below the lowest dose leaves every model without a design
   expect_match(app_design_problem(app_settings(with_in(theta3 = 2))),
-               "M1, M2, M3, M4")
+               "not above the lowest dose")
   # the original exponential link, when asked for, has the threshold problem
   s <- app_settings(with_in(theta1 = -0.5))
   expect_null(app_design_problem(s))
@@ -84,7 +84,7 @@ test_that("the page has the four steps and no wording from a manuscript", {
     expect_match(text, step, fixed = TRUE)
   expect_false(grepl("Paper|Section|Figure|Table [0-9]|Simulator", text))
   expect_false(grepl("wrong", text, ignore.case = TRUE))
-  expect_false(grepl("Scenario|Undo|Redo|report", text))
+  expect_false(grepl("Scenario|report", text))
 })
 
 test_that("every figure and table has a sub-tab of its own", {
@@ -280,7 +280,7 @@ test_that("tables have readable headings on screen", {
     txt <- unlist(t[!num])
     expect_false(any(grepl("theta|X_R|_", txt)), label = paste(k, "text"))
   }
-  expect_true("Working: logit/logit at \u03b80" %in%
+  expect_true("Working: Logistic/Logistic at \u03b80" %in%
                 table_display("table3a", raw$table3a)$Model)
   expect_true("Pr(accepted)" %in% names(table_display("table4", raw$table4)))
   expect_true("D-eff. M1" %in% names(table_display("table2", raw$table2)))
@@ -335,8 +335,10 @@ test_that("results are saved as data, listed, and opened again", {
   # one misspecified-model pair of the four was computed, and is what is kept
   opened <- app_plan(fresh, app_settings(inp), inp$nsim)
   expect_identical(unname(app_done(opened)), c(TRUE, FALSE, TRUE))
-  expect_identical(readLines(file.path(there[["s5"]], "s5_M1", "manifest.dcf")),
-                   readLines(file.path(dir[["s5"]], "s5_M1", "manifest.dcf")))
+  # the same manifest, less the machine's name and the times of day
+  kept <- function(d) grep("^(host|started|finished):", invert = TRUE,
+    readLines(file.path(d[["s5"]], "s5_M1", "manifest.dcf")), value = TRUE)
+  expect_identical(kept(there), kept(dir))
   expect_no_error(app_open("small run", saved, fresh))   # again: nothing breaks
   expect_error(app_open("nothing", saved, fresh), "no saved")
 })
@@ -351,12 +353,9 @@ test_that("results that do not belong to their inputs are refused", {
                         saved), "do not match")
 })
 
-test_that("a saved set says what made it", {
+test_that("a saved set is described without the machine that made it", {
   info <- app_saved_info(app_plan(root, app_settings(small), 20))
-  expect_match(info, "20 trials")
-  expect_match(info, APP_CODE_ID)
-  expect_match(info, "with R [0-9]+\\.[0-9]+")
-  expect_match(info, Sys.info()[["nodename"]], fixed = TRUE)
+  expect_identical(info, "20 trials per scenario.")
 })
 
 test_that("the page has the saved-results bar", {
@@ -457,7 +456,7 @@ test_that("the misspecified model shows the pairs it has and names the rest", {
     do.call(session$setInputs, small)
     session$elapse(3000)
     expect_true(!is.null(output$fig8$src))
-    expect_match(output$s62_note$html, "Not computed yet: logit/probit")
+    expect_match(output$s62_note$html, "Not computed yet: Logistic/Probit")
   })
 })
 
@@ -504,7 +503,7 @@ test_that("a background run of several links: every combination, shown together"
   expect_length(unique(paste(s62$tox, s62$working)), 4)
 
   t3 <- table3(d$s62)
-  expect_identical(t3$models$model[1], "Truth: cloglog/cloglog")
+  expect_identical(t3$models$model[1], "Truth: NegExtr/NegExtr")
   expect_identical(sum(startsWith(t3$models$model, "Truth")), 1L)
   expect_identical(nrow(t3$models), 9L)           # the truth, two rows a pair
   expect_identical(sum(startsWith(t3$designs$design, "Oracle")), 1L)
@@ -512,7 +511,7 @@ test_that("a background run of several links: every combination, shown together"
   expect_false(anyDuplicated(t3$designs$design) > 0)
   t2 <- table2(d$s61)
   t4 <- table4(d$s62)
-  expect_setequal(t2$tox, c("logit", "Cauchy"))
+  expect_setequal(t2$tox, c("Logistic", "Cauchy"))
   expect_length(unique(t4$working), 4)
   for (k in c("table2", "table3a", "table3b", "table4")) {
     raw <- switch(k, table2 = t2, table3a = t3$models, table3b = t3$designs,
@@ -540,4 +539,177 @@ test_that("a background run of several links: every combination, shown together"
   expect_identical(inp$tox_link, c("logit", "cauchit"))
   again <- withr::with_dir("../..", app_plan(fresh, app_settings(inp), 4))
   expect_true(all(app_done(again)))
+})
+
+# ---- the size of the design pictures ------------------------------------------
+# height in inches of a downloaded PNG (200 dpi), from its header
+png_height <- function(file)
+  sum(as.integer(readBin(file, "raw", 24)[21:24]) * 256^(3:0)) / 200
+
+test_that("the design pictures are half as high for two efficacy links only", {
+  withr::local_options(lord.results = withr::local_tempdir())
+  testServer(appServer, {
+    do.call(session$setInputs, base_in)
+    session$elapse(1500)
+    expect_equal(png_height(output$fig1_png), 10)
+    session$setInputs(eff = c("M1", "M4"))
+    session$elapse(1500)
+    expect_equal(png_height(output$fig1_png), 5)
+    expect_equal(png_height(output$fig2_png), 5)
+    session$setInputs(eff = "M1")
+    session$elapse(1500)
+    expect_equal(png_height(output$fig1_png), 10)
+    session$setInputs(eff = c("M1", "M2", "M4"), tox_link = c("logit", "cauchit"))
+    session$elapse(1500)
+    expect_equal(png_height(output$fig1_png), 20)
+  })
+})
+
+# ---- the saved sets that come with the app --------------------------------------
+test_that("the shipped sets open complete", {
+  shipped <- normalizePath("../../saved")
+  ticks <- list("paper" = paste0("M", 1:4), "paper - misspecified model" = "M1")
+  for (name in names(ticks)) {
+    fresh <- withr::local_tempdir()
+    inp <- withr::with_dir("../..", app_open(name, shipped, fresh))
+    expect_identical(inp$eff, ticks[[name]], label = name)
+    expect_identical(inp$tox_link, "logit", label = name)
+    expect_identical(inp$nsim, 5000L, label = name)
+    plan <- withr::with_dir("../..", app_plan(fresh, app_settings(inp), 5000))
+    expect_true(all(app_done(plan)), label = name)
+  }
+  expect_identical(app_saved_list(shipped)$name[1], "paper")
+})
+
+test_that("every link has one name, capitalised, wherever it is shown", {
+  names <- c("M1: Logistic", "M2: Probit", "M3: Cauchy", "M4: NegExtr")
+  expect_identical(base::names(APP_TOX), names)
+  expect_identical(base::names(APP_TRUE_EFF), names)
+  # figures spell the fourth one out
+  long <- sub("NegExtr", "Negative Extreme", names)
+  expect_identical(unname(PF_MODEL_LABEL), long)
+  expect_identical(.model_facet("M4"), "M4: Negative Extreme")
+  expect_identical(unname(PF_TOX_NAME), sub(".*: ", "", names))
+  expect_identical(unname(PF_TOX_STRIP),
+                   paste("Toxicity:", sub(".*: ", "", long)))
+  expect_identical(pf_link_names("Working: cauchy/cloglog at theta0"),
+                   "Working: Cauchy/NegExtr at theta0")
+})
+
+# ---- checks on the inputs -----------------------------------------------------
+settings_with <- function(...) app_settings(modifyList(base_in, list(...)))
+
+test_that("the paper's inputs raise no note, with any links", {
+  s <- settings_with(tox_link = unname(APP_TOX))
+  expect_null(app_range_problem(s))
+  expect_identical(app_design_notes(s), character(0))
+})
+
+test_that("an MTD at or below the lowest dose is named as the reason", {
+  s <- settings_with(theta3 = 0)
+  expect_match(app_range_problem(s), "MTD is -1.39, not above the lowest dose")
+  expect_match(app_design_problem(s), "not above the lowest dose")
+})
+
+test_that("a dose range wider than the search range is a range problem", {
+  expect_match(app_range_problem(settings_with(x_L = -40, x_U = 40)),
+               "search range")
+})
+
+test_that("target doses out of order or outside the doses are noted", {
+  n <- app_design_notes(settings_with(theta1 = -6))
+  expect_match(n, "MED \u2264 OBD \u2264 MTD does not hold", all = FALSE)
+  n <- app_design_notes(settings_with(theta3 = -10))
+  expect_match(n, "MTD \\(8.61, 9.16\\) is above the highest dose \\(5.77\\)",
+               all = FALSE)
+  n <- app_design_notes(settings_with(theta4 = 0.01))
+  expect_match(n, "outside the doses under study.*OBD 15.54", all = FALSE)
+})
+
+test_that("CPU cores are a whole number the machine has, or empty", {
+  expect_identical(app_check_cores(NA), NA_integer_)
+  expect_identical(app_check_cores(1), 1L)
+  for (bad in list(0, -3, 2.5, 1e6))
+    expect_error(app_check_cores(bad), "CPU cores")
+})
+
+test_that("the page says at once what is wrong or doubtful in the inputs", {
+  withr::local_options(lord.results = withr::local_tempdir())
+  testServer(appServer, {
+    said <- function() {
+      session$elapse(1500)
+      paste(as.character(output$input_notes$html), collapse = "")
+    }
+    do.call(session$setInputs, base_in)
+    expect_false(grepl("alert", said()))
+    session$setInputs(theta1 = -6)
+    expect_match(said(), "alert-warning.*does not hold")
+    session$setInputs(theta1 = base_in$theta1, theta2 = -1)
+    expect_match(said(), "alert-danger.*must be positive")
+    session$setInputs(theta2 = base_in$theta2, nsim = 0)
+    expect_match(said(), "number of trials")
+  })
+})
+
+# ---- undo, redo and the log ---------------------------------------------------
+test_that("each change is one step back, a tick as much as a number", {
+  h <- app_history()
+  h$record(list(theta1 = 1))
+  h$record(list(eff = c("M1", "M2")))
+  expect_false(h$record(list(theta1 = 1)))             # nothing new
+  h$record(list(eff = "M1"))
+  h$record(list(theta1 = 2))
+  expect_identical(h$step("undo"), list(theta1 = 1))
+  expect_identical(h$step("undo"), list(eff = c("M1", "M2")))
+  expect_null(h$step("undo"))
+  expect_identical(h$step("redo"), list(eff = "M1"))
+  h$record(list(theta1 = 3))                           # a new edit ends redo
+  expect_null(h$step("redo"))
+})
+
+test_that("unticking everything, and several inputs at once, are one step", {
+  h <- app_history()
+  h$record(list(eff = "M1", nsim = 500))
+  h$record(list(eff = NULL))
+  expect_identical(h$step("undo"), list(eff = "M1"))
+  h$record(list(eff = c("M1", "M4"), nsim = 5000L))    # a set opened
+  expect_identical(h$step("undo"), list(eff = "M1", nsim = 500))
+})
+
+test_that("links are written as ranges", {
+  s <- settings_with(eff = paste0("M", 1:4))
+  expect_identical(app_said_links(s), "efficacy M1\u2013M4 \u00d7 toxicity M1")
+  s <- settings_with(eff = c("M1", "M3"), tox_link = c("cauchit", "cloglog"))
+  expect_identical(app_said_links(s), "efficacy M1, M3 \u00d7 toxicity M3, M4")
+})
+
+test_that("the page names no machine, and keeps a log of what happened", {
+  withr::local_options(lord.results = withr::local_tempdir())
+  testServer(appServer, {
+    text <- function(x) paste(as.character(x$html), collapse = "")
+    do.call(session$setInputs, base_in)
+    session$elapse(1500)
+    expect_match(text(output$app_log), "Starting up")
+    expect_match(text(output$app_log), "No results yet")
+    session$setInputs(undo = 1)
+    expect_match(text(output$app_log), "Nothing to undo")
+    session$setInputs(theta1 = 1)
+    session$elapse(1500)
+    session$setInputs(undo = 2)
+    expect_match(text(output$app_log), "Undone: \u03b81")
+  })
+})
+
+test_that("a saved set carries no machine name and no time of day", {
+  saved <- withr::local_tempdir()
+  app_save("a", app_plan(root, app_settings(small), 20), app_settings(small),
+           20, saved)
+  files <- list.files(saved, "manifest\\.dcf$", recursive = TRUE, full.names = TRUE)
+  expect_gt(length(files), 0)
+  for (f in files) {
+    m <- read.dcf(f)
+    expect_identical(unname(m[1, "host"]), "not recorded")
+    expect_match(m[1, "finished"], "^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    expect_match(m[1, "r_version"], "^R version")
+  }
 })

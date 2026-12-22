@@ -75,3 +75,12 @@ docs/*
 !fmle_fast.R
 !native/
 !native/fmle_fast.c
+
+# The two saved result sets that come with the app; sets a user saves stay local
+!saved/
+saved/*
+!saved/paper/
+!saved/paper/**
+!saved/paper - misspecified model/
+!saved/paper - misspecified model/**
+

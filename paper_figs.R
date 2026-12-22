@@ -11,7 +11,7 @@
 
 PF_MODELS <- c("M1", "M2", "M3", "M4")
 PF_MODEL_LABEL <- c(M1 = "M1: Logistic", M2 = "M2: Probit",
-                    M3 = "M3: Cauchy", M4 = "M4: Negative extreme")
+                    M3 = "M3: Cauchy", M4 = "M4: Negative Extreme")
 # the panel labels of a run: M3 is named after the link that run used
 pf_model_labels <- function(d) {
   lab <- PF_MODEL_LABEL
@@ -24,7 +24,20 @@ pf_model_labels <- function(d) {
                     names(lab))
   lab
 }
-PF_TOX_LABEL <- c(probit = "probit", cauchit = "Cauchy", cloglog = "cloglog")
+# figures spell the name out; menus and tables use the short "NegExtr"
+PF_TOX_LABEL <- c(probit = "Probit", cauchit = "Cauchy",
+                  cloglog = "Negative Extreme")
+
+# The units write a link pair in lower case ("logit/cloglog"); shown, each link
+# goes by the same name as its model
+pf_link_names <- function(x) {
+  map <- c(logit = "Logistic", probit = "Probit", cauchy = "Cauchy",
+           cloglog = "NegExtr")
+  for (k in names(map))
+    x <- gsub(paste0("(?<![A-Za-z])", k, "(?![A-Za-z])"), map[[k]], x,
+              perl = TRUE)
+  x
+}
 PF_SCHEME <- c(Oracle = "Oracle", DesignMisspec = "Misspecified design only",
                AnalysisMisspec = "Misspecified analysis only",
                FullMisspec = "Misspecified design and analysis")
@@ -116,6 +129,12 @@ relative_efficiency <- function(oracle, other, target, truth) {
   utils::read.csv(f, stringsAsFactors = FALSE)
 }
 
+.pf_models <- function(dir) {
+  m <- .pf_read(dir, "s62", "models.csv")
+  m$model <- pf_link_names(m$model)
+  m
+}
+
 # `parts` picks the studies to read, so that a finished one can be shown while
 # the others are still running
 load_paper <- function(dir, parts = c("s5", "s61", "s62"), models = PF_MODELS) {
@@ -155,7 +174,7 @@ load_paper <- function(dir, parts = c("s5", "s61", "s62"), models = PF_MODELS) {
               efficiency = .pf_read(dir, u, "efficiency.csv"))
        }),
        s62 = if ("s62" %in% parts) list(trials = .pf_read(dir, "s62", "trials.csv"),
-                  models = .pf_read(dir, "s62", "models.csv"),
+                  models = .pf_models(dir),
                   designs = .pf_read(dir, "s62", "designs.csv"),
                   efficiency = .pf_read(dir, "s62", "efficiency.csv")))
 }
@@ -195,10 +214,11 @@ load_cells <- function(rows) {
   r
 }
 
-PF_TOX_NAME  <- c(logit = "logit", probit = "probit", cauchit = "Cauchy",
-                  cloglog = "cloglog")
-PF_TOX_STRIP <- c(logit = "Toxicity: logistic", probit = "Toxicity: probit",
-                  cauchit = "Toxicity: Cauchy", cloglog = "Toxicity: cloglog")
+PF_TOX_NAME  <- c(logit = "Logistic", probit = "Probit", cauchit = "Cauchy",
+                  cloglog = "NegExtr")
+PF_TOX_STRIP <- setNames(
+  paste("Toxicity:", sub("NegExtr", "Negative Extreme", PF_TOX_NAME)),
+  names(PF_TOX_NAME))
 
 # the toxicity panels of a summary, or NULL when there is one link only
 .pf_tox_panel <- function(tox)
@@ -504,7 +524,7 @@ tex_table3a <- function(m) {
 
 tex_table3b <- function(des) {
   pairs <- attr(des, "pairs")
-  if (is.null(pairs)) pairs <- c("probit/probit", "logit/logit")
+  if (is.null(pairs)) pairs <- c("Probit/Probit", "Logistic/Logistic")
   label <- if (nrow(des) == 4)
     c(paste0("Oracle D-LORD (", pairs[1], ")"),
       paste0("Working D-LORD (", pairs[2], ")"),

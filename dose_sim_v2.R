@@ -127,7 +127,7 @@ CR_MODELS <- list(
     # Shortened from "Negative extreme value": this label is the facet strip in
     # every four-panel figure, and in a four-across grid the full name is wider
     # than the panel.
-    label    = "Negative extreme",
+    label    = "Negative Extreme",
     G        = function(z) 1 - exp(-exp(z)),
     g        = function(z) ifelse(z > 700, 0, exp(z) * exp(-exp(z))),
     glm_link = "cloglog",

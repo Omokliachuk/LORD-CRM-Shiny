@@ -32,11 +32,75 @@ APP_INPUTS <- c("theta1", "theta2", "theta3", "theta4", "Gamma", "Delta",
                 "nsim", "seed", "deltas", "delta_sim", "true_tox", "true_eff")
 APP_DESIGN_INPUTS <- APP_INPUTS[1:10]
 
+# how the log names an input
+APP_INPUT_NAMES <- c(
+  theta1 = "\u03b81", theta2 = "\u03b82", theta3 = "\u03b83",
+  theta4 = "\u03b84", Gamma = "\u0393", Delta = "\u0394",
+  x_L = "lowest log-dose", x_U = "highest log-dose",
+  tox_link = "toxicity links", eff = "efficacy links", n_acc = "sample sizes",
+  n_par = "sample size, misspecified parameters",
+  n_mod = "sample sizes, misspecified model", nsim = "trials per scenario",
+  seed = "random seed", deltas = "\u03b4 for D-efficiency",
+  delta_sim = "\u03b4 for simulated trials", true_tox = "true toxicity link",
+  true_eff = "true efficacy link", cores = "CPU cores")
+
 appServer <- function(input, output, session) {
 
   typed <- shiny::reactive(setNames(lapply(APP_INPUTS, function(k) input[[k]]),
                                     APP_INPUTS))
   values <- shiny::debounce(typed, 800)
+
+  # ---- log ------------------------------------------------------------------
+  entries <- shiny::reactiveVal(character(0))
+  note <- function(text, type = "message", toast = TRUE) {
+    entries(utils::tail(c(shiny::isolate(entries()),
+                          paste(format(Sys.time(), "%H:%M:%S"), text)), 100))
+    if (toast)
+      shiny::showNotification(text, type = type,
+                              duration = if (type == "error") 15 else 5)
+  }
+  output$app_log <- shiny::renderUI(lapply(rev(entries()), shiny::div))
+  starting <- TRUE
+  running <- FALSE
+  last_state <- ""
+  shiny::isolate(note("Starting up.", toast = FALSE))
+
+  # ---- undo and redo ----------------------------------------------------------
+  history <- app_history()
+  set_inputs <- function(inp) {
+    for (k in names(inp)) {
+      v <- inp[[k]]
+      if (k %in% c("tox_link", "eff"))
+        shiny::updateCheckboxGroupInput(session, k, selected =
+          if (length(v)) v else character(0))
+      else if (k %in% c("true_tox", "true_eff"))
+        shiny::updateSelectInput(session, k, selected = v)
+      else if (k %in% c("n_acc", "n_mod", "deltas"))
+        shiny::updateTextInput(session, k, value = v)
+      else if (k %in% c(APP_INPUTS, "cores"))
+        shiny::updateNumericInput(session, k, value = v)
+    }
+  }
+  lapply(c(APP_INPUTS, "cores"), function(k) {
+    # a tick or a choice is a step at once; typing, when it pauses
+    value <- shiny::reactive(input[[k]])
+    if (!k %in% c("tox_link", "eff", "true_tox", "true_eff"))
+      value <- shiny::debounce(value, 600)
+    shiny::observeEvent(value(), history$record(setNames(list(value()), k)),
+                        ignoreNULL = FALSE)
+  })
+  go <- function(direction) {
+    x <- history$step(direction)
+    if (is.null(x)) return(note(paste0("Nothing to ", direction, "."),
+                                "warning"))
+    set_inputs(x)
+    note(paste0(if (direction == "undo") "Undone: " else "Redone: ",
+                paste(APP_INPUT_NAMES[names(x)], collapse = ", "), "."))
+  }
+  shiny::observeEvent(input$undo, go("undo"))
+  shiny::observeEvent(input$redo, go("redo"))
+  shiny::observeEvent(input$undo_key, go("undo"))
+  shiny::observeEvent(input$redo_key, go("redo"))
 
   # ---- design: from the inputs at once --------------------------------------
   # reactiveVal, so that changing the number of trials does not redraw these
@@ -51,6 +115,8 @@ appServer <- function(input, output, session) {
                   error = function(e) e)
     if (inherits(s, "error"))
       shiny::validate(shiny::need(FALSE, conditionMessage(s)))
+    why <- app_range_problem(s)
+    if (!is.null(why)) shiny::validate(shiny::need(FALSE, why))
     list(s = s, d = setNames(lapply(s$tox_link, function(t) app_designs(s, t)),
                              s$tox_link))
   })
@@ -134,7 +200,8 @@ appServer <- function(input, output, session) {
                            app_note_model))),
       if (NROW(left)) paste0(
         "Not computed yet: ",
-        paste(mapply(paper_pair_name, left$tox, left$eff), collapse = ", "),
+        paste(pf_link_names(mapply(paper_pair_name, left$tox, left$eff)),
+              collapse = ", "),
         " (working toxicity/efficacy). Press Run.")))
   })
 
@@ -168,8 +235,12 @@ appServer <- function(input, output, session) {
   # The printed size in inches. Further toxicity links add rows.
   size <- function(key) {
     f <- APP_FIGURES[[key]]
-    if (key %in% c("fig1", "fig2"))
-      return(c(f$w, f$h * length(design()$s$tox_link)))
+    # two efficacy links sit side by side and need half the height
+    if (key %in% c("fig1", "fig2")) {
+      x <- design()
+      part <- if (length(x$d[[1]]) == 2) 0.5 else 1
+      return(c(f$w, f$h * part * length(x$s$tox_link)))
+    }
     rows <- keys[[if (key == "fig8") "s62" else
                   if (key %in% c("fig6", "fig7")) "s61" else "s5"]]()
     ntox <- length(unique(rows$tox))
@@ -269,17 +340,18 @@ appServer <- function(input, output, session) {
     name <- input$saved_sel
     if (is.null(name) || identical(name, "---")) return()
     tryCatch({
+      note(sprintf("Loading saved results \u201c%s\u201d...", name),
+           toast = FALSE)
       inp <- app_open(name)
-      opened(links_of(app_settings(inp), inp$nsim))
-      for (k in c("theta1", "theta2", "theta3", "theta4", "Gamma", "Delta",
-                  "x_L", "x_U", "n_par", "nsim", "seed", "delta_sim"))
-        shiny::updateNumericInput(session, k, value = inp[[k]])
-      for (k in c("n_acc", "n_mod", "deltas"))
-        shiny::updateTextInput(session, k, value = inp[[k]])
-      for (k in c("tox_link", "eff"))
-        shiny::updateCheckboxGroupInput(session, k, selected = inp[[k]])
-      for (k in c("true_tox", "true_eff"))
-        shiny::updateSelectInput(session, k, selected = inp[[k]])
+      s <- app_settings(inp)
+      opened(links_of(s, inp$nsim))
+      history$record(inp[intersect(names(inp), APP_INPUTS)])
+      # the set the page starts on is where the history begins
+      if (starting) history$clear()
+      starting <<- FALSE
+      set_inputs(inp)
+      note(sprintf("Loaded results \u201c%s\u201d: %d trials per scenario, %s.",
+                   name, as.integer(inp$nsim), app_said_links(s)))
     }, error = function(e) say(conditionMessage(e)))
   })
   # Inputs that no longer lead to the opened results: no saved set is open.
@@ -292,8 +364,10 @@ appServer <- function(input, output, session) {
     if (is.null(was) || identical(input$saved_sel, "---")) return()
     now <- if (!is.null(x$s)) links_of(x$s, x$nsim)
     if (is.null(now) || !identical(now$rest, was$rest) ||
-        !all(now$tox %in% was$tox) || !all(now$eff %in% was$eff))
+        !all(now$tox %in% was$tox) || !all(now$eff %in% was$eff)) {
+      note("Inputs changed; the saved set is closed.", toast = FALSE)
       shiny::updateSelectInput(session, "saved_sel", selected = "---")
+    }
   }, ignoreInit = TRUE)
 
   shiny::observeEvent(input$saved_save, {
@@ -317,12 +391,13 @@ appServer <- function(input, output, session) {
       shiny::removeModal()
       opened(links_of(x$s, x$nsim))
       refresh_saved(app_save_name(input$saved_name))
+      note(sprintf("Saved results as \u201c%s\u201d.",
+                   app_save_name(input$saved_name)))
     }, error = function(e) say(conditionMessage(e)))
   })
 
   # ---- running --------------------------------------------------------------
-  say <- function(text) shiny::showNotification(text, type = "error",
-                                                duration = 15)
+  say <- function(text) note(text, "error")
   shiny::observeEvent(input$run, {
     tryCatch({
       v <- typed()
@@ -330,10 +405,68 @@ appServer <- function(input, output, session) {
       nsim <- app_check_nsim(v$nsim)
       why <- app_design_problem(s)
       if (!is.null(why)) stop(why, call. = FALSE)
-      app_start(app_root(), s, nsim, input$cores)
+      app_start(app_root(), s, nsim, app_check_cores(input$cores))
+      running <<- TRUE
+      note(sprintf("Run started: %d trials per scenario, %s.", nsim,
+                   app_said_links(s)))
     }, error = function(e) say(conditionMessage(e)))
   })
-  shiny::observeEvent(input$stop, app_stop())
+  shiny::observeEvent(input$stop, {
+    if (!app_running()) return()
+    app_stop()
+    running <<- FALSE
+    note("Run stopped.", "warning")
+  })
+
+  # says once how a run ended
+  shiny::observe({
+    shiny::invalidateLater(2000)
+    if (!running || app_running()) return()
+    running <<- FALSE
+    if (identical(APP_JOBS$current$proc$get_exit_status(), 0L))
+      note("Simulation complete.")
+    else note("The run stopped before the end.", "error")
+  })
+
+  # what there is for the inputs, said when it changes
+  shiny::observeEvent(current(), {
+    x <- current()
+    if (is.null(x$s) || !is.null(x$problem)) return()
+    # the page is about to open the set it starts on
+    if (starting && "paper" %in% app_saved_list()$name) return()
+    done <- app_done(x$plan)
+    text <- if (all(done))
+      sprintf("Results ready: %d trials per scenario, %s.", x$nsim,
+              app_said_links(x$s))
+    else if (any(done))
+      sprintf("Some results are ready for %s. Press Run to finish.",
+              app_said_links(x$s))
+    else sprintf("No results yet for %s. Press Run.", app_said_links(x$s))
+    if (identical(text, last_state)) return()
+    last_state <<- text
+    # an opened set has just said what it holds
+    if (!identical(input$saved_sel, "---") && !is.null(opened())) return()
+    note(text)
+  })
+
+  # said under the inputs as they are typed, whichever result tab is open
+  output$input_notes <- shiny::renderUI({
+    v <- values()
+    box <- function(kind, text)
+      shiny::div(class = paste("alert", kind), lapply(text, shiny::p))
+    s <- tryCatch({
+      s <- app_settings(v)
+      app_check_nsim(v$nsim)
+      app_check_cores(input$cores)
+      why <- app_range_problem(s, unique(c(s$tox_link, s$true_tox)))
+      if (!is.null(why)) stop(why, call. = FALSE)
+      s
+    }, error = function(e) e)
+    if (inherits(s, "error"))
+      return(box("alert-danger", conditionMessage(s)))
+    notes <- app_design_notes(s)
+    if (length(notes)) box("alert-warning", notes)
+  })
 
   output$run_status <- shiny::renderUI({
     shiny::invalidateLater(2000)

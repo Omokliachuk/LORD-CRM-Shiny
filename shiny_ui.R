@@ -84,8 +84,25 @@
                                    icon = shiny::icon("arrows-rotate"),
                                    title = "Look in the saved folder again")))
 
+# Ctrl+Z and Ctrl+Y step through the inputs, also from inside a number field,
+# where the browser would otherwise undo the typing alone
+.ui_keys_js <- "
+document.addEventListener('keydown', function(e) {
+  if (!(e.ctrlKey || e.metaKey)) return;
+  var k = e.key.toLowerCase();
+  var undo = k === 'z' && !e.shiftKey;
+  var redo = k === 'y' || (k === 'z' && e.shiftKey);
+  if (!undo && !redo) return;
+  e.preventDefault();
+  e.stopPropagation();
+  Shiny.setInputValue(undo ? 'undo_key' : 'redo_key', Date.now(),
+                      {priority: 'event'});
+}, true);
+"
+
 ui <- shiny::fluidPage(
-  shiny::tags$head(shiny::tags$style(shiny::HTML(.ui_saved_css))),
+  shiny::tags$head(shiny::tags$style(shiny::HTML(.ui_saved_css)),
+                   shiny::tags$script(shiny::HTML(.ui_keys_js))),
   shiny::fluidRow(
     shiny::column(
       7, shiny::titlePanel(
@@ -136,10 +153,22 @@ ui <- shiny::fluidPage(
                      max(1L, parallel::detectCores() - 2L, na.rm = TRUE),
                      min = 1)))),
       shiny::hr(),
+      shiny::uiOutput("input_notes"),
       shiny::actionButton("run", "Run", class = "btn-primary"),
       shiny::actionButton("stop", "Stop"),
+      shiny::div(
+        style = "display:inline-block; float:right;",
+        shiny::actionButton("undo", label = NULL, icon = shiny::icon("rotate-left"),
+                            title = "Undo (Ctrl+Z)"),
+        shiny::actionButton("redo", label = NULL, icon = shiny::icon("rotate-right"),
+                            title = "Redo (Ctrl+Y)")),
       shiny::br(), shiny::br(),
-      shiny::uiOutput("run_status")),
+      shiny::uiOutput("run_status"),
+      shiny::strong("App log"),
+      shiny::uiOutput("app_log", style = paste(
+        "max-height:190px; overflow-y:auto; font-size:85%;",
+        "border:1px solid #ddd; border-radius:4px; background:#fff;",
+        "padding:4px 8px;"))),
 
     shiny::mainPanel(
       width = 9,
