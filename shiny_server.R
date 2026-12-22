@@ -284,15 +284,17 @@ appServer <- function(input, output, session) {
   })
   # Inputs that no longer lead to the opened results: no saved set is open.
   # Unticking links of an opened set only narrows what is shown.
-  shiny::observe({
+  # (only when the inputs change: at the moment of opening they are still the
+  # ones from before)
+  shiny::observeEvent(current(), {
     x <- current()
     was <- opened()
-    if (is.null(was) || identical(shiny::isolate(input$saved_sel), "---")) return()
+    if (is.null(was) || identical(input$saved_sel, "---")) return()
     now <- if (!is.null(x$s)) links_of(x$s, x$nsim)
     if (is.null(now) || !identical(now$rest, was$rest) ||
         !all(now$tox %in% was$tox) || !all(now$eff %in% was$eff))
       shiny::updateSelectInput(session, "saved_sel", selected = "---")
-  })
+  }, ignoreInit = TRUE)
 
   shiny::observeEvent(input$saved_save, {
     x <- current()
