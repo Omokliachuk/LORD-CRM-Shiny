@@ -91,6 +91,23 @@ paper_model_keys <- function(settings = PAPER)
   solve_dlord(theta, settings$x_L, settings$Gamma,
               .paper_model(model, settings), x_U = settings$x_U)
 
+# The largest sensitivity-function residual a design may carry and still be
+# called optimal by the General Equivalence Theorem. Every design in the paper's
+# runs certifies below 1.6e-6; the two that used to sit at 1.9e-2 (M3C, id 8, at
+# delta 0.2 and 0.3) came from the first-order pass stopping before its fourth
+# support point reached w_tol, and are now refused rather than reported.
+GET_TOL <- 1e-5
+
+# Fail the unit rather than write an uncertified design into it. .with_retry()
+# reruns the unit; a persistent failure stops the run with the design named.
+.paper_check_get <- function(label, d) {
+  if (is.null(d) || is.null(d$max_phi) || is.na(d$max_phi)) return(invisible(NULL))
+  if (d$max_phi > GET_TOL)
+    stop(sprintf("GET certificate failed for %s: max sensitivity %.3e > %.0e",
+                 label, d$max_phi, GET_TOL), call. = FALSE)
+  invisible(NULL)
+}
+
 # The design at theta, or NULL when there is none: M3 with its threshold inside
 # the dose range, or an MTD at or below x_L. Any other error is a real one.
 .paper_lord_or_null <- function(theta, model, settings = PAPER)
@@ -176,6 +193,7 @@ paper_s5 <- function(mk, N_sim, settings, n_cores) {
   th    <- settings$theta0
   model <- .paper_model(mk, settings)
   d     <- .paper_lord(th, mk, settings)
+  .paper_check_get(sprintf("%s accuracy design at theta0", mk), d)
   truth  <- make_truth(th, model, tox_link = .tox_of(settings))
   trials <- .paper_trials(d, truth, model, settings$n_s5,
                           N_sim, settings, n_cores,
@@ -199,8 +217,11 @@ paper_s61 <- function(mk, N_sim, settings, n_cores, ids = 1:17,
   key <- function(delta, id) paste(delta, id)
 
   lords <- list()
-  for (dl in unique(c(deltas, settings$delta_sim))) for (j in unique(c(1, ids)))
+  for (dl in unique(c(deltas, settings$delta_sim))) for (j in unique(c(1, ids))) {
     lords[[key(dl, j)]] <- .paper_lord_or_null(theta_of(dl, j), mk, settings)
+    .paper_check_get(sprintf("%s design at delta %.2f id %d", mk, dl, j),
+                     lords[[key(dl, j)]])
+  }
   unif <- uniform_design(settings$theta0, settings$x_L, settings$Gamma,
                          x_U = settings$x_U, model = model)
   tox    <- .tox_of(settings)
@@ -299,6 +320,7 @@ paper_s62 <- function(N_sim, settings, n_cores) {
                   "D-optimal for the truth on the working X_R" = d_on_work,
                   "Uniform on the working X_R" = unif[c("x", "rho", "mtd")])
   designs[[4]]$max_phi <- NA_real_
+  for (lab in names(designs)) .paper_check_get(sprintf("s62 %s", lab), designs[[lab]])
 
   tox_at  <- function(x) unname(truth$probs(x)[, "pi3"])
   eff_at  <- function(x) unname(truth$probs(x)[, "pi2"])

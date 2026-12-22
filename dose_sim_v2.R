@@ -1483,7 +1483,7 @@ dlord_logdet <- function(x, rho, theta, model = "M1") {
 #'         which is ~0 for a verified-optimal design and > 0 if the solver
 #'         failed to converge (callers should surface that rather than trust it)
 solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
-                        n_grid = 801, max_iter = 1200,
+                        n_grid = 801, max_iter = 8000,
                         w_tol = 1e-4, merge_tol = 5e-2, x_U = Inf) {
   mtd <- (.tox_q(resolve_model(model), Gamma) - theta_true[3]) / theta_true[4]
   # Design doses also stay inside the dose range under study.
@@ -1544,6 +1544,13 @@ solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
   }
 
   # --- First-order pass: multiplicative weight updates on the fixed grid ----
+  # The update w <- w (phi + p) / p converges only linearly, and it has to run
+  # until max phi is under the break tolerance: a support point whose weight is
+  # still climbing gets dropped by w_tol below and the collapsed design then
+  # fails the equivalence theorem. 1200 iterations left M3C (Cauchy) at
+  # delta 0.2/0.3, id 8, with max phi 0.019 — the missing point carried ~0.8%
+  # of the weight. 8000 brings every one of the paper's 204 designs to
+  # max phi < 1.6e-6. Cost is negligible: the whole 204-design sweep is ~100 s.
   w <- rep(1 / n_grid, n_grid)
   for (i in seq_len(max_iter)) {
     ph <- phi_grid(w)
@@ -2393,8 +2400,13 @@ plot_pi_theoretical <- function(theta_true,
   # (the target lines and dose labels reuse them), and the bar rides on
   # scale_fill_identity. A single legend would draw BOTH glyphs on every key.
   KEY_SEP  <- "  |  "
-  refs_lab <- sprintf("Γ = %s%sΔ = %s",
-                      format(Gamma), KEY_SEP, format(Delta))
+  # Plotmath for the two reference levels, not the literal codepoints U+0393
+  # and U+0394. ragg (the on-screen PNG device) has no glyph for them in the
+  # default font and draws a tofu box; cairo (the PDF export) resolves them
+  # from Arial, so the screen and the export disagreed. Gamma/Delta typeset
+  # the same way on every device, like the pi[k] keys below.
+  refs_math <- sprintf('Gamma * "=" * "%s" * "%s" * Delta * "=" * "%s"',
+                       format(Gamma), KEY_SEP, format(Delta))
   has_bars <- !is.null(design_df)
 
   # PLOTMATH, not the literal Unicode subscripts "π₁ π₂ π₃". Same trap as
@@ -2410,12 +2422,12 @@ plot_pi_theoretical <- function(theta_true,
   # `*` rather than `~` between the two parts: `~` inserts a space, and the
   # text already carries its own leading one.
   curve_txt <- paste0(c(" (neutrality)", " (efficacy)", " (toxicity)"), KEY_SEP)
+  curve_math <- sprintf('pi[%d] * "%s"', seq_along(curve_txt), curve_txt)
   # With no design there is no square key, so the reference levels have to
   # ride on the last curve label instead or they would vanish with it.
-  if (!has_bars) curve_txt[3] <- paste0(curve_txt[3], refs_lab)
-  curve_labs <- parse(text = sprintf('pi[%d] * "%s"',
-                                     seq_along(curve_txt), curve_txt))
-  bar_lab <- paste0("doses", KEY_SEP, refs_lab)
+  if (!has_bars) curve_math[3] <- paste0(curve_math[3], " * ", refs_math)
+  curve_labs <- parse(text = curve_math)
+  bar_lab    <- parse(text = sprintf('"doses" * "%s" * %s', KEY_SEP, refs_math))
 
   x_min <- min(dose_grid)
   x_max <- max(dose_grid)

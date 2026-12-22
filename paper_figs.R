@@ -151,14 +151,28 @@ load_paper <- function(dir, parts = c("s5", "s61", "s62"), models = PF_MODELS) {
   settings <- function(k)
     vapply(info, function(i) if (is.null(i[[k]])) "unknown" else i[[k]],
            character(1))
-  for (k in c("N_sim", "seed", "theta0", "window", "m3_link", "tox_link",
-              "code_id", "source")) {
-    if (length(unique(settings(k))) > 1)
+  # "unknown" means the field was not recorded when that unit finished, not
+  # that it differs: a set can mix units written before the field existed with
+  # units rerun after. Only recorded values are compared.
+  for (k in c("N_sim", "seed", "theta0", "window", "m3_link", "tox_link")) {
+    v <- unique(settings(k))
+    if (length(setdiff(v, "unknown")) > 1)
       stop("the units disagree on ", k, ": ",
-           paste(unique(settings(k)), collapse = " / "))
+           paste(v, collapse = " / "))
   }
+  # code_id and source may legitimately differ: one unit can be rerun after a
+  # code change while the rest of the set keeps the old build. The settings
+  # above pin what the studies share; provenance.txt lists each unit's build.
+  for (k in c("code_id", "source")) {
+    v <- setdiff(unique(settings(k)), "unknown")
+    if (length(v) > 1)
+      message("note: ", k, " differs across units of ", dir, ": ",
+              paste(v, collapse = " / "))
+  }
+  known <- setdiff(unique(settings("tox_link")), "unknown")
+  if (length(known) == 0) known <- "logit"
   list(dir = dir, info = info, m3_link = info[[1]]$m3_link,
-       tox_link = if (is.null(info[[1]]$tox_link)) "logit" else info[[1]]$tox_link,
+       tox_link = known[1],
        theta0 = as.numeric(strsplit(info[[1]]$theta0, " ")[[1]]),
        s5 = if ("s5" %in% parts) lapply(setNames(models, models), function(m) {
          u <- paste0("s5_", m)
