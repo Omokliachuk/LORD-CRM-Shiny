@@ -126,23 +126,6 @@ values, dose range) and the sample sizes in the trials are those of the inputs,
 and refuses otherwise. A saved set's manifests keep the R version and the date of each run,
 not the machine's name or the time of day.
 
-## The M3 link
-
-M3 is the Cauchy link G(z) = 1/2 + arctan(z)/π. It is smooth, its density is
-positive everywhere and the support does not depend on the parameters, so the
-usual regularity conditions (two derivatives, finite information) hold. Every
-true parameter set of the study has a D-optimal design. Unlike the logistic,
-probit and complementary log-log links it is not log-concave, so the likelihood
-can in principle have several maxima; the FMLE search was checked against a much
-wider one (1,680 fits, none short).
-
-The earlier M3, the exponential link G(z) = 1 − exp(−z) for z > 0 and 0 otherwise,
-has a kink at z = 0 and a support that depends on the parameters. For some true
-sets no D-optimal design exists, and in a trial with no success at the lowest
-dose the penalised likelihood has no finite maximum. It is still in the code
-(`m3_link = "exact"`, and the smoothed version `"smooth"`), and the app reports
-both effects for a run that used it, but the app's default is the Cauchy link.
-
 ## Files
 
 | File | Contents |
@@ -171,43 +154,19 @@ Rscript paper_figs.R --in results/mine
 ## Speed
 
 Most of a run is spent finding the maximum of the penalised likelihood. That
-search is written in C (`native/fmle_fast.c`) and called from R. It uses R's own
-Nelder-Mead routine and distribution functions and evaluates the likelihood in
-the same order of operations as the R code, so the estimates are the same
-numbers, not just close ones. `tests/testthat/test-native.R` checks this, and so
-did a complete 5,000-trial run (every file identical) and about 200,000 fits of
-random count tables on two Linux machines.
+search is written in C (`native/fmle_fast.c`) and called from R. It gives the same
+estimates as the search written in R, only faster.
 
-One fit, n = 60, one core of a laptop (R 4.5.2):
-
-| Efficacy link | M1 logistic | M2 probit | M3 Cauchy | M4 negative extreme |
-|---|---|---|---|---|
-| Time per fit | 3.1 ms | 3.6 ms | 2.7 ms | 4.5 ms |
-
-Whole parts at 5,000 trials per scenario, design calculation included:
-
-| Part | 1 core (laptop) | Laptop, 14 workers | Linux server, 22 workers |
-|---|---|---|---|
-| Misspecified parameters, M3 | 16.0 min | 3.8 min | 4.7 min |
-| Misspecified parameters, M4 | – | 4.6 min | 5.0 min |
-| Misspecified parameters, M1 / M2 | – | 3.8 / 4.1 min | – |
-| Misspecified model | – | 0.9 min | – |
-| Accuracy, one model | – | 0.3 min | – |
-| All nine parts | – | 18.5 min | – |
-
-The laptop has 16 logical cores; the server has 24. With the default 500 trials
-all nine parts take about 5 minutes on the laptop, most of it the design
-calculations and the start of the workers, which do not grow with the number of
-trials.
-
-The library is built with `R CMD SHLIB` the first time it is needed and is
-loaded on every worker. For a model it has no code for (the exact exponential
-link, a toxicity link other than logit and probit) or where it cannot be built,
-the search written in R runs instead, with the same numbers, and a message says
-so once. The library is looked for in `native/` of the working folder
-(`options(lord.native = "<folder>")` to change); `LORD_FAST=0` in the
-environment, or `options(lord.fast = FALSE)`, turns it off. The C file is part
-of the fingerprint of a run, like the R files.
+- The library is built with `R CMD SHLIB` the first time it is needed, which
+  takes a C compiler, and is loaded on every worker.
+- It covers the four link functions of the app, for efficacy and for toxicity.
+  Where it does not apply, or cannot be built, the R search runs instead and a
+  message says so once.
+- To switch it off, set `LORD_FAST=0` in the environment or
+  `options(lord.fast = FALSE)`.
+- The library is looked for in `native/` of the working folder;
+  `options(lord.native = "<folder>")` changes that.
+- The C file is part of the fingerprint of a run, like the R files.
 
 ## Reproducibility
 
