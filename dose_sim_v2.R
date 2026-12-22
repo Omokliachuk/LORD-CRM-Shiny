@@ -252,6 +252,9 @@ environment(TOX_LINKS$cloglog$q) <- baseenv()
 .tox_q <- function(m, p) if (is.null(m$tox)) log(p / (1 - p)) else m$tox$q(p)
 .tox_h <- function(m, z) {
   if (is.null(m$tox)) return(F_tox(z))
+  # cloglog: log f - log(1 - F) is z - e^z + e^z, which cancels to 0 from
+  # z = 37 on; the hazard itself is e^z (capped before it overflows)
+  if (identical(m$tox$link, "cloglog")) return(exp(pmin.int(z, 500)))
   exp(m$tox$f(z, log = TRUE) - m$tox$F(z, lower.tail = FALSE, log.p = TRUE))
 }
 .tox_weight <- function(m, z) {
@@ -304,6 +307,21 @@ get_target_doses <- function(theta, Gamma = 0.2, Delta = 0.2, model = "M1") {
   if (isTRUE(t2 > 0) && isTRUE(slope(lo) == 0)) lo <- max(lo, (-35 - t1) / t2)
   obd <- tryCatch(uniroot(slope, interval = c(lo, 20))$root,
                   error = function(e) NA_real_)
+  # pi2 can have two peaks (Cauchy tails), and then the root found above may be
+  # the lower one or the trough between them, or there is no sign change to
+  # find. The root is kept, to the last bit, whenever no dose on a grid beats it.
+  # A highest value at either end of the range means no OBD inside it, as in
+  # targets_from_truth().
+  pi2 <- function(d) G(t1 + t2 * d) * (1 - .tox_p(m, t3 + t4 * d))
+  if (all(is.finite(c(t1, t2, t3, t4))) && lo < 20) {
+    xs <- seq(lo, 20, length.out = 1751)
+    v  <- pi2(xs)
+    i  <- which.max(v)
+    if (length(i) == 1 && v[i] > 0 && !isTRUE(pi2(obd) >= v[i] - 1e-6))
+      obd <- if (i == 1L || i == length(xs)) NA_real_ else
+        stats::optimize(pi2, c(xs[i - 1L], xs[i + 1L]), maximum = TRUE,
+                        tol = 1e-8)$maximum
+  }
 
   # MinED: pi1(d) = (1 - G(z1)) * (1 - F(z2)) = Delta
   mined <- tryCatch(
@@ -628,17 +646,56 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
 
   # Toxicity sub-model: logistic unless the model says otherwise
   tox_link <- if (is.null(m$tox)) "logit" else m$tox$link
-  est_tox <- unname(coef(glm(y_tox ~ x_tox, family = binomial(tox_link))))
+  est_tox <- .fit_binary(y_tox, x_tox, tox_link)
 
   # Efficacy sub-model: link-specific
   est_eff <- if (!is.na(m$glm_link)) {
-    unname(coef(glm(y_eff ~ x_eff, family = binomial(link = m$glm_link))))
+    .fit_binary(y_eff, x_eff, m$glm_link)
   } else {
     fit_eff_optim(y_eff, x_eff, m$G)          # M3 exponential
   }
 
+  if (is.null(est_tox) || is.null(est_eff))
+    return(list(theta_est = NULL, valid = FALSE))
+
   list(theta_est = c(est_eff[1], est_eff[2], est_tox[1], est_tox[2]),
        valid = TRUE)
+}
+
+# Coefficients of one binary regression. glm's iteration can end without
+# converging, mostly with the Cauchy link, whose likelihood is not log-concave;
+# the likelihood is then maximised directly from several starts. NULL when that
+# finds no stationary point, so there is no estimate. A converged glm fit is
+# returned as it is.
+.fit_binary <- function(y, x, link) {
+  fit <- suppressWarnings(glm(y ~ x, family = binomial(link)))
+  if (fit$converged) return(unname(coef(fit)))
+  logp <- function(e, up) switch(link,
+    logit   = plogis(e, lower.tail = !up, log.p = TRUE),
+    probit  = pnorm(e,  lower.tail = !up, log.p = TRUE),
+    cauchit = pcauchy(e, lower.tail = !up, log.p = TRUE),
+    cloglog = if (up) -exp(e) else log(-expm1(-exp(e))))
+  nll <- function(b) {
+    v <- -sum(logp(b[1] + b[2] * x[y == 1], FALSE)) -
+          sum(logp(b[1] + b[2] * x[y == 0], TRUE))
+    if (is.finite(v)) v else 1e10
+  }
+  best <- NULL
+  for (start in list(unname(coef(fit)), c(0, 0), c(0, 0.5), c(-1, 1),
+                     c(-6, 2))) {
+    if (!all(is.finite(start)) || nll(start) >= 1e10) next
+    o <- optim(start, nll, control = list(maxit = 5000, reltol = 1e-12))
+    o <- optim(o$par, nll, control = list(maxit = 5000, reltol = 1e-14))
+    if (is.null(best) || o$value < best$value) best <- o
+  }
+  if (is.null(best)) return(NULL)
+  slope <- vapply(1:2, function(k) {
+    h <- 1e-6 * max(1, abs(best$par[k]))
+    u <- replace(c(0, 0), k, h)
+    (nll(best$par + u) - nll(best$par - u)) / (2 * h)
+  }, numeric(1))
+  if (max(abs(slope)) > 1e-2) return(NULL)
+  best$par
 }
 
 # --- starting points for the FMLE ---------------------------------------------
@@ -1257,6 +1314,7 @@ run_simulation <- function(
   exports <- c(
     "get_target_doses", "filter_reason",
     "estimate_mle", "estimate_fmle", "fit_eff_optim", ".is_separated",
+    ".fit_binary",
     "calc_firth_penalty", ".logdet_info", "neg_penalized_ll",
     ".make_npll", ".eff_q", ".search_lattices", ".screen_values",
     ".search_starts", ".estimate_fmle_native", ".search_starts_fast",
@@ -1484,7 +1542,8 @@ dlord_logdet <- function(x, rho, theta, model = "M1") {
 #'         failed to converge (callers should surface that rather than trust it)
 solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
                         n_grid = 801, max_iter = 8000,
-                        w_tol = 1e-4, merge_tol = 5e-2, x_U = Inf) {
+                        w_tol = 1e-4, merge_tol = 5e-2, x_U = Inf,
+                        get_tol = 1e-5, max_add = 15) {
   mtd <- (.tox_q(resolve_model(model), Gamma) - theta_true[3]) / theta_true[4]
   # Design doses also stay inside the dose range under study.
   upper <- min(mtd, x_U)
@@ -1543,6 +1602,14 @@ solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
     we * rowSums((X %*% Ei) * X) + wt * rowSums((X %*% Ti) * X) - p
   }
 
+  no_design <- function(why) stop(structure(
+    class = c("dlord_illposed", "error", "condition"), list(message = paste0(
+      "No D-optimal design can be computed for ", m_reg$label, " at this theta: ",
+      why, " Change the model values or the dose range."), call = NULL)))
+  if (is.null(phi_grid(rep(1 / n_grid, n_grid))))
+    no_design(paste("the efficacy or toxicity information is numerically zero",
+                    "over the doses allowed."))
+
   # --- First-order pass: multiplicative weight updates on the fixed grid ----
   # The update w <- w (phi + p) / p converges only linearly, and it has to run
   # until max phi is under the break tolerance: a support point whose weight is
@@ -1576,6 +1643,7 @@ solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
   names(xs) <- NULL; names(ws) <- NULL
 
   # --- Polish support locations and weights on the reduced design ----------
+  polish <- function(xs, ws) {
   k <- length(xs)
   if (k >= 2) {
     neg <- function(par) {
@@ -1614,9 +1682,42 @@ solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
       }
     }
   }
+    list(x = xs, w = ws)
+  }
+  out <- polish(xs, ws); xs <- out$x; ws <- out$w
+  if (length(xs) < 2) no_design("the doses collapse to a single one.")
+
+  # --- Add any dose still missing ------------------------------------------
+  # By the equivalence theorem the design is optimal when the sensitivity
+  # function is nowhere above zero; where it is highest is a dose that is
+  # missing. The first pass can stop with a dose whose weight is still below
+  # w_tol, and polishing cannot create one.
+  fine <- seq(x_L, upper, length.out = 4001)
+  phi_at <- function(xs, ws)
+    sensitivity_function(fine, list(x = xs, rho = ws), theta_true, model)
+  for (added in seq_len(max_add)) {
+    d <- phi_at(xs, ws)
+    if (!any(d > get_tol, na.rm = TRUE)) break
+    out <- polish(c(xs, fine[which.max(d)]), c(ws * 0.98, 0.02))
+    o   <- order(out$x); nx <- out$x[o]; nw <- out$w[o]
+    keep <- nw > w_tol; nx <- nx[keep]; nw <- nw[keep]
+    grp <- cumsum(c(TRUE, diff(nx) > merge_tol))
+    xs  <- as.vector(tapply(nx * nw, grp, sum) / tapply(nw, grp, sum))
+    ws  <- as.vector(tapply(nw, grp, sum)) / sum(nw)
+  }
 
   design  <- list(x = xs, rho = ws)
-  max_phi <- max(sensitivity_function(grid, design, theta_true, model))
+  max_phi <- max(phi_at(xs, ws))
+  # Still not optimal: say so rather than hand back a design that is not. This
+  # happens when the information is so small that its determinant underflows.
+  # Its own class, so that a runner does not skip the case as it skips a theta
+  # that has no design at all.
+  if (!isTRUE(max_phi <= get_tol))
+    stop(structure(class = c("dlord_uncertified", "error", "condition"), list(
+      message = sprintf(paste(
+        "The D-optimal design for %s could not be certified at this theta: the",
+        "largest sensitivity value is %.1e, above %.0e. Change the model values",
+        "or the dose range."), m_reg$label, max_phi, get_tol), call = NULL)))
   list(x = xs, rho = ws,
        logdet  = dlord_logdet(xs, ws, theta_true, model),
        mtd     = mtd,

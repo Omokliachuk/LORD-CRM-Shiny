@@ -263,7 +263,8 @@ app_design_problem <- function(s) {
                pf_link_names(paper_pair_name(s$true_tox, s$true_eff)))]] <-
     with_tox_link(keys[[s$true_eff]], s$true_tox)
   bad <- names(models)[vapply(models, function(m)
-    is.null(.paper_lord_or_null(s$theta0, m, s)), logical(1))]
+    is.null(tryCatch(.paper_lord_or_null(s$theta0, m, s),
+                     dlord_uncertified = function(e) NULL)), logical(1))]
   if (!length(bad)) return(NULL)
   paste0("No D-optimal design exists at these values for ",
          paste(bad, collapse = ", "),
