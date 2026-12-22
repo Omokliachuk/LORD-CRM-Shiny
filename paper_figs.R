@@ -161,9 +161,60 @@ load_paper <- function(dir, parts = c("s5", "s61", "s62"), models = PF_MODELS) {
 }
 
 # -----------------------------------------------------------------------------
+# Several links at once
+# -----------------------------------------------------------------------------
+# The rows of one study, as the app plans them (part, tox, eff, unit, dir).
+# One cell is read as ever. Several are kept side by side in `cells`, one per
+# toxicity link, or one per pair for the misspecified model.
+load_cells <- function(rows) {
+  part <- rows$part[1]
+  key <- if (part == "s62") paste(rows$tox, rows$eff) else rows$tox
+  cells <- lapply(split(rows, factor(key, unique(key))), function(g) {
+    d <- load_paper(g$dir[1], parts = part,
+                    models = if (part == "s62") PF_MODELS else g$eff)
+    d$work_eff <- g$eff[1]
+    d
+  })
+  if (length(cells) == 1) return(cells[[1]])
+  d <- cells[[1]]
+  d$cells <- unname(cells)
+  # the panels say the toxicity link themselves
+  d$tox_link <- "logit"
+  d
+}
+
+# f() of every cell, with columns that say which it was
+.pf_cells <- function(d, f, pair = FALSE) {
+  if (is.null(d$cells)) return(f(d))
+  r <- do.call(rbind, lapply(d$cells, function(x) {
+    who <- data.frame(tox = x$tox_link)
+    if (pair) who$working <- x$work_eff
+    cbind(who, f(x), row.names = NULL)
+  }))
+  rownames(r) <- NULL
+  r
+}
+
+PF_TOX_NAME  <- c(logit = "logit", probit = "probit", cauchit = "Cauchy",
+                  cloglog = "cloglog")
+PF_TOX_STRIP <- c(logit = "Toxicity: logistic", probit = "Toxicity: probit",
+                  cauchit = "Toxicity: Cauchy", cloglog = "Toxicity: cloglog")
+
+# the toxicity panels of a summary, or NULL when there is one link only
+.pf_tox_panel <- function(tox)
+  if (length(unique(tox)) > 1) factor(PF_TOX_STRIP[tox], levels = PF_TOX_STRIP)
+
+# rows ~ model, the rows split by toxicity link when there are several
+.pf_grid_formula <- function(rows, tox)
+  stats::reformulate("model", response = paste(c(rows, if (tox) "toxlab"),
+                                               collapse = " + "))
+
+# -----------------------------------------------------------------------------
 # Summaries
 # -----------------------------------------------------------------------------
-sec5_summary <- function(d) {
+sec5_summary <- function(d) .pf_cells(d, .sec5_summary)
+
+.sec5_summary <- function(d) {
   one <- function(m) {
     u <- d$s5[[m]]
     g <- split(u$trials, list(u$trials$method, u$trials$n), drop = TRUE)
@@ -189,7 +240,9 @@ sec5_summary <- function(d) {
          paste(c("-", "0", "+")[r + 2], collapse = "")))
 }
 
-sec61_simulation <- function(d) {
+sec61_simulation <- function(d) .pf_cells(d, .sec61_simulation)
+
+.sec61_simulation <- function(d) {
   one <- function(m) {
     u <- d$s61[[m]]
     g <- split(u$trials, list(u$trials$delta, u$trials$true_id, u$trials$config),
@@ -213,14 +266,18 @@ sec61_simulation <- function(d) {
   r
 }
 
-sec61_efficiency <- function(d) {
+sec61_efficiency <- function(d) .pf_cells(d, .sec61_efficiency)
+
+.sec61_efficiency <- function(d) {
   r <- do.call(rbind, lapply(names(d$s61), function(m)
     cbind(model = m, d$s61[[m]]$efficiency)))
   rownames(r) <- NULL
   r
 }
 
-sec62_simulation <- function(d) {
+sec62_simulation <- function(d) .pf_cells(d, .sec62_simulation, pair = TRUE)
+
+.sec62_simulation <- function(d) {
   t  <- d$s62$trials
   tr <- d$s62$models[1, ]                                       # the truth
   theta <- unlist(tr[paste0("theta", 1:4)])
@@ -255,6 +312,13 @@ sec62_simulation <- function(d) {
 # -----------------------------------------------------------------------------
 # `delta` is the size of the difference the trials were simulated at
 table2 <- function(d, delta = d$s61[[1]]$trials$delta[1]) {
+  if (!is.null(d$cells)) {
+    parts <- lapply(d$cells, function(x)
+      cbind(tox = PF_TOX_NAME[[x$tox_link]], table2(x, delta)))
+    r <- do.call(rbind, parts)
+    attr(r, "first_model") <- names(d$s61)[1]
+    return(r)
+  }
   models <- names(d$s61)
   first  <- models[1]
   eff <- sec61_efficiency(d)
@@ -283,6 +347,7 @@ table2 <- function(d, delta = d$s61[[1]]$trials$delta[1]) {
 }
 
 table3 <- function(d) {
+  if (!is.null(d$cells)) return(.table3_pairs(d$cells))
   des <- d$s62$designs
   support <- vapply(d$s62$efficiency$design, function(k) {
     s <- des[des$design == k, ]
@@ -299,16 +364,47 @@ table3 <- function(d) {
 }
 
 table4 <- function(d) {
+  if (!is.null(d$cells)) {
+    r <- do.call(rbind, lapply(d$cells, function(x)
+      cbind(working = .pf_pair(x), table4(x))))
+    rownames(r) <- NULL
+    return(r)
+  }
   s <- sec62_simulation(d)
   s[c("n", "scheme", "pr_acc", "OBD_bias", "OBD_rmse", "OBD_RE",
       "MinED_rmse", "MinED_RE", "MTD_median", "MTD_RE", "pi2_rel_median",
       "pi3_at_MTD_median", "tox_rate")]
 }
 
+# the working pair of a cell, as the models table names it: "logit/probit"
+.pf_pair <- function(d) sub("^\\S+: (\\S+).*", "\\1", d$s62$models$model[2])
+
+# Table 3 of several working pairs: the truth and its design once, then each
+# pair's rows, named after the pair
+.table3_pairs <- function(cells) {
+  each <- lapply(cells, table3)
+  models <- do.call(rbind, c(list(each[[1]]$models[1, ]),
+    lapply(seq_along(cells), function(i) {
+      m <- each[[i]]$models[-1, ]
+      m$model <- sub("^Working: limit", paste0("Working: ", .pf_pair(cells[[i]]),
+                                               " limit"), m$model)
+      m
+    })))
+  designs <- do.call(rbind, c(list(each[[1]]$designs[1, ]),
+    lapply(seq_along(cells), function(i) {
+      des <- each[[i]]$designs[-1, ]
+      des$design <- paste0(des$design, " [", .pf_pair(cells[[i]]), "]")
+      des
+    })))
+  rownames(models) <- rownames(designs) <- NULL
+  attr(designs, "pairs") <- attr(each[[1]]$designs, "pairs")
+  list(models = models, designs = designs)
+}
+
 # Headings for the tables on screen. The CSV files keep the names of the
 # columns; the LaTeX files have their own two-level headings.
 PF_TABLE_HEADINGS <- list(
-  table2 = c(id = "Set", signs = "Signs", MTD = "MTD",
+  table2 = c(tox = "Toxicity F", id = "Set", signs = "Signs", MTD = "MTD",
              eff_M1 = "D-eff. M1", eff_M2 = "D-eff. M2", eff_M3 = "D-eff. M3",
              eff_M4 = "D-eff. M4", pi3_top = "\u03c0\u2083(top)",
              tox_rate = "Tox. rate", above_MTD = "Above MTD, M1",
@@ -323,7 +419,7 @@ PF_TABLE_HEADINGS <- list(
               efficiency = "D-efficiency", top_dose = "Highest dose",
               max_tox = "\u03c0\u2083(top)", exp_tox = "Tox. rate",
               w_above_mtd = "Above MTD"),
-  table4 = c(n = "n", scheme = "Scheme", pr_acc = "Pr(accepted)",
+  table4 = c(working = "Working model", n = "n", scheme = "Scheme", pr_acc = "Pr(accepted)",
              OBD_bias = "OBD bias", OBD_rmse = "OBD RMSE", OBD_RE = "OBD RE",
              MinED_rmse = "MED RMSE", MinED_RE = "MED RE",
              MTD_median = "MTD median", MTD_RE = "MTD RE",
@@ -369,7 +465,17 @@ table_display <- function(key, x) {
     lines, "\\bottomrule", "\\end{tabular}")
 }
 
+.tex_each <- function(x, column, what, f) {
+  unlist(lapply(split(x, factor(x[[column]], unique(x[[column]]))), function(g) {
+    g[[column]] <- NULL
+    c(paste0("% ", what, ": ", x[[column]][match(rownames(g)[1], rownames(x))]),
+      f(g), "")
+  }), use.names = FALSE)
+}
+
 tex_table2 <- function(t2) {
+  if ("tox" %in% names(t2))
+    return(.tex_each(t2, "tox", "toxicity link", tex_table2))
   models <- sub("^eff_", "", grep("^eff_", names(t2), value = TRUE))
   k <- length(models)
   body <- cbind(t2$id, paste0("$", t2$signs, "$"), .f(t2$MTD),
@@ -399,10 +505,15 @@ tex_table3a <- function(m) {
 tex_table3b <- function(des) {
   pairs <- attr(des, "pairs")
   if (is.null(pairs)) pairs <- c("probit/probit", "logit/logit")
-  label <- c(paste0("Oracle D-LORD (", pairs[1], ")"),
-             paste0("Working D-LORD (", pairs[2], ")"),
-             "D-optimal for the truth on the working $\\XR$",
-             "Uniform on the working $\\XR$")
+  label <- if (nrow(des) == 4)
+    c(paste0("Oracle D-LORD (", pairs[1], ")"),
+      paste0("Working D-LORD (", pairs[2], ")"),
+      "D-optimal for the truth on the working $\\XR$",
+      "Uniform on the working $\\XR$")
+  else {                             # several working pairs: named in the rows
+    l <- sub("working X_R", "working $\\XR$", des$design, fixed = TRUE)
+    c(paste0(l[1], " (", pairs[1], ")"), l[-1])
+  }
   body <- cbind(label, gsub("-([0-9])", "$-$\\1", des$support),
                 .f(des$efficiency, 3), .f(des$max_tox, 3), .f(des$exp_tox, 3),
                 .f(des$w_above_mtd, 2))
@@ -413,6 +524,8 @@ tex_table3b <- function(des) {
 }
 
 tex_table4 <- function(t4) {
+  if ("working" %in% names(t4))
+    return(.tex_each(t4, "working", "working model", tex_table4))
   body <- cbind(t4$n, t4$scheme, .f(t4$pr_acc), .f(t4$OBD_bias),
                 .f(t4$OBD_rmse), .f(t4$OBD_RE), .f(t4$MinED_rmse),
                 .f(t4$MinED_RE), .f(t4$MTD_median), .f(t4$MTD_RE),
@@ -454,6 +567,8 @@ PF_DESIGN_LABEL <- c(Oracle = "Oracle D-LORD (true \u03b8)",
 .pf_model_factor <- function(m, lab = PF_MODEL_LABEL) factor(lab[m], levels = lab)
 
 fig3 <- function(d, s5 = sec5_summary(d)) {
+  toxlab <- if (!is.null(s5[["tox"]])) .pf_tox_panel(s5[["tox"]])
+  s5$toxlab <- toxlab
   s5$model <- .pf_model_factor(s5$model, pf_model_labels(d))
   s5$method <- factor(s5$method, levels = names(PF_METHOD_COL))
   s5$n_lab <- factor(paste0("n=", s5$n), levels = paste0("n=", sort(unique(s5$n))))
@@ -462,7 +577,8 @@ fig3 <- function(d, s5 = sec5_summary(d)) {
     ggplot2::geom_col(position = dodge, width = 0.9) +
     ggplot2::geom_text(ggplot2::aes(label = sub("^0", "", .f(pr_acc))),
                        position = dodge, vjust = -0.5, size = 3.6) +
-    ggplot2::facet_wrap(~model, nrow = 1) +
+    (if (is.null(toxlab)) ggplot2::facet_wrap(~model, nrow = 1)
+     else ggplot2::facet_grid(toxlab ~ model)) +
     ggplot2::scale_fill_manual("Method", values = PF_METHOD_COL) +
     ggplot2::scale_y_continuous(breaks = seq(0, 1, 0.1), limits = c(0, 1.06)) +
     ggplot2::labs(x = "Sample size", y = "Pr(acceptable estimate)") +
@@ -476,7 +592,8 @@ fig3 <- function(d, s5 = sec5_summary(d)) {
                                      shape = method)) +
     ggplot2::geom_line(linewidth = 0.6) +
     ggplot2::geom_point(size = 3) +
-    ggplot2::facet_grid(measure ~ model, scales = scales) +
+    ggplot2::facet_grid(.pf_grid_formula("measure", !is.null(long$toxlab)),
+                        scales = scales) +
     ggplot2::scale_colour_manual("Method", values = PF_METHOD_COL) +
     ggplot2::scale_shape_manual("Method", values = c(MLE = 16, FMLE = 17)) +
     ggplot2::scale_x_continuous(breaks = sort(unique(long$n))) +
@@ -486,9 +603,13 @@ fig3 <- function(d, s5 = sec5_summary(d)) {
 }
 
 .pf_long <- function(s, cols, labels) {
-  do.call(rbind, Map(function(col, lab) data.frame(
-    model = s$model, method = s$method, n = s$n,
-    measure = factor(lab, levels = labels), value = s[[col]]), cols, labels))
+  toxlab <- if (!is.null(s[["tox"]])) .pf_tox_panel(s[["tox"]])
+  do.call(rbind, Map(function(col, lab) {
+    r <- data.frame(model = s$model, method = s$method, n = s$n,
+                    measure = factor(lab, levels = labels), value = s[[col]])
+    r$toxlab <- toxlab
+    r
+  }, cols, labels))
 }
 
 fig4 <- function(d, s5 = sec5_summary(d))
@@ -514,6 +635,8 @@ fig6 <- function(d) {
                                 "doses above true MTD"))
   e$model <- .pf_model_factor(e$model, pf_model_labels(d))
   e$dlab <- factor(paste0("\u03b4 = ", e$delta))
+  toxlab <- if (!is.null(e[["tox"]])) .pf_tox_panel(e[["tox"]])
+  e$toxlab <- toxlab
   e$id <- factor(e$true_id)
   col <- c(Nominal = "steelblue", Uniform = "darkorange")
   ggplot2::ggplot(e, ggplot2::aes(id, efficiency, colour = curve,
@@ -521,7 +644,7 @@ fig6 <- function(d) {
     ggplot2::geom_hline(yintercept = 1, linetype = 2, colour = "grey50") +
     ggplot2::geom_line(alpha = 0.4) +
     ggplot2::geom_point(ggplot2::aes(shape = unsafe), size = 2.6) +
-    ggplot2::facet_grid(dlab ~ model) +
+    ggplot2::facet_grid(.pf_grid_formula("dlab", !is.null(toxlab))) +
     ggplot2::scale_colour_manual(NULL, values = col,
       labels = c("Nominal D-LORD", "Uniform (5 doses)")) +
     ggplot2::scale_shape_manual(NULL, values = c(16, 4), drop = FALSE) +
@@ -535,24 +658,30 @@ fig6 <- function(d) {
 }
 
 fig7 <- function(d, s61 = sec61_simulation(d)) {
-  long <- do.call(rbind, lapply(names(PF_DOSE), function(z) data.frame(
-    model = .pf_model_factor(s61$model, pf_model_labels(d)),
-    id = factor(s61$true_id),
-    config = factor(s61$config, levels = names(PF_DESIGN_LABEL)),
-    dose = factor(PF_DOSE[[z]], levels = PF_DOSE),
-    value = s61[[paste0(z, "_rmse")]])))
+  toxlab <- if (!is.null(s61[["tox"]])) .pf_tox_panel(s61[["tox"]])
+  long <- do.call(rbind, lapply(names(PF_DOSE), function(z) {
+    r <- data.frame(
+      model = .pf_model_factor(s61$model, pf_model_labels(d)),
+      id = factor(s61$true_id),
+      config = factor(s61$config, levels = names(PF_DESIGN_LABEL)),
+      dose = factor(PF_DOSE[[z]], levels = PF_DOSE),
+      value = s61[[paste0(z, "_rmse")]])
+    r$toxlab <- toxlab
+    r
+  }))
   # a set with no oracle design keeps an empty row, so that the line breaks
   # there instead of bridging the gap
-  full <- expand.grid(model = unique(long$model), id = unique(long$id),
-                      config = unique(long$config), dose = unique(long$dose))
+  keys <- c("model", "id", "config", "dose", if (!is.null(toxlab)) "toxlab")
+  full <- expand.grid(lapply(long[keys], unique))
   long <- merge(full, long, all.x = TRUE)
-  long <- long[order(long$model, long$dose, long$config, long$id), ]
+  long <- long[do.call(order, unname(long[c("model", "dose", "config", "id")])), ]
   col <- c(Oracle = "black", Nominal = "steelblue", Uniform = "darkorange")
   ggplot2::ggplot(long, ggplot2::aes(id, value, colour = config,
                                      shape = config, group = config)) +
     ggplot2::geom_line(alpha = 0.4) +
     ggplot2::geom_point(size = 2.6) +
-    ggplot2::facet_grid(dose ~ model, scales = "free_y") +
+    ggplot2::facet_grid(.pf_grid_formula("dose", !is.null(toxlab)),
+                        scales = "free_y") +
     ggplot2::scale_colour_manual(NULL, values = col, labels = PF_DESIGN_LABEL) +
     ggplot2::scale_shape_manual(NULL, values = c(Oracle = 16, Nominal = 17,
                                                  Uniform = 15),
@@ -574,7 +703,12 @@ fig8 <- function(d, s62 = sec62_simulation(d)) {
                                 "Misspecified design and analysis"))
   s$n_lab <- factor(paste("n =", s$n), levels = paste("n =", sort(unique(s$n))))
   dodge <- ggplot2::position_dodge(width = 0.8)
-  ggplot2::ggplot(s, ggplot2::aes(n_lab, OBD_RE, fill = scheme)) +
+  # several working pairs: efficacy link across, toxicity link down
+  if (!is.null(s$working)) {
+    s$model  <- .pf_model_factor(s$working, pf_model_labels(d))
+    s$toxlab <- factor(PF_TOX_STRIP[s[["tox"]]], levels = PF_TOX_STRIP)
+  }
+  p <- ggplot2::ggplot(s, ggplot2::aes(n_lab, OBD_RE, fill = scheme)) +
     ggplot2::geom_col(position = dodge, width = 0.75) +
     ggplot2::geom_text(ggplot2::aes(label = .f(OBD_RE)), position = dodge,
                        vjust = -0.4, size = 4.2) +
@@ -585,6 +719,7 @@ fig8 <- function(d, s62 = sec62_simulation(d)) {
     ggplot2::labs(x = "Sample size", y = paste0(
       "Relative efficiency for the OBD\n(RMSE oracle / RMSE)\u00b2")) +
     .pf_theme()
+  if (is.null(s$working)) p else p + ggplot2::facet_grid(toxlab ~ model)
 }
 
 # -----------------------------------------------------------------------------

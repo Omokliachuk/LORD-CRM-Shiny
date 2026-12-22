@@ -460,12 +460,19 @@ if (sys.nframe() == 0) {
   code_id <- opt("code-id", tryCatch(
     system2("git", c("rev-parse", "--short", "HEAD"), stdout = TRUE),
     error = function(e) "unknown", warning = function(w) "unknown"))
-  paper_run(if (!is.null(PAPER$out_dirs)) PAPER$out_dirs
-            else opt("out", "results/paper"),
-            units = strsplit(opt("units", paste(paper_units(), collapse = ",")),
-                             ",")[[1]],
-            N_sim = as.integer(opt("nsim", "5000")),
-            n_cores = { k <- opt("cores", NA); if (is.na(k)) NULL else as.integer(k) },
-            seed = as.integer(opt("seed", PAPER$seed)),
-            code_id = code_id, force = "--force" %in% args)
+  # the app's settings file lists jobs, one per set of links; each is a run of
+  # its own with its own settings and folders
+  jobs <- PAPER$jobs
+  if (is.null(jobs))
+    jobs <- list(list(settings = PAPER, out = opt("out", "results/paper"),
+      units = strsplit(opt("units", paste(paper_units(), collapse = ",")),
+                       ",")[[1]]))
+  for (job in jobs) {
+    PAPER <- job$settings
+    paper_run(job$out, units = job$units,
+              N_sim = as.integer(opt("nsim", "5000")),
+              n_cores = { k <- opt("cores", NA); if (is.na(k)) NULL else as.integer(k) },
+              seed = as.integer(opt("seed", PAPER$seed)),
+              code_id = code_id, force = "--force" %in% args)
+  }
 }

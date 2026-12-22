@@ -11,7 +11,8 @@ source("../../shiny_server.R", local = TRUE)
 base_in <- list(theta1 = 0.855, theta2 = 0.566, theta3 = -5.768, theta4 = 1,
                 Gamma = 0.2, Delta = 0.2, x_L = -1.204, x_U = 5.768,
                 n_acc = "30, 45, 60, 90", n_par = 60, n_mod = "30, 60, 90",
-                nsim = 500, seed = 12345, cores = 2)
+                nsim = 500, seed = 12345, cores = 2,
+                tox_link = "logit", eff = paste0("M", 1:4))
 with_in <- function(...) modifyList(base_in, list(...))
 # no page of these tests looks in a real saved folder
 withr::local_options(lord.saved = withr::local_tempdir(.local_envir = testthat::teardown_env()),
@@ -308,27 +309,32 @@ test_that("results are saved as data, listed, and opened again", {
   saved <- withr::local_tempdir()
   s <- app_settings(small)
   dir <- app_run_dir(root, s, 20)
+  plan <- app_plan(root, s, 20)
   expect_identical(nrow(app_saved_list(saved)), 0L)
-  app_save("small run", dir, s, 20, saved)
+  app_save("small run", plan, s, 20, saved)
   lst <- app_saved_list(saved)
   expect_identical(lst$name, "small run")
   expect_identical(lst$nsim, 20L)
   # data only: nothing drawn is kept
   files <- list.files(file.path(saved, "small run"), recursive = TRUE)
   expect_false(any(grepl("\\.(png|pdf|tex)$", files)))
-  expect_error(app_save("small run", dir, s, 20, saved), "already")
-  expect_no_error(app_save("small run", dir, s, 20, saved, overwrite = TRUE))
+  expect_error(app_save("small run", plan, s, 20, saved), "already")
+  expect_no_error(app_save("small run", plan, s, 20, saved, overwrite = TRUE))
   # incomplete results are not saved
   part <- withr::local_tempdir()
   file.copy(file.path(dir[["s5"]], "s5_M1"), part, recursive = TRUE)
-  expect_error(app_save("part", part, s, 20, saved), "complete")
+  some <- plan
+  some$dir <- part
+  expect_error(app_save("part", some, s, 20, saved), "complete")
   # opened in an empty results folder: the folder of those inputs is filled
   fresh <- withr::local_tempdir()
   inp <- app_open("small run", saved, fresh)
   expect_equal(inp$theta1, small$theta1)
   expect_identical(inp$nsim, 20L)
   there <- app_run_dir(fresh, app_settings(inp), inp$nsim)
-  expect_true(all(app_done(there)))
+  # one misspecified-model pair of the four was computed, and is what is kept
+  opened <- app_plan(fresh, app_settings(inp), inp$nsim)
+  expect_identical(unname(app_done(opened)), c(TRUE, FALSE, TRUE))
   expect_identical(readLines(file.path(there[["s5"]], "s5_M1", "manifest.dcf")),
                    readLines(file.path(dir[["s5"]], "s5_M1", "manifest.dcf")))
   expect_no_error(app_open("small run", saved, fresh))   # again: nothing breaks
@@ -337,17 +343,16 @@ test_that("results are saved as data, listed, and opened again", {
 
 test_that("results that do not belong to their inputs are refused", {
   saved <- withr::local_tempdir()
-  dir <- app_run_dir(root, app_settings(small), 20)
-  expect_error(app_save("a", dir, app_settings(small), 25, saved), "do not match")
-  expect_error(app_save("b", dir, app_settings(with_in(theta1 = 0.9)), 20, saved),
+  plan <- app_plan(root, app_settings(small), 20)
+  expect_error(app_save("a", plan, app_settings(small), 25, saved), "do not match")
+  expect_error(app_save("b", plan, app_settings(with_in(theta1 = 0.9)), 20, saved),
                "do not match")
-  expect_error(app_save("c", dir, app_settings(with_in(n_acc = "30, 45")), 20, saved),
-               "do not match")
+  expect_error(app_save("c", plan, app_settings(with_in(n_acc = "30, 45")), 20,
+                        saved), "do not match")
 })
 
 test_that("a saved set says what made it", {
-  dir <- app_run_dir(root, app_settings(small), 20)
-  info <- app_saved_info(dir)
+  info <- app_saved_info(app_plan(root, app_settings(small), 20))
   expect_match(info, "20 trials")
   expect_match(info, APP_CODE_ID)
   expect_match(info, "with R [0-9]+\\.[0-9]+")
@@ -375,8 +380,9 @@ test_that("results are saved from the page and opened from it", {
   withr::local_options(lord.results = fresh)
   testServer(appServer, {
     session$setInputs(saved_sel = "from the page")
-    there <- app_run_dir(fresh, app_settings(small), 20)
-    expect_true(all(app_done(there)))
+    # the set was saved with one misspecified-model pair of the four
+    there <- app_plan(fresh, app_settings(small), 20)
+    expect_true(all(app_done(there)[c("s5", "s61")]))
     do.call(session$setInputs, small)
     session$elapse(3000)
     expect_true(!is.null(output$fig3$src))
@@ -387,56 +393,78 @@ test_that("results are saved from the page and opened from it", {
 # ---- choosing the links -----------------------------------------------------------
 test_that("the link inputs default to the paper's and are checked", {
   s <- app_settings(base_in)
-  expect_identical(c(s$tox_link, s$eff, s$work_eff, s$true_tox, s$true_eff),
-                   c("logit", "All", "M1", "probit", "M2"))
-  expect_identical(app_models(s), paste0("M", 1:4))
-  s <- app_settings(with_in(tox_link = "cauchit", eff = "M3", true_tox = "logit",
+  expect_identical(s$tox_link, "logit")
+  expect_identical(s$eff, paste0("M", 1:4))
+  expect_identical(c(s$true_tox, s$true_eff), c("probit", "M2"))
+  expect_identical(app_settings(with_in(eff = "All"))$eff, paste0("M", 1:4))
+  # several of each, always in the same order
+  s <- app_settings(with_in(tox_link = c("cloglog", "cauchit"),
+                            eff = c("M4", "M1"), true_tox = "logit",
                             true_eff = "M4", deltas = "0.3, 0.1",
                             delta_sim = 0.1))
-  expect_identical(app_models(s), "M3")
-  expect_identical(s$work_eff, "M3")
+  expect_identical(s$tox_link, c("cauchit", "cloglog"))
+  expect_identical(s$eff, c("M1", "M4"))
   expect_equal(s$deltas, c(0.1, 0.3))
   expect_identical(app_settings(app_inputs_of(s, 20)), s)
   expect_error(app_settings(with_in(tox_link = "identity")), "toxicity link")
   expect_error(app_settings(with_in(eff = "M9")), "efficacy link")
+  # nothing ticked is an error, not the default
+  none <- base_in; none["tox_link"] <- list(NULL)
+  expect_error(app_settings(none), "toxicity link")
+  none <- base_in; none["eff"] <- list(NULL)
+  expect_error(app_settings(none), "efficacy link")
   expect_error(app_settings(with_in(deltas = "1.5")), "between 0 and 1")
   expect_error(app_settings(with_in(delta_sim = 0)), "between 0 and 1")
   expect_null(app_design_problem(app_settings(with_in(tox_link = "cloglog",
                                                       true_tox = "cauchit"))))
 })
 
-test_that("a study is redone only when an input it depends on changes", {
-  at <- function(...) app_run_dir("r", app_settings(with_in(...)), 20)
-  a <- at()
-  expect_identical(at(eff = "M3")[c("s5", "s61")], a[c("s5", "s61")])
-  expect_false(at(eff = "M3")[["s62"]] == a[["s62"]])   # its working link
-  expect_identical(at(eff = "M1"), a)
-  expect_identical(at(true_tox = "logit")[c("s5", "s61")], a[c("s5", "s61")])
-  expect_false(at(true_tox = "logit")[["s62"]] == a[["s62"]])
-  expect_identical(at(delta_sim = 0.1)[c("s5", "s62")], a[c("s5", "s62")])
-  expect_false(at(delta_sim = 0.1)[["s61"]] == a[["s61"]])
-  expect_true(all(at(tox_link = "probit") != a))
+test_that("a selection is every combination, each in the folder of its own", {
+  at <- function(...) app_plan("r", app_settings(with_in(...)), 20)
+  a <- at(tox_link = c("logit", "cauchit"), eff = c("M1", "M4"))
+  expect_identical(nrow(a), 12L)                  # 2 x 2 pairs, three studies
+  expect_identical(unique(a$part), c("s5", "s62", "s61"))
+  expect_identical(paste(a$tox, a$eff)[a$part == "s62"],
+                   c("logit M1", "logit M4", "cauchit M1", "cauchit M4"))
+  # accuracy and parameters: one folder per toxicity link; model: one per pair
+  expect_length(unique(a$dir[a$part == "s5"]), 2)
+  expect_length(unique(a$dir[a$part == "s62"]), 4)
+  # a cell is the same folder whatever else is ticked
+  one <- at(tox_link = "cauchit", eff = "M4")
+  expect_true(all(one$dir %in% a$dir))
+  other <- at(tox_link = "cauchit", eff = "M4", true_tox = "logit")
+  expect_identical(other$dir[other$part != "s62"], one$dir[one$part != "s62"])
+  expect_false(other$dir[other$part == "s62"] == one$dir[one$part == "s62"])
 })
 
-test_that("picking one efficacy link of a finished run shows it without a run", {
+test_that("a part of a finished run shows without a run", {
   withr::local_options(lord.results = root)
   testServer(appServer, {
-    do.call(session$setInputs, c(small, eff = "M3"))
+    do.call(session$setInputs, modifyList(small, list(eff = "M3")))
     session$elapse(3000)
-    # accuracy and misspecified parameters are there; its own misspecified-model
-    # study is not
     for (f in c("fig1", "fig2", "fig3", "fig6", "fig7"))
       expect_true(!is.null(output[[f]]$src), label = f)
     expect_match(output$table2, "D-eff. M3")
     expect_false(grepl("D-eff. M1", output$table2, fixed = TRUE))
+    # the misspecified-model pair of M3 was not computed
     expect_match(output$s62_status$html, "Press Run")
+  })
+})
+
+test_that("the misspecified model shows the pairs it has and names the rest", {
+  withr::local_options(lord.results = root)
+  testServer(appServer, {
+    do.call(session$setInputs, small)
+    session$elapse(3000)
+    expect_true(!is.null(output$fig8$src))
+    expect_match(output$s62_note$html, "Not computed yet: logit/probit")
   })
 })
 
 test_that("a saved set from before the links could be chosen opens", {
   saved <- withr::local_tempdir()
-  dir <- app_run_dir(root, app_settings(small), 20)
-  app_save("old", dir, app_settings(small), 20, saved)
+  app_save("old", app_plan(root, app_settings(small), 20), app_settings(small),
+           20, saved)
   f <- file.path(saved, "old", "saved.rds")
   x <- readRDS(f)
   x$inputs <- x$inputs[setdiff(names(x$inputs), c("tox_link", "eff", "deltas",
@@ -445,27 +473,71 @@ test_that("a saved set from before the links could be chosen opens", {
   saveRDS(x, f)
   fresh <- withr::local_tempdir()
   inp <- app_open("old", saved, fresh)
-  expect_identical(inp$eff, "All")
-  expect_true(all(app_done(app_run_dir(fresh, app_settings(inp), 20),
-                           app_settings(inp))))
+  expect_identical(inp$eff, paste0("M", 1:4))
+  plan <- app_plan(fresh, app_settings(inp), 20)
+  expect_identical(unname(app_done(plan)), c(TRUE, FALSE, TRUE))
+  expect_identical(sum(app_ready(plan)$part == "s62"), 1L)
 })
 
-test_that("a background run with other links writes each study to its folder", {
+test_that("a background run of several links: every combination, shown together", {
   res <- withr::local_tempdir()
-  s <- app_settings(with_in(tox_link = "cauchit", eff = "M2", true_tox = "cloglog",
-                            true_eff = "M4", n_acc = "30", n_mod = "30",
-                            n_par = 30, deltas = "0.2"))
-  root_dir <- getwd()
+  saved <- withr::local_tempdir()
+  s <- app_settings(with_in(tox_link = c("logit", "cauchit"), eff = c("M2", "M4"),
+                            true_tox = "cloglog", true_eff = "M4", n_acc = "30",
+                            n_mod = "30", n_par = 30, deltas = "0.2"))
   withr::with_dir("../..", {
     app_start(res, s, 4, cores = 2)
-    APP_JOBS$current$proc$wait(240000)
+    APP_JOBS$current$proc$wait(600000)
   })
   # the folder names carry the source files' fingerprint, read from the app's
   # own folder
-  dirs <- withr::with_dir("../..", app_run_dir(res, s, 4))
-  withr::with_dir("../..", expect_true(all(app_done(dirs, s))))
-  d <- load_paper(dirs[["s62"]], parts = "s62")
-  expect_identical(d$tox_link, "cauchit")
-  expect_identical(table3(d)$models$model[1:2],
-                   c("Truth: cloglog/cloglog", "Working: cauchy/probit at theta0"))
+  plan <- withr::with_dir("../..", app_plan(res, s, 4))
+  expect_true(all(app_done(plan)))
+
+  d <- list(s5 = load_cells(plan[plan$part == "s5", ]),
+            s61 = load_cells(plan[plan$part == "s61", ]),
+            s62 = load_cells(plan[plan$part == "s62", ]))
+  s5 <- sec5_summary(d$s5)
+  expect_setequal(paste(s5$tox, s5$model),
+                  c("logit M2", "logit M4", "cauchit M2", "cauchit M4"))
+  s62 <- sec62_simulation(d$s62)
+  expect_length(unique(paste(s62$tox, s62$working)), 4)
+
+  t3 <- table3(d$s62)
+  expect_identical(t3$models$model[1], "Truth: cloglog/cloglog")
+  expect_identical(sum(startsWith(t3$models$model, "Truth")), 1L)
+  expect_identical(nrow(t3$models), 9L)           # the truth, two rows a pair
+  expect_identical(sum(startsWith(t3$designs$design, "Oracle")), 1L)
+  expect_identical(nrow(t3$designs), 13L)         # the oracle, three a pair
+  expect_false(anyDuplicated(t3$designs$design) > 0)
+  t2 <- table2(d$s61)
+  t4 <- table4(d$s62)
+  expect_setequal(t2$tox, c("logit", "Cauchy"))
+  expect_length(unique(t4$working), 4)
+  for (k in c("table2", "table3a", "table3b", "table4")) {
+    raw <- switch(k, table2 = t2, table3a = t3$models, table3b = t3$designs,
+                  table4 = t4)
+    shown <- table_display(k, raw)
+    expect_false(any(grepl("_", names(shown))), label = k)
+  }
+  for (tex in list(tex_table2(t2), tex_table3a(t3$models),
+                   tex_table3b(t3$designs), tex_table4(t4)))
+    expect_true(any(grepl("tabular", tex)))
+
+  figs <- list(fig3(d$s5), fig4(d$s5), fig5(d$s5), fig6(d$s61), fig7(d$s61),
+               fig8(d$s62))
+  for (i in seq_along(figs)) {
+    f <- tempfile(fileext = ".png")
+    expect_no_error(suppressWarnings(
+      ggplot2::ggsave(f, figs[[i]], width = 16, height = 14, dpi = 60)))
+    expect_gt(file.size(f), 2000)
+  }
+
+  # saved, opened elsewhere, and on the page
+  app_save("many", plan, s, 4, saved)
+  fresh <- withr::local_tempdir()
+  inp <- withr::with_dir("../..", app_open("many", saved, fresh))
+  expect_identical(inp$tox_link, c("logit", "cauchit"))
+  again <- withr::with_dir("../..", app_plan(fresh, app_settings(inp), 4))
+  expect_true(all(app_done(again)))
 })

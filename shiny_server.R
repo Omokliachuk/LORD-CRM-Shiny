@@ -51,42 +51,40 @@ appServer <- function(input, output, session) {
                   error = function(e) e)
     if (inherits(s, "error"))
       shiny::validate(shiny::need(FALSE, conditionMessage(s)))
-    list(s = s, d = app_designs(s))
+    list(s = s, d = setNames(lapply(s$tox_link, function(t) app_designs(s, t)),
+                             s$tox_link))
   })
 
-  # ---- results: the folder of the current inputs ----------------------------
+  # ---- results: the folders of the current inputs ---------------------------
   current <- shiny::reactive({
     v <- values()
     tryCatch({
       s <- app_settings(v)
       nsim <- app_check_nsim(v$nsim)
-      list(s = s, nsim = nsim, dir = app_run_dir(app_root(), s, nsim))
+      list(s = s, nsim = nsim, plan = app_plan(app_root(), s, nsim),
+           job = app_job_dir(app_root(), s, nsim))
     }, error = function(e) list(problem = conditionMessage(e)))
   })
 
-  # One key per study: its folder and the models shown, once those are complete
-  # there. A reactiveVal only wakes what depends on it when the key really
-  # changes.
-  keys <- lapply(APP_PARTS, function(p) shiny::reactiveVal(NA_character_))
+  # One key per study: the rows of the plan that can be shown. A reactiveVal
+  # only wakes what depends on it when the key really changes.
+  keys <- lapply(APP_PARTS, function(p) shiny::reactiveVal(NULL))
   shiny::observe({
     shiny::invalidateLater(2000)
     x <- current()
-    done <- if (is.null(x$dir)) NULL else app_done(x$dir, x$s)
+    ready <- if (is.null(x$plan)) NULL else app_ready(x$plan)
     for (p in names(APP_PARTS)) {
-      # the misspecified-model study is one study whatever is selected
-      models <- if (is.null(x$dir) || p == "s62") "" else app_models(x$s)
-      keys[[p]](if (isTRUE(done[[p]]))
-        paste(c(x$dir[[p]], models), collapse = "|") else NA_character_)
+      rows <- ready[ready$part == p, ]
+      rownames(rows) <- NULL
+      keys[[p]](if (NROW(rows)) rows)
     }
   })
 
   results <- function(part, summarise) shiny::reactive({
-    key <- keys[[part]]()
-    shiny::req(!is.na(key))
-    at <- strsplit(key, "|", fixed = TRUE)[[1]]
+    rows <- keys[[part]]()
+    shiny::req(rows)
     shiny::withProgress(message = "Loading results", {
-      d <- load_paper(at[1], parts = part,
-                      models = if (length(at) > 1) at[-1] else PF_MODELS)
+      d <- load_cells(rows)
       list(d = d, sum = summarise(d))
     })
   })
@@ -97,43 +95,69 @@ appServer <- function(input, output, session) {
   for (p in names(APP_PARTS)) local({
     part <- p
     flag <- paste0("has_", part)
-    output[[flag]] <- shiny::reactive(!is.na(keys[[part]]()))
+    output[[flag]] <- shiny::reactive(!is.null(keys[[part]]()))
     shiny::outputOptions(output, flag, suspendWhenHidden = FALSE)
 
     output[[paste0(part, "_status")]] <- shiny::renderUI({
-      if (!is.na(keys[[part]]())) return(NULL)
+      if (!is.null(keys[[part]]())) return(NULL)
       x <- current()
       shiny::helpText(
         if (!is.null(x$problem)) x$problem
-        else if (app_running() && identical(APP_JOBS$current$dir,
-                                            app_job_dir(app_root(), x$s, x$nsim)))
+        else if (app_running() && identical(APP_JOBS$current$dir, x$job))
           "Being computed. This fills in when its part of the run is done."
         else "No results for these values yet. Press Run.")
     })
   })
 
-  notes <- function(x) if (!is.null(x))
+  notes <- function(x) if (length(x))
     shiny::div(class = "alert alert-warning", lapply(x, shiny::p))
-  output$s5_note  <- shiny::renderUI(notes(app_note_accuracy(acc()$d)))
-  output$s61_note <- shiny::renderUI(notes(app_note_parameters(par()$d)))
-  output$s62_note <- shiny::renderUI(notes(app_note_model(mod()$d)))
+  # a note of every cell, with its links named when there are several
+  cell_notes <- function(d, note) {
+    if (is.null(d$cells)) return(note(d))
+    unique(unlist(lapply(d$cells, function(x) {
+      n <- note(x)
+      if (length(n)) paste0(PF_TOX_STRIP[[x$tox_link]], ". ", n)
+    })))
+  }
+  output$s5_note  <- shiny::renderUI(notes(cell_notes(acc()$d,
+                                                      app_note_accuracy)))
+  output$s61_note <- shiny::renderUI(notes(cell_notes(par()$d,
+                                                      app_note_parameters)))
+  output$s62_note <- shiny::renderUI({
+    d <- mod()$d
+    x <- current()
+    plan <- x$plan[x$plan$part == "s62", ]
+    ready <- keys$s62()
+    left <- plan[!plan$dir %in% ready$dir, ]
+    notes(c(
+      unique(unlist(lapply(if (is.null(d$cells)) list(d) else d$cells,
+                           app_note_model))),
+      if (NROW(left)) paste0(
+        "Not computed yet: ",
+        paste(mapply(paper_pair_name, left$tox, left$eff), collapse = ", "),
+        " (working toxicity/efficacy). Press Run.")))
+  })
 
   # ---- figures --------------------------------------------------------------
+  # one design picture per toxicity link, each headed by it when there are more
+  designs <- function(plot_one) {
+    x <- design()
+    lapply(x$s$tox_link, function(t) {
+      p <- plot_one(x$s, x$d[[t]], t)
+      if (length(x$s$tox_link) > 1) p + ggplot2::ggtitle(PF_TOX_STRIP[[t]])
+      else p
+    })
+  }
   figure <- function(key) switch(key,
-    fig1 = {
-      x <- design()
-      plot_pi_theoretical(x$s$theta0, Gamma = x$s$Gamma, Delta = x$s$Delta,
-                          x_L = x$s$x_L, x_U = x$s$x_U, models = names(x$d),
-                          tox = x$s$tox_link,
-                          designs = lapply(x$d, function(d)
-                            if (length(d$x) >= 1) d))
-    },
-    fig2 = {
-      x <- design()
-      plot_sensitivity_grid(x$s$theta0, x$s$x_L, x$s$x_U, Gamma = x$s$Gamma,
-                            Delta = x$s$Delta, models = names(x$d),
-                            designs = x$d, tox = x$s$tox_link)
-    },
+    fig1 = designs(function(s, d, t)
+      plot_pi_theoretical(s$theta0, Gamma = s$Gamma, Delta = s$Delta,
+                          x_L = s$x_L, x_U = s$x_U, models = names(d), tox = t,
+                          designs = lapply(d, function(z)
+                            if (length(z$x) >= 1) z))),
+    fig2 = designs(function(s, d, t)
+      plot_sensitivity_grid(s$theta0, s$x_L, s$x_U, Gamma = s$Gamma,
+                            Delta = s$Delta, models = names(d), designs = d,
+                            tox = t)),
     fig3 = fig3(acc()$d, acc()$sum),
     fig4 = fig4(acc()$d, acc()$sum),
     fig5 = fig5(acc()$d, acc()$sum),
@@ -141,11 +165,35 @@ appServer <- function(input, output, session) {
     fig7 = fig7(par()$d, par()$sum),
     fig8 = fig8(mod()$d, mod()$sum))
 
-  draw <- function(file, key, ext) {
+  # The printed size in inches. Further toxicity links add rows.
+  size <- function(key) {
     f <- APP_FIGURES[[key]]
-    p <- figure(key)
+    if (key %in% c("fig1", "fig2"))
+      return(c(f$w, f$h * length(design()$s$tox_link)))
+    rows <- keys[[if (key == "fig8") "s62" else
+                  if (key %in% c("fig6", "fig7")) "s61" else "s5"]]()
+    ntox <- length(unique(rows$tox))
+    if (key == "fig8") {
+      if (nrow(rows) == 1) return(c(f$w, f$h))
+      return(c(max(f$w, 4 * length(unique(rows$eff)) + 2), 3.5 * ntox + 3.5))
+    }
+    c(f$w, f$h * (1 + 0.7 * (ntox - 1)))
+  }
+
+  # several design pictures are stacked into one page
+  stack <- function(p) {
+    if (inherits(p, "ggplot")) return(p)
+    if (length(p) == 1) return(p[[1]])
+    grDevices::pdf(NULL)
+    on.exit(grDevices::dev.off())
+    do.call(rbind, c(lapply(p, ggplot2::ggplotGrob), size = "first"))
+  }
+  draw <- function(file, key, ext) {
+    p  <- figure(key)
+    wh <- size(key)
     suppressWarnings(ggplot2::ggsave(
-      file, p, width = f$w, height = f$h, dpi = 200,
+      file, stack(p), width = wh[1], height = wh[2], dpi = 200,
+      limitsize = FALSE,
       device = if (ext == "pdf") grDevices::cairo_pdf else "png"))
   }
 
@@ -210,39 +258,46 @@ appServer <- function(input, output, session) {
     once = TRUE)
   shiny::observeEvent(input$saved_refresh, refresh_saved(input$saved_sel))
 
-  opened <- shiny::reactiveVal(NA_character_)
-  # the folders of these inputs with every efficacy link shown
-  whole_set <- function(s, nsim) {
-    s$eff <- "All"; s$work_eff <- "M1"
-    app_run_dir(app_root(), s, nsim)
+  # What was opened or saved: its inputs apart from the links, and its links
+  opened <- shiny::reactiveVal(NULL)
+  links_of <- function(s, nsim) {
+    tox <- s$tox_link; eff <- s$eff
+    s$tox_link <- "logit"; s$eff <- PAPER_MODELS
+    list(rest = app_run_id(s, nsim), tox = tox, eff = eff)
   }
   shiny::observeEvent(input$saved_sel, {
     name <- input$saved_sel
     if (is.null(name) || identical(name, "---")) return()
     tryCatch({
       inp <- app_open(name)
-      opened(whole_set(app_settings(inp), inp$nsim))
+      opened(links_of(app_settings(inp), inp$nsim))
       for (k in c("theta1", "theta2", "theta3", "theta4", "Gamma", "Delta",
                   "x_L", "x_U", "n_par", "nsim", "seed", "delta_sim"))
         shiny::updateNumericInput(session, k, value = inp[[k]])
       for (k in c("n_acc", "n_mod", "deltas"))
         shiny::updateTextInput(session, k, value = inp[[k]])
-      for (k in c("tox_link", "eff", "true_tox", "true_eff"))
+      for (k in c("tox_link", "eff"))
+        shiny::updateCheckboxGroupInput(session, k, selected = inp[[k]])
+      for (k in c("true_tox", "true_eff"))
         shiny::updateSelectInput(session, k, selected = inp[[k]])
     }, error = function(e) say(conditionMessage(e)))
   })
-  # inputs that no longer lead to the opened results: no saved set is open
-  # picking one efficacy link of an opened set only narrows what is shown
-  shiny::observeEvent(current()$dir, {
+  # Inputs that no longer lead to the opened results: no saved set is open.
+  # Unticking links of an opened set only narrows what is shown.
+  shiny::observe({
     x <- current()
-    if (!identical(input$saved_sel, "---") &&
-        (is.null(x$dir) || !identical(whole_set(x$s, x$nsim), opened())))
+    was <- opened()
+    if (is.null(was) || identical(shiny::isolate(input$saved_sel), "---")) return()
+    now <- if (!is.null(x$s)) links_of(x$s, x$nsim)
+    if (is.null(now) || !identical(now$rest, was$rest) ||
+        !all(now$tox %in% was$tox) || !all(now$eff %in% was$eff))
       shiny::updateSelectInput(session, "saved_sel", selected = "---")
-  }, ignoreInit = TRUE)
+  })
 
   shiny::observeEvent(input$saved_save, {
     x <- current()
-    if (!is.null(x$problem) || !all(app_done(x$dir, x$s)))
+    if (!is.null(x$problem) ||
+        !all(names(APP_PARTS) %in% app_ready(x$plan)$part))
       return(say("There are no complete results for these inputs to save. Press Run first."))
     shiny::showModal(shiny::modalDialog(
       title = "Save these results",
@@ -256,9 +311,9 @@ appServer <- function(input, output, session) {
   shiny::observeEvent(input$saved_confirm, {
     x <- current()
     tryCatch({
-      app_save(input$saved_name, x$dir, x$s, x$nsim)
+      app_save(input$saved_name, x$plan, x$s, x$nsim)
       shiny::removeModal()
-      opened(whole_set(x$s, x$nsim))
+      opened(links_of(x$s, x$nsim))
       refresh_saved(app_save_name(input$saved_name))
     }, error = function(e) say(conditionMessage(e)))
   })
@@ -282,25 +337,25 @@ appServer <- function(input, output, session) {
     shiny::invalidateLater(2000)
     x <- current()
     job <- APP_JOBS$current
-    log <- if (is.null(x$dir)) "" else
-      file.path(app_job_dir(app_root(), x$s, x$nsim), "run.log")
-    mine <- !is.null(job) && !is.null(x$dir) &&
-      identical(job$dir, app_job_dir(app_root(), x$s, x$nsim))
+    log <- if (is.null(x$job)) "" else file.path(x$job, "run.log")
+    mine <- !is.null(job) && !is.null(x$job) && identical(job$dir, x$job)
     lines <- if (file.exists(log)) readLines(log, warn = FALSE) else character(0)
-    done <- if (is.null(x$dir)) FALSE else app_done(x$dir, x$s)
+    done <- if (is.null(x$plan)) FALSE else app_done(x$plan)
     shiny::helpText(
       if (app_running() && mine)
-        paste("Running.", app_progress(lines, job$units))
+        paste("Running.", app_progress(lines, job$units, job$tox))
       else if (app_running())
         "A run for other values is going. Stop it to start this one."
       else if (all(done))
         shiny::tagList("All results for these values are ready.", shiny::br(),
-                       app_saved_info(x$dir, x$s))
+                       app_saved_info(x$plan))
       else if (mine && !identical(job$proc$get_exit_status(), 0L))
         paste("The run stopped before the end.",
               paste(utils::tail(grep("Error|stop", lines, value = TRUE), 2),
                     collapse = " "))
-      else if (any(done)) "Some results are ready. Press Run to finish."
+      else if (any(done))
+        shiny::tagList("Some results are ready. Press Run to finish.",
+                       shiny::br(), app_saved_info(x$plan))
       else NULL)
   })
 }
