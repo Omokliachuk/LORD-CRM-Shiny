@@ -1,6 +1,6 @@
 # Locally Optimal Restricted Designs for Phase I–II Dose Finding
 
-### ▶ [View-only online demo](https://01a2a40e-5000-3a89-7b37-ef7285860234.share.connect.posit.cloud)
+### ▶ [Online demo (view-only)](https://01a2a40e-5000-3a89-7b37-ef7285860234.share.connect.posit.cloud)
 
 This repository holds the full application. The demo shows precomputed results
 (5,000 trials per scenario) for a choice of link functions; it runs no
