@@ -423,7 +423,7 @@ paper_s62 <- function(N_sim, settings, n_cores) {
 
 paper_run <- function(out, units = paper_units(), N_sim = 5000, n_cores = NULL,
                       seed = PAPER$seed, code_id = "unknown", force = FALSE,
-                      ids = 1:17, deltas = PAPER$deltas,
+                      ids = 1:17, deltas = PAPER$deltas, record_host = FALSE,
                       source_files = c("dose_sim_v2.R", "robustness.R",
                                        "paper_sim.R", "native/fmle_fast.c")) {
   unknown <- setdiff(units, paper_units())
@@ -454,11 +454,17 @@ paper_run <- function(out, units = paper_units(), N_sim = 5000, n_cores = NULL,
       s61 = paper_s61(mk, N_sim, settings, n_cores, ids = ids, deltas = deltas),
       s62 = paper_s62(N_sim, settings, n_cores)))
     .paper_write(res, dir)
+    # A saved set can end up in the public repository, so by default the
+    # manifest keeps the R version and the date only: no machine name, no time
+    # of day with its time zone. --host opts in for a local run.
     write.dcf(rbind(c(stamp,
-      r_version = R.version.string, host = Sys.info()[["nodename"]],
+      r_version = R.version.string,
+      host = if (record_host) Sys.info()[["nodename"]] else "not recorded",
       workers = as.character(if (is.null(n_cores)) NA else n_cores),
-      started = format(t0, "%Y-%m-%d %H:%M:%S %Z"),
-      finished = format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"))), manifest)
+      started = format(t0, if (record_host) "%Y-%m-%d %H:%M:%S %Z" else "%Y-%m-%d"),
+      finished = format(Sys.time(),
+                        if (record_host) "%Y-%m-%d %H:%M:%S %Z" else "%Y-%m-%d"))),
+      manifest)
     message(sprintf("== %s done, %.1f min", unit,
                     as.numeric(difftime(Sys.time(), t0, units = "mins"))))
   }
@@ -495,6 +501,7 @@ if (sys.nframe() == 0) {
               N_sim = as.integer(opt("nsim", "5000")),
               n_cores = { k <- opt("cores", NA); if (is.na(k)) NULL else as.integer(k) },
               seed = as.integer(opt("seed", PAPER$seed)),
-              code_id = code_id, force = "--force" %in% args)
+              code_id = code_id, force = "--force" %in% args,
+              record_host = "--host" %in% args)
   }
 }
