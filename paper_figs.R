@@ -129,6 +129,16 @@ relative_efficiency <- function(oracle, other, target, truth) {
   utils::read.csv(f, stringsAsFactors = FALSE)
 }
 
+# A unit holds its trial rows, or, in the view-only app, the summary of them
+.pf_trials <- function(dir, unit) {
+  if (file.exists(file.path(dir, unit, "summary.csv"))) return(NULL)
+  .pf_read(dir, unit, "trials.csv")
+}
+.pf_summary <- function(dir, unit) {
+  if (!file.exists(file.path(dir, unit, "summary.csv"))) return(NULL)
+  .pf_read(dir, unit, "summary.csv")
+}
+
 .pf_models <- function(dir) {
   m <- .pf_read(dir, "s62", "models.csv")
   m$model <- pf_link_names(m$model)
@@ -176,18 +186,19 @@ load_paper <- function(dir, parts = c("s5", "s61", "s62"), models = PF_MODELS) {
        theta0 = as.numeric(strsplit(info[[1]]$theta0, " ")[[1]]),
        s5 = if ("s5" %in% parts) lapply(setNames(models, models), function(m) {
          u <- paste0("s5_", m)
-         list(trials = .pf_read(dir, u, "trials.csv"),
+         list(trials = .pf_trials(dir, u), summary = .pf_summary(dir, u),
               targets = .pf_read(dir, u, "targets.csv"),
               design = .pf_read(dir, u, "design.csv"))
        }),
        s61 = if ("s61" %in% parts) lapply(setNames(models, models), function(m) {
          u <- paste0("s61_", m)
-         list(trials = .pf_read(dir, u, "trials.csv"),
+         list(trials = .pf_trials(dir, u), summary = .pf_summary(dir, u),
               targets = .pf_read(dir, u, "targets.csv"),
               designs = .pf_read(dir, u, "designs.csv"),
               efficiency = .pf_read(dir, u, "efficiency.csv"))
        }),
-       s62 = if ("s62" %in% parts) list(trials = .pf_read(dir, "s62", "trials.csv"),
+       s62 = if ("s62" %in% parts) list(trials = .pf_trials(dir, "s62"),
+                  summary = .pf_summary(dir, "s62"),
                   models = .pf_models(dir),
                   designs = .pf_read(dir, "s62", "designs.csv"),
                   efficiency = .pf_read(dir, "s62", "efficiency.csv")))
@@ -251,6 +262,7 @@ sec5_summary <- function(d) .pf_cells(d, .sec5_summary)
 .sec5_summary <- function(d) {
   one <- function(m) {
     u <- d$s5[[m]]
+    if (!is.null(u$summary)) return(u$summary)
     g <- split(u$trials, list(u$trials$method, u$trials$n), drop = TRUE)
     do.call(rbind, lapply(g, function(t) {
       cbind(model = m, method = t$method[1], n = t$n[1],
@@ -279,6 +291,7 @@ sec61_simulation <- function(d) .pf_cells(d, .sec61_simulation)
 .sec61_simulation <- function(d) {
   one <- function(m) {
     u <- d$s61[[m]]
+    if (!is.null(u$summary)) return(u$summary)
     g <- split(u$trials, list(u$trials$delta, u$trials$true_id, u$trials$config),
                drop = TRUE)
     r <- do.call(rbind, lapply(g, function(t) {
@@ -312,6 +325,7 @@ sec61_efficiency <- function(d) .pf_cells(d, .sec61_efficiency)
 sec62_simulation <- function(d) .pf_cells(d, .sec62_simulation, pair = TRUE)
 
 .sec62_simulation <- function(d) {
+  if (!is.null(d$s62$summary)) return(d$s62$summary)
   t  <- d$s62$trials
   tr <- d$s62$models[1, ]                                       # the truth
   theta <- unlist(tr[paste0("theta", 1:4)])
@@ -345,7 +359,8 @@ sec62_simulation <- function(d) .pf_cells(d, .sec62_simulation, pair = TRUE)
 # Tables
 # -----------------------------------------------------------------------------
 # `delta` is the size of the difference the trials were simulated at
-table2 <- function(d, delta = d$s61[[1]]$trials$delta[1]) {
+table2 <- function(d, delta = c(d$s61[[1]]$trials$delta,
+                                 d$s61[[1]]$summary$delta)[1]) {
   if (!is.null(d$cells)) {
     parts <- lapply(d$cells, function(x)
       cbind(tox = PF_TOX_NAME[[x$tox_link]], table2(x, delta)))

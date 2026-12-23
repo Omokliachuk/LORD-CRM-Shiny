@@ -19,7 +19,7 @@
 local({
 
   REQUIRED_PKGS <- c(
-    "shiny", "processx",                           # app and background run
+    "shiny",                                       # app
     "tidyverse", "ggplot2", "dplyr",               # wrangling and plots
     "doParallel", "foreach",                       # parallel backend
     "detectseparation"                             # MLE existence oracle

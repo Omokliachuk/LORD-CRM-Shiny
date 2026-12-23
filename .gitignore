@@ -58,6 +58,10 @@ Scenarios/*
 !LICENSE
 
 # 5. Keep .gitignore tracked
+# view-only branch: the shipped results and their builder
+!build_view_data.R
+!data/
+!data/**
 !.gitignore
 # Manual PDF output
 !Manual.pdf
@@ -77,10 +81,5 @@ docs/*
 !native/fmle_fast.c
 
 # The two saved result sets that come with the app; sets a user saves stay local
-!saved/
 saved/*
-!saved/paper/
-!saved/paper/**
-!saved/paper - misspecified model/
-!saved/paper - misspecified model/**
 

@@ -1,9 +1,11 @@
-# shiny_ui.R — the page: one set of inputs, four steps, one sub-tab per result
+# shiny_ui.R — the page: the link choices, four steps, one sub-tab per result
 # =============================================================================
-# Design is drawn from the inputs at once. The other three steps show the
-# results computed for exactly the current inputs (shiny_run.R), or say that
-# there are none yet. Every figure and every table has a sub-tab of its own.
+# Design is drawn from the choices at once. The other three steps show the
+# shipped results for the chosen links (shiny_run.R).
 # =============================================================================
+
+# where the application that runs the simulations is kept
+APP_FULL <- "https://github.com/Omokliachuk/LORD-CRM-Shiny"
 
 .ui_pair <- function(a, b)
   shiny::fluidRow(shiny::column(6, a), shiny::column(6, b))
@@ -54,121 +56,34 @@
       shiny::br(), shiny::br(),
       .ui_views(paste0(part, "_view"), ...)))
 
-# The saved-results bar sits in the top-right corner, opposite the title. The
-# select's own text is left-aligned, and its open list may be wider than the box
-# and grows leftwards, so a long name still reads in full.
-.ui_saved_css <- "
-  #inputs > li > a { padding-left: 8px; padding-right: 8px; }
-  #saved_bar .form-group { margin-bottom: 0; }
-  #saved_bar .selectize-control { margin-bottom: 0; text-align: left; }
-  #saved_bar .selectize-input { padding-right: 26px; }
-  #saved_bar .selectize-dropdown {
-    text-align: left; width: auto !important; min-width: 100%;
-    right: 0; left: auto; }
-  #saved_bar .selectize-dropdown .option { white-space: nowrap; }"
-
-.ui_saved_bar <- function()
-  shiny::div(
-    id = "saved_bar", style = "text-align:right; padding-top:26px;",
-    shiny::span(style = "font-weight:600; margin-right:6px; vertical-align:middle;",
-                "Saved results"),
-    shiny::div(style = "display:inline-block; vertical-align:middle; width:260px;",
-               # "---" is a value, not "": selectize hides an empty-valued choice
-               shiny::selectInput("saved_sel", label = NULL,
-                                  choices = c("---" = "---"), width = "100%")),
-    shiny::div(style = "display:inline-block; vertical-align:middle; margin-left:6px;",
-               shiny::actionButton("saved_save", label = NULL, class = "btn-sm",
-                                   icon = shiny::icon("floppy-disk"),
-                                   title = "Save the results for these inputs"),
-               shiny::actionButton("saved_refresh", label = NULL, class = "btn-sm",
-                                   icon = shiny::icon("arrows-rotate"),
-                                   title = "Look in the saved folder again")))
-
-# Ctrl+Z and Ctrl+Y step through the inputs, also from inside a number field,
-# where the browser would otherwise undo the typing alone
-.ui_keys_js <- "
-document.addEventListener('keydown', function(e) {
-  if (!(e.ctrlKey || e.metaKey)) return;
-  var k = e.key.toLowerCase();
-  var undo = k === 'z' && !e.shiftKey;
-  var redo = k === 'y' || (k === 'z' && e.shiftKey);
-  if (!undo && !redo) return;
-  e.preventDefault();
-  e.stopPropagation();
-  Shiny.setInputValue(undo ? 'undo_key' : 'redo_key', Date.now(),
-                      {priority: 'event'});
-}, true);
-"
-
 ui <- shiny::fluidPage(
-  shiny::tags$head(shiny::tags$style(shiny::HTML(.ui_saved_css)),
-                   shiny::tags$script(shiny::HTML(.ui_keys_js))),
-  shiny::fluidRow(
-    shiny::column(
-      7, shiny::titlePanel(
-        "Locally Optimal Restricted Designs for Phase I-II Dose Finding")),
-    shiny::column(5, .ui_saved_bar())),
+  shiny::titlePanel(
+    "Locally Optimal Restricted Designs for Phase I-II Dose Finding"),
   shiny::sidebarLayout(
     shiny::sidebarPanel(
       width = 3,
-      shiny::tabsetPanel(
-        id = "inputs",
-        shiny::tabPanel(
-          "Model values", shiny::br(),
-          .ui_pair(shiny::checkboxGroupInput("tox_link", "Toxicity links F",
-                                             APP_TOX, APP_DEFAULTS$tox_link),
-                   shiny::checkboxGroupInput("eff", "Efficacy links G",
-                                             APP_EFF, APP_DEFAULTS$eff)),
-          shiny::helpText("Every ticked toxicity link is run with every ticked",
-                          "efficacy link."),
-          .ui_pair(.ui_number("theta1", "\u03b81, efficacy intercept", 0.1),
-                   .ui_number("theta2", "\u03b82, efficacy slope", 0.1)),
-          .ui_pair(.ui_number("theta3", "\u03b83, toxicity intercept", 0.1),
-                   .ui_number("theta4", "\u03b84, toxicity slope", 0.1)),
-          .ui_pair(.ui_number("Gamma", "\u0393, toxicity limit", 0.05),
-                   .ui_number("Delta", "\u0394, neutrality limit", 0.05)),
-          .ui_pair(.ui_number("x_L", "Lowest log-dose", 0.1),
-                   .ui_number("x_U", "Highest log-dose", 0.1))),
-        shiny::tabPanel(
-          "True assumptions", shiny::br(),
-          shiny::strong("Misspecified parameters"),
-          shiny::textInput("deltas", "\u03b4 for D-efficiency",
-                           APP_DEFAULTS$deltas),
-          .ui_number("delta_sim", "\u03b4 for simulated trials", 0.05),
-          shiny::hr(),
-          shiny::strong("Misspecified model"),
-          .ui_pair(shiny::selectInput("true_tox", "True toxicity link F",
-                                      APP_TOX, APP_DEFAULTS$true_tox),
-                   shiny::selectInput("true_eff", "True efficacy link G",
-                                      APP_TRUE_EFF, APP_DEFAULTS$true_eff))),
-        shiny::tabPanel(
-          "Simulation", shiny::br(),
-          shiny::textInput("n_acc", "Sample sizes", APP_DEFAULTS$n_acc),
-          .ui_number("n_par", "Sample size, misspecified parameters"),
-          shiny::textInput("n_mod", "Sample sizes, misspecified model",
-                           APP_DEFAULTS$n_mod),
-          .ui_number("nsim", "Trials per scenario", 100),
-          .ui_pair(.ui_number("seed", "Random seed"),
-                   shiny::numericInput("cores", "CPU cores",
-                     max(1L, parallel::detectCores() - 2L, na.rm = TRUE),
-                     min = 1)))),
-      shiny::hr(),
-      shiny::uiOutput("input_notes"),
-      shiny::actionButton("run", "Run", class = "btn-primary"),
-      shiny::actionButton("stop", "Stop"),
       shiny::div(
-        style = "display:inline-block; float:right;",
-        shiny::actionButton("undo", label = NULL, icon = shiny::icon("rotate-left"),
-                            title = "Undo (Ctrl+Z)"),
-        shiny::actionButton("redo", label = NULL, icon = shiny::icon("rotate-right"),
-                            title = "Redo (Ctrl+Y)")),
-      shiny::br(), shiny::br(),
-      shiny::uiOutput("run_status"),
-      shiny::strong("App log"),
-      shiny::uiOutput("app_log", style = paste(
-        "max-height:190px; overflow-y:auto; font-size:85%;",
-        "border:1px solid #ddd; border-radius:4px; background:#fff;",
-        "padding:4px 8px;"))),
+        class = "alert alert-info",
+        "View-only demo: results computed beforehand, 5,000 trials per",
+        "scenario. To run your own model values, use the ",
+        shiny::a("full application", href = APP_FULL, target = "_blank"), "."),
+      shiny::strong("Working links"),
+      .ui_pair(shiny::checkboxGroupInput("tox_link", "Toxicity links F",
+                                         APP_TOX, APP_DEFAULTS$tox_link),
+               shiny::checkboxGroupInput("eff", "Efficacy links G",
+                                         APP_EFF, APP_DEFAULTS$eff)),
+      shiny::helpText("Every ticked toxicity link is shown with every ticked",
+                      "efficacy link."),
+      shiny::hr(),
+      shiny::strong("Misspecified model: the truth"),
+      .ui_pair(shiny::selectInput("true_tox", "True toxicity link F",
+                                  APP_TOX, APP_DEFAULTS$true_tox),
+               shiny::selectInput("true_eff", "True efficacy link G",
+                                  APP_TRUE_EFF, APP_DEFAULTS$true_eff)),
+      shiny::hr(),
+      shiny::strong("Fixed values"),
+      shiny::tableOutput("fixed"),
+      shiny::uiOutput("input_notes")),
 
     shiny::mainPanel(
       width = 9,

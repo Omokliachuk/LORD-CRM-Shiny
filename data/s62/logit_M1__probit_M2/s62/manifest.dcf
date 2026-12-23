@@ -1,0 +1,24 @@
+unit: s62
+N_sim: 5000
+seed: 12345
+theta0: 0.855 0.566 -5.768 1
+x_L: -1.204
+x_U: 5.768
+Gamma: 0.2
+Delta: 0.2
+window: -8.176 12.74
+m3_link: cauchy
+tox_link: logit
+work_eff: M1
+true_tox: probit
+true_eff: M2
+delta_sim: -
+code_id: demo-0175340
+source: 31643c17cf26b5e92e5568f6d90a50c4
+ids: -
+deltas: -
+r_version: R version 4.6.2 (2026-10-29)
+host: not recorded
+workers: 8
+started: 2026-12-22
+finished: 2026-12-22
