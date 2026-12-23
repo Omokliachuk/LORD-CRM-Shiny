@@ -56,7 +56,19 @@ APP_FULL <- "https://github.com/Omokliachuk/LORD-CRM-Shiny"
       shiny::br(), shiny::br(),
       .ui_views(paste0(part, "_view"), ...)))
 
+# A figure's place is empty until its first picture arrives; say so. Later
+# updates keep the old picture greyed out, so this shows at the start only.
+APP_LOADING_CSS <- "
+.shiny-image-output:empty::before {
+  content: 'Loading the figure, please wait\\2026';
+  display: block; padding: 60px 0; text-align: center; color: #555;
+  background: #f5f5f5; border: 1px dashed #ccc; border-radius: 4px;
+}
+.shiny-image-output.recalculating:empty { opacity: 1; }
+"
+
 ui <- shiny::fluidPage(
+  shiny::tags$head(shiny::tags$style(shiny::HTML(APP_LOADING_CSS))),
   shiny::titlePanel(
     "Locally Optimal Restricted Designs for Phase I-II Dose Finding"),
   shiny::sidebarLayout(
