@@ -196,8 +196,7 @@ appServer <- function(input, output, session) {
     ready <- keys$s62()
     left <- plan[!plan$dir %in% ready$dir, ]
     notes(c(
-      unique(unlist(lapply(if (is.null(d$cells)) list(d) else d$cells,
-                           app_note_model))),
+      app_note_model(d, complete = !NROW(left)),
       if (NROW(left)) paste0(
         "Not computed yet: ",
         paste(pf_link_names(mapply(paper_pair_name, left$tox, left$eff)),
