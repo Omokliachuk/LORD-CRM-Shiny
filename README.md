@@ -148,9 +148,7 @@ not the machine's name or the time of day.
 | `shiny_run.R` | inputs, result folders, the background run |
 | `shiny_ui.R`, `shiny_server.R` | the page and its server side |
 | `tests/` | `testthat` suite |
-| `docs/CHANGES.md` | what changed against the submitted version, and why |
-| `run_study.R`, `run_jbs.R` | command-line scripts, not used by the app |
-| `Scenarios/`, `Reports/`, `Manual.pdf` | belong to the earlier interface; not used by the app |
+| `run_study.R` | command-line script, not used by the app |
 
 The studies can also be run from a terminal:
 

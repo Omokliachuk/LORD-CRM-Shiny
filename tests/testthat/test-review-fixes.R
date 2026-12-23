@@ -2,10 +2,10 @@
 
 test_that("the OBD is the highest peak when pi2 has more than one", {
   p <- c(-5.673, 1.793, 0.703, 1.052)
-  expect_equal(get_target_doses(p, model = "M3C")[["OBD"]], -2.118547,
+  expect_equal(get_target_doses(p, model = "M3")[["OBD"]], -2.118547,
                tolerance = 1e-3)
   q <- c(1.441, 1.18, 1.798, 0.15)          # the slope has one sign at both ends
-  m <- with_tox_link("M3C", "probit")
+  m <- with_tox_link("M3", "probit")
   expect_equal(get_target_doses(q, model = m)[["OBD"]], -0.539713,
                tolerance = 1e-3)
 })
@@ -41,7 +41,7 @@ test_that("a Cauchy MLE is the highest peak, not where glm stopped", {
     .trial(c(-1.204, 1.120176, 4.391618), c(0, 2, 0), c(7, 7, 10), c(1, 0, 3)),
     .trial(c(-1.204, 3.704518, 4.926379), c(5, 0, 1), c(0, 12, 8), c(0, 1, 3)))
   for (z in cases) {
-    e <- estimate_mle(z, z$x, z$n1 + z$n2 + z$n3, "M3C")
+    e <- estimate_mle(z, z$x, z$n1 + z$n2 + z$n3, "M3")
     expect_true(e$valid)
     expect_lt(.eff_nll(z, e$theta_est[1:2]) - .best_eff_nll(z, pcauchy), 1e-4)
   }
@@ -49,7 +49,7 @@ test_that("a Cauchy MLE is the highest peak, not where glm stopped", {
 
 test_that("a Cauchy fit glm calls converged can still be a lower peak", {
   z <- .trial(c(-1.204, 1.120176, 4.391618), c(20, 1, 2), c(1, 5, 0), c(1, 1, 14))
-  e <- estimate_mle(z, z$x, z$n1 + z$n2 + z$n3, "M3C")
+  e <- estimate_mle(z, z$x, z$n1 + z$n2 + z$n3, "M3")
   expect_true(e$valid)
   expect_equal(e$theta_est[1:2], c(-0.971478, 1.487983), tolerance = 1e-3)
 })
@@ -64,7 +64,7 @@ test_that("the cloglog hazard is exp(z) far in the tail", {
 
 test_that("the solver adds the dose a short first pass missed", {
   for (d in c(0.2, 0.3)) {
-    o <- solve_dlord(.set8(d), -1.204, 0.2, "M3C", max_iter = 1200, x_U = 5.768)
+    o <- solve_dlord(.set8(d), -1.204, 0.2, "M3", max_iter = 1200, x_U = 5.768)
     expect_length(o$x, 4)
     expect_lt(o$max_phi, 1e-5)
   }

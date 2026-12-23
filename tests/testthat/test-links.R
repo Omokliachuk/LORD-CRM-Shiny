@@ -1,7 +1,7 @@
 # Every toxicity link with every efficacy link. Each is checked against a
 # calculation that does not use the code under test.
 
-G_KEYS <- c("M1", "M2", "M3C", "M4")
+G_KEYS <- c("M1", "M2", "M3", "M4")
 F_LINKS <- c("logit", "probit", "cauchit", "cloglog")
 FX <- list(                      # independent toxicity CDFs
   logit   = function(z) 1 / (1 + exp(-z)),

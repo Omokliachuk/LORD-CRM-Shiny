@@ -35,7 +35,7 @@ make_truth <- function(theta, model = "M1", kappa = 0, upsilon = 0, p_max = 1,
     stop("theta must be four finite numbers.")
   # resolve_model() falls back to M1 on an unknown key. For the truth that
   # would silently simulate the wrong study, so refuse instead.
-  # A model entry (list with G, e.g. M3_SMOOTH) is taken as it stands.
+  # A model entry (list with G) is taken as it stands.
   entry <- if (is.list(model) && is.function(model$G)) model
   if (is.null(entry) &&
       (!is.character(model) || length(model) != 1 || !model %in% names(CR_MODELS)))
@@ -180,8 +180,6 @@ d_efficiency <- function(design, theta_true, x_L, Gamma = 0.2, model = "M1",
 #' @return numeric(4)
 working_limit <- function(truth, design, model = "M1") {
   m <- resolve_model(model)
-  if (is.na(m$glm_link))
-    stop("working_limit() is not available for the exponential link yet.")
   P <- unname(truth$probs(design$x))
   w <- design$rho
   x <- design$x

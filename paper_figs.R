@@ -15,9 +15,6 @@ PF_MODEL_LABEL <- c(M1 = "M1: Logistic", M2 = "M2: Probit",
 # the panel labels of a run: M3 is named after the link that run used
 pf_model_labels <- function(d) {
   lab <- PF_MODEL_LABEL
-  lab[["M3"]] <- switch(if (is.null(d$m3_link)) "cauchy" else d$m3_link,
-    exact = "M3: Exponential", smooth = "M3: Exponential (smoothed)",
-    "M3: Cauchy")
   # the four names are those of the efficacy link; another toxicity link is added
   if (!is.null(d$tox_link) && !d$tox_link %in% c("logit", "unknown"))
     lab <- setNames(paste0(lab, ", ", PF_TOX_LABEL[[d$tox_link]], " toxicity"),
@@ -154,7 +151,7 @@ load_paper <- function(dir, parts = c("s5", "s61", "s62"), models = PF_MODELS) {
   # "unknown" means the field was not recorded when that unit finished, not
   # that it differs: a set can mix units written before the field existed with
   # units rerun after. Only recorded values are compared.
-  for (k in c("N_sim", "seed", "theta0", "window", "m3_link", "tox_link")) {
+  for (k in c("N_sim", "seed", "theta0", "window", "tox_link")) {
     v <- unique(settings(k))
     if (length(setdiff(v, "unknown")) > 1)
       stop("the units disagree on ", k, ": ",
@@ -171,7 +168,7 @@ load_paper <- function(dir, parts = c("s5", "s61", "s62"), models = PF_MODELS) {
   }
   known <- setdiff(unique(settings("tox_link")), "unknown")
   if (length(known) == 0) known <- "logit"
-  list(dir = dir, info = info, m3_link = info[[1]]$m3_link,
+  list(dir = dir, info = info,
        tox_link = known[1],
        theta0 = as.numeric(strsplit(info[[1]]$theta0, " ")[[1]]),
        s5 = if ("s5" %in% parts) lapply(setNames(models, models), function(m) {

@@ -26,7 +26,7 @@ efim_exact <- function(x, th, m) {
 }
 
 test_that("the elemental information has no efficacy/toxicity cross block", {
-  for (k in c("M1", "M2", "M3C", "M4")) {
+  for (k in c("M1", "M2", "M3", "M4")) {
     m <- CR_MODELS[[k]]
     for (x in xk) {
       I <- efim_exact(x, th0, m)
@@ -39,7 +39,7 @@ test_that("the elemental information has no efficacy/toxicity cross block", {
 })
 
 test_that("the penalty is one half the log determinant of the joint information", {
-  for (k in c("M1", "M2", "M3C", "M4")) {
+  for (k in c("M1", "M2", "M3", "M4")) {
     m  <- CR_MODELS[[k]]
     fb <- design_fim_blocks(xk, nk, th0, m)
     In <- rbind(cbind(fb$ME, matrix(0, 2, 2)),
@@ -51,7 +51,7 @@ test_that("the penalty is one half the log determinant of the joint information"
 
 test_that("the joint log-likelihood is an efficacy binomial plus a toxicity binomial", {
   n3 <- c(0, 2, 6); n2 <- c(7, 9, 5); n1 <- nk - n2 - n3
-  for (k in c("M1", "M2", "M3C", "M4")) {
+  for (k in c("M1", "M2", "M3", "M4")) {
     m  <- CR_MODELS[[k]]
     z1 <- th0[1] + th0[2] * xk; z2 <- th0[3] + th0[4] * xk
     Gv <- m$G(z1); Fv <- .tox_p(m, z2)
@@ -118,7 +118,7 @@ EFF <- list(
              logG = function(z) -log1pexp(-z)),
   M2  = list(logg = function(z) stats::dnorm(z, log = TRUE),
              logG = function(z) stats::pnorm(z, log.p = TRUE)),
-  M3C = list(logg = function(z) stats::dcauchy(z, log = TRUE),
+  M3 = list(logg = function(z) stats::dcauchy(z, log = TRUE),
              logG = function(z) stats::pcauchy(z, log.p = TRUE)),
   M4  = list(logg = function(z) z - exp(pmin.int(z, 700)),
              logG = function(z) ifelse(z < -30, z, log(-expm1(-exp(z)))))
@@ -144,7 +144,7 @@ test_that("g/G is non-increasing for the three links that claim it", {
     expect_true(all(diff(rh[ok]) <= 1e-12))
   }
   # and it is NOT for Cauchy, which is why the paper checks Cauchy directly
-  e <- EFF[["M3C"]]
+  e <- EFF[["M3"]]
   rh <- exp(e$logg(zs) - e$logG(zs)); ok <- is.finite(rh)
   expect_false(all(diff(rh[ok]) <= 1e-12))
 })
@@ -161,7 +161,7 @@ test_that("exactly one interior maximum at the nominal and every perturbed vecto
 
 test_that("truncating the design region at MED instead of x_L costs efficiency", {
   # the manuscript quotes 0.74, 0.78, 0.55 and 0.90 for M1--M4
-  eff <- vapply(c("M1", "M2", "M3C", "M4"), function(k) {
+  eff <- vapply(c("M1", "M2", "M3", "M4"), function(k) {
     m  <- CR_MODELS[[k]]
     d1 <- solve_dlord(th0, PAPER$x_L, PAPER$Gamma, m, x_U = PAPER$x_U)
     med <- uniroot(function(x) {

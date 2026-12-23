@@ -22,7 +22,6 @@ test_that("the default inputs are the settings of the text, with the Cauchy M3",
   s <- app_settings(base_in)
   expect_equal(s$theta0, PAPER$theta0)
   expect_equal(s$window, c(-8.176, 12.740))
-  expect_identical(s$m3_link, "cauchy")
   expect_equal(s$n_s5, c(30, 45, 60, 90))
   expect_equal(s$n_s61, 60)
   expect_equal(s$n_s62, c(30, 60, 90))
@@ -54,11 +53,6 @@ test_that("nominal values without a design are refused, naming the model", {
   # the MTD below the lowest dose leaves every model without a design
   expect_match(app_design_problem(app_settings(with_in(theta3 = 2))),
                "not above the lowest dose")
-  # the original exponential link, when asked for, has the threshold problem
-  s <- app_settings(with_in(theta1 = -0.5))
-  expect_null(app_design_problem(s))
-  s$m3_link <- "exact"
-  expect_match(app_design_problem(s), "for M3\\.")
 })
 
 test_that("progress is read from the log in plain words", {
@@ -197,25 +191,9 @@ test_that("results for these inputs appear, with every figure and table", {
 test_that("the design tab uses the Cauchy link as M3", {
   s <- app_settings(base_in)
   des <- app_designs(s)
-  expect_identical(names(des), c("M1", "M2", "M3C", "M4"))
-  expect_equal(des$M3C$x[1], s$x_L)
-  expect_equal(des$M3C$x, c(-1.204, 2.08, 4.382), tolerance = 1e-3)
-  s$m3_link <- "exact"
-  expect_identical(names(app_designs(s)), c("M1", "M2", "M3", "M4"))
-})
-
-test_that("the notes about the exponential link appear only for that link", {
-  dir <- app_run_dir(root, app_settings(small), 20)
-  d <- c(load_paper(dir[["s5"]], parts = "s5")[c("m3_link", "s5")],
-         load_paper(dir[["s61"]], parts = "s61")["s61"])
-  expect_identical(d$m3_link, "cauchy")
-  d$s5$M3$trials$eff_low[d$s5$M3$trials$method == "FMLE"][1:5] <- 0
-  d$s61$M3$trials$eff_low[1:5] <- 0
-  expect_null(app_note_accuracy(d))
-  expect_null(app_note_parameters(d))
-  d$m3_link <- "exact"
-  expect_match(app_note_accuracy(d), "no success at the lowest dose")
-  expect_match(app_note_parameters(d), "no success at the lowest dose")
+  expect_identical(names(des), c("M1", "M2", "M3", "M4"))
+  expect_equal(des$M3$x[1], s$x_L)
+  expect_equal(des$M3$x, c(-1.204, 2.08, 4.382), tolerance = 1e-3)
 })
 
 test_that("figures name M3 after the link the run used", {
@@ -223,8 +201,6 @@ test_that("figures name M3 after the link the run used", {
   d <- load_paper(dir[["s5"]], parts = "s5")
   lev <- function(d) levels(ggplot2::ggplot_build(fig3(d))$layout$layout$model)
   expect_true("M3: Cauchy" %in% lev(d))
-  d$m3_link <- "exact"
-  expect_true("M3: Exponential" %in% lev(d))
 })
 
 test_that("a cell with no accepted trial is empty and the page says so", {

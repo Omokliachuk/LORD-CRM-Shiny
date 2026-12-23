@@ -1,10 +1,8 @@
-# The Cauchy link G(z) = 1/2 + atan(z)/pi as a candidate to replace M3. It is a
-# registry entry like the others (key "M3C"); the paper's M3 key can be made to
-# mean it with settings$m3_link = "cauchy".
+# The Cauchy efficacy link, M3.
 
 source("../../paper_sim.R", local = TRUE)
 
-m <- CR_MODELS[["M3C"]]
+m <- CR_MODELS[["M3"]]
 th0 <- PAPER$theta0
 
 test_that("the link is the Cauchy distribution function and its density", {
@@ -43,7 +41,7 @@ test_that("the efficacy fit uses the cauchit link and recovers a Cauchy truth", 
 })
 
 test_that("there is a D-optimal design at the nominal values, and it is optimal", {
-  d <- solve_dlord(th0, PAPER$x_L, PAPER$Gamma, "M3C", x_U = PAPER$x_U)
+  d <- solve_dlord(th0, PAPER$x_L, PAPER$Gamma, "M3", x_U = PAPER$x_U)
   expect_equal(sum(d$rho), 1, tolerance = 1e-8)
   expect_true(all(d$rho > 0))
   expect_true(all(d$x >= PAPER$x_L - 1e-9 & d$x <= d$mtd + 1e-9))
@@ -51,12 +49,12 @@ test_that("there is a D-optimal design at the nominal values, and it is optimal"
   expect_true(min(d$x) <= PAPER$x_L + 1e-6)          # the restricted range's ends
   expect_true(max(d$x) >= d$mtd - 1e-6)
   gr <- seq(PAPER$x_L, d$mtd, length.out = 600)       # equivalence theorem
-  expect_lte(max(sensitivity_function(gr, d, th0, "M3C")), 1e-4)
-  expect_lt(min(abs(sensitivity_function(d$x, d, th0, "M3C"))), 1e-5)
+  expect_lte(max(sensitivity_function(gr, d, th0, "M3")), 1e-4)
+  expect_lt(min(abs(sensitivity_function(d$x, d, th0, "M3"))), 1e-5)
 })
 
 test_that("target doses agree with a brute-force search", {
-  tt <- get_target_doses(th0, Gamma = 0.2, Delta = 0.2, model = "M3C")
+  tt <- get_target_doses(th0, Gamma = 0.2, Delta = 0.2, model = "M3")
   x <- seq(-15, 20, length.out = 350001)
   z1 <- th0[1] + th0[2] * x; z2 <- th0[3] + th0[4] * x
   pi1 <- (1 - m$G(z1)) * (1 - plogis(z2))
@@ -66,41 +64,17 @@ test_that("target doses agree with a brute-force search", {
   expect_equal(unname(tt[["MTD"]]), (log(0.2 / 0.8) - th0[3]) / th0[4])
 })
 
-test_that("the paper's M3 can be set to mean it, and a unit runs", {
-  s <- modifyList(PAPER, list(m3_link = "cauchy"))
-  expect_identical(.paper_model("M3", s), "M3C")
-  expect_identical(.paper_model("M1", s), "M1")
-  expect_identical(.paper_model("M3", modifyList(PAPER, list(m3_link = "exact"))),
-                   "M3")
-  expect_identical(.paper_model("M3", modifyList(PAPER, list(m3_link = "smooth"))),
-                   M3_SMOOTH)
-  out <- withr::local_tempdir()
-  old <- PAPER; PAPER <<- s                  # paper_run reads the settings from here
-  on.exit(PAPER <<- old, add = TRUE)
-  suppressMessages(paper_run(out, units = "s5_M3", N_sim = 8, n_cores = 2,
-                             code_id = "test"))
-  t <- read.csv(file.path(out, "s5_M3", "trials.csv.gz"))
-  expect_identical(nrow(t), 8L * 4L * 2L)
-  expect_true(any(t$fail == 0))
-  man <- read.dcf(file.path(out, "s5_M3", "manifest.dcf"))
-  expect_identical(unname(man[1, "m3_link"]), "cauchy")
-})
-
 test_that("the default list of models for the grids stays the paper's four", {
   expect_identical(eval(formals(solve_dlord_all)$models), c("M1", "M2", "M3", "M4"))
 })
 
-test_that("the paper calls the Cauchy entry M3 on every plot and in every list", {
-  expect_identical(.model_facet("M3C"), "M3: Cauchy")
-  expect_identical(.model_facet("M3"), "M3: Exponential")      # the original
+test_that("the Cauchy entry is M3 on every plot and in every list", {
+  expect_identical(.model_facet("M3"), "M3: Cauchy")
   expect_identical(.model_facet("M1"), "M1: Logistic")
-  expect_identical(paper_model_keys(PAPER), c("M1", "M2", "M3C", "M4"))
-  expect_identical(paper_model_keys(modifyList(PAPER, list(m3_link = "exact"))),
-                   c("M1", "M2", "M3", "M4"))
 })
 
 test_that("the panels of the design figures say M3: Cauchy", {
-  mk <- c("M1", "M3C")
+  mk <- c("M1", "M3")
   des <- solve_dlord_all(th0, PAPER$x_L, PAPER$Gamma, mk, x_U = PAPER$x_U)
   p1 <- plot_pi_theoretical(th0, Gamma = 0.2, Delta = 0.2, x_L = PAPER$x_L,
                             x_U = PAPER$x_U, models = mk, designs = des)
@@ -109,6 +83,5 @@ test_that("the panels of the design figures say M3: Cauchy", {
   for (p in list(p1, p2)) {
     lab <- as.character(ggplot2::ggplot_build(p)$layout$layout$model_lab)
     expect_true("M3: Cauchy" %in% lab)
-    expect_false(any(grepl("M3C", lab)))
   }
 })

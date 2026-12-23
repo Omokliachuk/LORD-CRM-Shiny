@@ -7,13 +7,6 @@ rd <- function(dir, unit, name) {
   f <- file.path(dir, unit, name)
   read.csv(if (file.exists(f)) f else paste0(f, ".gz"))
 }
-EXACT <- modifyList(PAPER, list(m3_link = "exact"))
-# runs `code` with the paper's M3 set to the original exponential link
-with_exact_m3 <- function(code) {
-  old <- PAPER; PAPER <<- EXACT
-  on.exit(PAPER <<- old)
-  code
-}
 run <- function(out, units, N_sim = 6, ...)
   suppressMessages(paper_run(out, units = units, N_sim = N_sim, n_cores = 2,
                              code_id = "test", ...))
@@ -164,39 +157,12 @@ test_that("Section 6.2 draws its own random numbers", {
   expect_false(identical(nk(d5[[1]]), nk(d5[[length(d5)]])))
 })
 
-test_that("M3 is the Cauchy link unless asked otherwise", {
-  expect_identical(PAPER$m3_link, "cauchy")
-  expect_identical(.paper_model("M3"), "M3C")
-  expect_identical(.paper_model("M3", EXACT), "M3")     # the original, still there
-  expect_identical(.paper_model("M2"), "M2")
-})
-
 test_that("the grid of true parameter sets follows theta0", {
   g <- paper_grid(0.2, theta0 = c(1, 2, -3, 4))
   expect_equal(unname(unlist(g[1, paste0("theta", 1:4)])), c(1, 2, -3, 4))
   expect_equal(unname(unlist(g[17, paste0("theta", 1:4)])),
                c(1.2, 2.4, -3.6, 4.8))
   expect_equal(paper_grid(0.2), paper_grid(0.2, theta0 = PAPER$theta0))
-})
-
-test_that("a truth with no D-optimal design is left empty, not invented", {
-  # id 4 at delta 0.2: with the original exponential link as M3 its threshold
-  # falls inside the dose range. The Cauchy link has no such truth.
-  th4 <- unname(unlist(paper_grid(0.2)[4, paste0("theta", 1:4)]))
-  expect_null(.paper_lord_or_null(th4, "M3", EXACT))
-  expect_false(is.null(.paper_lord_or_null(th4, "M3")))
-  out <- withr::local_tempdir()
-  with_exact_m3(suppressMessages(paper_run(out, "s61_M3", N_sim = 3, n_cores = 2,
-                             code_id = "test", ids = c(1, 4), deltas = 0.2)))
-  e <- rd(out, "s61_M3", "efficiency.csv")
-  expect_true(all(is.na(e$efficiency[e$true_id == 4])))
-  expect_true(all(is.finite(e$efficiency[e$true_id == 1 & e$design_id != 4])))
-  # safety of a design that exists is still computed under that truth
-  expect_true(all(is.finite(e$max_tox[e$true_id == 4])))
-  expect_false(any(e$design_id == 4))
-  expect_identical(rd(out, "s61_M3", "designs.csv")$id |> unique(), 1L)
-  t <- rd(out, "s61_M3", "trials.csv")
-  expect_setequal(t$config[t$true_id == 4], c("Nominal", "Uniform"))
 })
 
 test_that("each trial records the successes at the lowest design dose", {

@@ -20,14 +20,7 @@
 # Trial files keep every trial. `fail` is 0 for an accepted one, 1 if there is
 # no estimate, 2 if a slope is not positive, 3 if a target dose is missing or
 # outside the window; estimates of rejected (2, 3) trials are kept.
-# M3 is the Cauchy link G(z) = 1/2 + atan(z)/pi (m3_link = "cauchy", the
-# default): smooth, with a positive density everywhere, so the usual regularity
-# conditions hold and every truth of Section 6.1 has a D-optimal design.
-# The original exponential link 1 - exp(-z), z > 0 (m3_link = "exact") has a kink
-# at z = 0 and a support that depends on the parameters: under it some truths of
-# Section 6.1 have no D-optimal design (their rows are left empty), and the
-# penalised likelihood has no finite maximum in a trial with no success at the
-# lowest dose (column eff_low). m3_link = "smooth" gives M3_SMOOTH instead.
+# M3 is the Cauchy link G(z) = 1/2 + atan(z)/pi.
 # =============================================================================
 
 PAPER <- list(
@@ -38,7 +31,6 @@ PAPER <- list(
   Delta     = 0.2,
   window    = c(-1.204, 5.768) + c(-1, 1) * (5.768 + 1.204),
   seed      = 12345,
-  m3_link   = "cauchy",
   tox_link  = "logit",   # working toxicity link
   work_eff  = "M1",      # working efficacy link of the misspecified-model study
   true_tox  = "probit",  # true links of that study
@@ -55,18 +47,13 @@ PAPER_MODELS <- c("M1", "M2", "M3", "M4")
 paper_units <- function()
   c(paste0("s5_", PAPER_MODELS), paste0("s61_", PAPER_MODELS), "s62")
 
-# The engine's model for one of the paper's labels
-# M3 is the exponential link (m3_link "exact", or "smooth" for the draft's
-# smoothed version) or, as a candidate replacement, the Cauchy link ("cauchy").
+# The engine's model for one of the paper's labels, with the toxicity link of
+# the settings
 .paper_model <- function(mk, settings = PAPER) {
-  if (!settings$m3_link %in% c("exact", "smooth", "cauchy"))
-    stop("m3_link must be exact, smooth or cauchy.", call. = FALSE)
   # a resolved model already carries its links
   if (is.list(mk)) return(mk)
-  m <- if (!identical(mk, "M3")) mk
-       else switch(settings$m3_link, smooth = M3_SMOOTH, cauchy = "M3C", mk)
   tox <- .tox_of(settings)
-  if (tox == "logit") m else with_tox_link(m, tox)
+  if (tox == "logit") mk else with_tox_link(mk, tox)
 }
 
 # a setting that sets saved before it existed do not have
@@ -80,20 +67,13 @@ PAPER_EFF_NAMES <- c(M1 = "logit", M2 = "probit", M3 = "cauchy", M4 = "cloglog")
 paper_pair_name <- function(tox, eff)
   paste0(PAPER_LINK_NAMES[[tox]], "/", PAPER_EFF_NAMES[[eff]])
 
-# The engine's keys for the four models of the paper: M3 becomes "M3C" under
-# the Cauchy link, and M1, M2, M4 stay as they are
-paper_model_keys <- function(settings = PAPER)
-  vapply(PAPER_MODELS, function(mk) {
-    if (mk == "M3" && settings$m3_link == "cauchy") "M3C" else mk
-  }, character(1), USE.NAMES = FALSE)
-
 .paper_lord <- function(theta, model, settings = PAPER)
   solve_dlord(theta, settings$x_L, settings$Gamma,
               .paper_model(model, settings), x_U = settings$x_U)
 
 # The largest sensitivity-function residual a design may carry and still be
 # called optimal by the General Equivalence Theorem. Every design in the paper's
-# runs certifies below 1.6e-6; the two that used to sit at 1.9e-2 (M3C, id 8, at
+# runs certifies below 1.6e-6; the two that used to sit at 1.9e-2 (M3, id 8, at
 # delta 0.2 and 0.3) came from the first-order pass stopping before its fourth
 # support point reached w_tol, and are now refused rather than reported.
 GET_TOL <- 1e-5
@@ -399,7 +379,7 @@ paper_s62 <- function(N_sim, settings, n_cores) {
     theta0 = num(settings$theta0), x_L = num(settings$x_L),
     x_U = num(settings$x_U), Gamma = num(settings$Gamma),
     Delta = num(settings$Delta), window = num(settings$window),
-    m3_link = settings$m3_link, tox_link = .tox_of(settings),
+    tox_link = .tox_of(settings),
     work_eff = if (s62) .set(settings, "work_eff") else "-",
     true_tox = if (s62) .set(settings, "true_tox") else "-",
     true_eff = if (s62) .set(settings, "true_eff") else "-",

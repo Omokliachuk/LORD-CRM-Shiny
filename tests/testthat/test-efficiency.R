@@ -70,14 +70,6 @@ test_that("profile shape", {
   expect_gt(up4$share_above, 0)
 })
 
-test_that("a truth with no optimal design gives NA rows, not an error", {
-  # M3: theta1 x 0.7 moves the start of the link's support inside the dose
-  # range, so solve_dlord() refuses to return an oracle there.
-  p <- deff_profile(th, -1.2, model = "M3", pct = c(-.3, 0), which = 1)
-  expect_true(is.na(p$eff[p$pct == -.3]))
-  expect_equal(p$eff[p$pct == 0], 1, tolerance = 1e-6)
-})
-
 test_that("the profile plot builds", {
   p <- deff_profile(th, -1.2, pct = c(-.1, 0, .1), which = c(3, 4))
   expect_s3_class(plot_deff_profile(p), "ggplot")

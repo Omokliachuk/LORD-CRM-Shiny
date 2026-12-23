@@ -175,7 +175,7 @@ app_check_cores <- function(cores) {
 
 # The target doses at the model values under one pair of links
 .app_targets <- function(s, tox, m) {
-  key <- setNames(paper_model_keys(s), PAPER_MODELS)[[m]]
+  key <- m
   get_target_doses(s$theta0, s$Gamma, s$Delta, with_tox_link(key, tox))
 }
 
@@ -253,7 +253,7 @@ app_design_notes <- function(s) {
 app_design_problem <- function(s) {
   why <- app_range_problem(s, unique(c(s$tox_link, s$true_tox)))
   if (!is.null(why)) return(why)
-  keys <- setNames(paper_model_keys(s), PAPER_MODELS)
+  keys <- setNames(PAPER_MODELS, PAPER_MODELS)
   models <- list()
   for (t in s$tox_link) for (m in app_models(s))
     models[[paste0(m, if (length(s$tox_link) > 1)
@@ -275,14 +275,14 @@ app_design_problem <- function(s) {
 # link the settings name
 app_designs <- function(s, tox = s$tox_link[1])
   solve_dlord_all(s$theta0, s$x_L, s$Gamma,
-                  paper_model_keys(s)[PAPER_MODELS %in% app_models(s)],
+                  PAPER_MODELS[PAPER_MODELS %in% app_models(s)],
                   x_U = s$x_U, tox = tox)
 
 # ---- result folders -----------------------------------------------------------
 app_root <- function() getOption("lord.results", "results/app")
 
 .APP_KEYS <- c("theta0", "Gamma", "Delta", "x_L", "x_U", "window", "seed",
-               "m3_link", "tox_link")
+               "tox_link")
 .APP_PART_KEYS <- list(s5 = "n_s5", s61 = c("n_s61", "deltas", "delta_sim"),
                        s62 = c("n_s62", "work_eff", "true_tox", "true_eff"))
 
@@ -417,30 +417,7 @@ app_progress <- function(lines, units = APP_UNITS, tox = NULL) {
   paste0(count, " Now: ", now, ".")
 }
 
-# ---- what the M3 results leave out, in words ------------------------------------
-.app_pct <- function(x) sprintf("%.0f%%", 100 * x)
-
-# Only the original exponential link (m3_link "exact") has trials with no finite
-# maximum and designs that do not exist; the Cauchy link, the default, has neither.
-.app_exact_m3 <- function(d) identical(d$m3_link, "exact")
-
-.app_no_maximum <- paste(
-  "The penalised likelihood then has no finite maximum, and the FMLE used is",
-  "where the search from the nominal values stopped.")
-
-app_note_accuracy <- function(d) {
-  if (!.app_exact_m3(d)) return(NULL)
-  t <- d$s5$M3$trials
-  if (is.null(t)) return(NULL)
-  t <- t[t$method == "FMLE", ]
-  if (!length(t$eff_low)) return(NULL)
-  share <- vapply(split(t$eff_low == 0, t$n), mean, numeric(1))
-  if (!any(share > 0)) return(NULL)
-  paste0("M3: the share of trials with no success at the lowest dose is ",
-         paste0(.app_pct(share), " (n = ", names(share), ")", collapse = ", "),
-         ". ", .app_no_maximum)
-}
-
+# ---- what the results leave out, in words -------------------------------------
 # Cells of the misspecified-model study in which no trial was accepted, and a
 # true OBD that does not exist: both leave empty entries
 # A remark that holds for one of several working pairs names it. That nothing is
@@ -493,11 +470,6 @@ app_note_parameters <- function(d) {
              " (\u03b4 = ", names(by), ")", collapse = "; "),
       ". Efficiency and oracle results are left empty there."))
   }
-  t <- d$s61$M3$trials
-  if (.app_exact_m3(d) && length(t$eff_low) && any(t$eff_low == 0))
-    out <- c(out, paste0(
-      "M3: ", .app_pct(mean(t$eff_low == 0)), " of these trials had no ",
-      "success at the lowest dose. ", .app_no_maximum))
   if (length(out)) out else NULL
 }
 

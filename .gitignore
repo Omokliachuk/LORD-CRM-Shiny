@@ -3,34 +3,11 @@
 
 # 2. Allow Git to traverse ONLY your specific allowed directories
 !Outputs/
-!Reports/
 !Datasets/
 
 # 3. Un-ignore all files inside those allowed directories
 !Outputs/**
 !Datasets/**
-
-# Scenarios/: only Scenario A CSVs are tracked; all other shipped scenarios
-# (B--F) are local reference copies and stay out of the repository.
-!Scenarios/
-Scenarios/*
-!Scenarios/Scenario\ A*
-!Scenarios/Scenario\ A/**
-!Scenarios/Scenario\ R\ *.csv
-
-# Reports/ is the exception: it holds GENERATED output. The templates are
-# source and are tracked; so are two demonstration reports, one per mode, named
-# after the Scenario A CSVs that produced them. Every other report a run writes
-# stays local — they are dated, large, and reproducible from their scenario.
-# Nothing extra is needed to exclude them: rule 1 already ignores everything,
-# so this simply stops un-ignoring the whole folder.
-# The directory itself must be un-ignored before the ** rule can match: git
-# does not descend into an ignored directory, so `!Reports/_templates/**`
-# alone leaves every template invisible to `git add`.
-!Reports/_templates/
-!Reports/_templates/**
-!Reports/Scenario A - M1.pdf
-!Reports/Scenario A - M1-M4.pdf
 
 # Shiny_v1/ is deliberately NOT un-ignored: it is a local working copy of the
 # previous version, kept on disk for reference but out of the repository. It
@@ -52,15 +29,12 @@ Scenarios/*
 !dose_sim_v2.R
 !robustness.R
 !run_study.R
-!run_jbs.R
 !paper_sim.R
 !paper_figs.R
 !LICENSE
 
 # 5. Keep .gitignore tracked
 !.gitignore
-# Manual PDF output
-!Manual.pdf
 
 # Test suite (testthat). `*.bak` is re-ignored afterwards because the
 # tests/** rule would otherwise make local backup files trackable.
@@ -68,10 +42,6 @@ Scenarios/*
 !tests/**
 *.bak
 
-# What changed against the submitted paper, and why
-!docs/
-docs/*
-!docs/CHANGES.md
 !fmle_fast.R
 !native/
 !native/fmle_fast.c
