@@ -107,6 +107,58 @@ test_that("the penalty gradient matches the MLE's first-order bias, and the cros
   expect_gt(tot[3], 0); expect_lt(tot[4], 0)
 })
 
+# --- uniqueness of the OBD ---------------------------------------------------
+# pi2(x) = G(t1+t2 x) (1 - F(t3+t4 x)); its log-derivative is
+#   L(x) = t2 g/G(t1+t2 x) - t4 f/Fbar(t3+t4 x).
+# A + to - sign change of L is an interior maximum of pi2.
+
+log1pexp <- function(z) pmax.int(z, 0) + log1p(exp(-abs(z)))
+EFF <- list(
+  M1  = list(logg = function(z) z - 2 * log1pexp(z),
+             logG = function(z) -log1pexp(-z)),
+  M2  = list(logg = function(z) stats::dnorm(z, log = TRUE),
+             logG = function(z) stats::pnorm(z, log.p = TRUE)),
+  M3C = list(logg = function(z) stats::dcauchy(z, log = TRUE),
+             logG = function(z) stats::pcauchy(z, log.p = TRUE)),
+  M4  = list(logg = function(z) z - exp(pmin.int(z, 700)),
+             logG = function(z) ifelse(z < -30, z, log(-expm1(-exp(z)))))
+)
+count_maxima <- function(theta, k, lo = -80, hi = 80, n = 160001) {
+  e <- EFF[[k]]
+  xs <- seq(lo, hi, length.out = n)
+  L <- theta[2] * exp(e$logg(theta[1] + theta[2] * xs) -
+                      e$logG(theta[1] + theta[2] * xs)) -
+       theta[4] * plogis(theta[3] + theta[4] * xs)   # logistic toxicity: f/Fbar = F
+  ok <- which(is.finite(L)); s <- sign(L[ok]); s <- s[s != 0]
+  if (length(s) < 2) return(0L)
+  ch <- which(diff(s) != 0)
+  sum(s[ch] > 0 & s[ch + 1] < 0)
+}
+
+test_that("g/G is non-increasing for the three links that claim it", {
+  zs <- seq(-400, 400, length.out = 200001)
+  for (k in c("M1", "M2", "M4")) {
+    e <- EFF[[k]]
+    rh <- exp(e$logg(zs) - e$logG(zs))
+    ok <- is.finite(rh)
+    expect_true(all(diff(rh[ok]) <= 1e-12))
+  }
+  # and it is NOT for Cauchy, which is why the paper checks Cauchy directly
+  e <- EFF[["M3C"]]
+  rh <- exp(e$logg(zs) - e$logG(zs)); ok <- is.finite(rh)
+  expect_false(all(diff(rh[ok]) <= 1e-12))
+})
+
+test_that("exactly one interior maximum at the nominal and every perturbed vector", {
+  expect_equal(count_maxima(th0, "M1"), 1L)
+  for (k in names(EFF)) expect_equal(count_maxima(th0, k), 1L)
+  for (dl in c(0.1, 0.2, 0.3)) for (i in 2:17) {
+    s <- as.numeric(expand.grid(rep(list(c(-1, 1)), 4))[i - 1, ])
+    th <- th0 * (1 + dl * s)
+    for (k in names(EFF)) expect_equal(count_maxima(th, k), 1L)
+  }
+})
+
 test_that("truncating the design region at MED instead of x_L costs efficiency", {
   # the manuscript quotes 0.74, 0.78, 0.55 and 0.90 for M1--M4
   eff <- vapply(c("M1", "M2", "M3C", "M4"), function(k) {
