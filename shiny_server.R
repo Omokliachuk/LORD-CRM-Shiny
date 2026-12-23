@@ -102,8 +102,7 @@ appServer <- function(input, output, session) {
                                                       app_note_parameters)))
   output$s62_note <- shiny::renderUI({
     d <- mod()$d
-    notes(unique(unlist(lapply(if (is.null(d$cells)) list(d) else d$cells,
-                               app_note_model))))
+    notes(app_note_model(d))
   })
 
   # ---- figures --------------------------------------------------------------
