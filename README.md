@@ -1,10 +1,12 @@
 # Locally Optimal Restricted Designs for Phase I–II Dose Finding
 
-**[View-only online demo](https://01a2a40e-5000-3a89-7b37-ef7285860234.share.connect.posit.cloud)**
+## ▶ [View-only online demo](https://01a2a40e-5000-3a89-7b37-ef7285860234.share.connect.posit.cloud)
 
 This repository holds the full application. The demo shows precomputed results
 (5,000 trials per scenario) for a choice of link functions; it runs no
 simulations and needs no installation.
+
+---
 
 An R Shiny application accompanying **"Utility of Locally Optimal Restricted
 Designs (LORDs) for Phase I/II Dose Optimization Studies With Contingent
