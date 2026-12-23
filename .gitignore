@@ -55,7 +55,6 @@ Scenarios/*
 !run_jbs.R
 !paper_sim.R
 !paper_figs.R
-# The bias-order measurement the manuscript quotes (Section 2.4.2).
 !LICENSE
 
 # 5. Keep .gitignore tracked
