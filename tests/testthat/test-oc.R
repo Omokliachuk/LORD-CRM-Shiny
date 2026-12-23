@@ -3,7 +3,7 @@ res  <- base$M1
 is_theta <- function(oc) grepl("^theta", oc$parameter)
 
 test_that("default call unchanged", {
-  for (mk in c("M1", "M3", "M4")) {
+  for (mk in c("M1", "M4")) {
     expect_identical(compute_oc(base[[mk]], TH0, 0.2, 0.2, model = mk),
                      base$oc[[mk]], label = mk)
   }

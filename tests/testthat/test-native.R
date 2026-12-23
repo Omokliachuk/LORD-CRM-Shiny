@@ -38,7 +38,7 @@ test_that("unusual counts give the same answer too", {
     list(c(0, 0, 0, 0, 0), c(0, 0, 0, 0, 0), c(0, 0, 0, 0, 12)),    # empty doses
     list(c(12, 12, 12, 12, 12), c(0, 0, 0, 0, 0), c(0, 0, 0, 0, 0)),# nobody responds
     list(c(0, 0, 0, 0, 0), c(0, 0, 0, 0, 0), c(12, 12, 12, 12, 12)))# everybody toxic
-  for (mk in c("M1", "M2", "M3C", "M4")) for (t in tab) {
+  for (mk in c("M1", "M2", "M3", "M4")) for (t in tab) {
     s <- data.frame(x = x, n1 = t[[1]], n2 = t[[2]], n3 = t[[3]])
     nk <- s$n1 + s$n2 + s$n3
     expect_identical(
@@ -62,17 +62,15 @@ test_that("the cached starting points are the ones .search_starts() builds", {
 test_that("what the C search does not know stays in R", {
   s <- trial_sets("M1", N = 2)$sets[[1]]
   x <- s$x; nk <- s$n1 + s$n2 + s$n3
-  # the exact exponential link (a threshold), and a toxicity link it has no code for
-  expect_true(is.na(.fast_link(resolve_model("M3"))))
-  expect_true(is.na(.fast_link(M3_SMOOTH)))
+  # a toxicity link it has no code for
   odd <- with_tox_link("M1", "probit"); odd$tox$link <- "loglog"
   expect_true(is.na(.fast_link(odd)))
-  expect_identical(.fast_link(resolve_model("M3C")), 3L)
+  expect_identical(.fast_link(resolve_model("M3")), 3L)
   expect_identical(.fast_link(with_tox_link("M1", "probit")), 1L)
 })
 
 test_that("a probit toxicity link gives the R search's answer too", {
-  for (mk in c("M1", "M2", "M3C", "M4")) {
+  for (mk in c("M1", "M2", "M3", "M4")) {
     m <- with_tox_link(mk, "probit")
     z <- trial_sets("M2", N = 6)           # truth of the functional-form study
     truth <- make_truth(S$theta0, "M2", tox_link = "probit")

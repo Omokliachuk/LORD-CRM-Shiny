@@ -21,7 +21,7 @@ sys.source(src, envir = main)
 th  <- c(0.855, 0.566, -5.768, 1.0)
 out <- list()
 oc  <- list()
-for (mk in c("M1", "M3", "M4")) {
+for (mk in c("M1", "M4")) {
   d   <- main$solve_dlord(th, x_L = -1.20, Gamma = 0.2, model = mk)
   sim <- main$pregenerate_datasets(N_sim = 200, n_sizes = c(30, 60), x_k = d$x,
                                    rho_k = d$rho, theta_true = th, model = mk,

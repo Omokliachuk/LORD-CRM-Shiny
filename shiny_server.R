@@ -96,8 +96,6 @@ appServer <- function(input, output, session) {
       if (length(n)) paste0(PF_TOX_STRIP[[x$tox_link]], ". ", n)
     })))
   }
-  output$s5_note  <- shiny::renderUI(notes(cell_notes(acc()$d,
-                                                      app_note_accuracy)))
   output$s61_note <- shiny::renderUI(notes(cell_notes(par()$d,
                                                       app_note_parameters)))
   output$s62_note <- shiny::renderUI({

@@ -75,19 +75,14 @@ DEFAULT_STABILITY_LIM <- 30
 # The conditional efficacy probability G(z) is one of four links (paper M1-M4):
 #   M1  Logistic                G(z) = e^z/(1+e^z)
 #   M2  Probit                  G(z) = Phi(z)
-#   M3  Exponential             G(z) = 1 - e^{-z},  z > 0   (else 0)
+#   M3  Cauchy                  G(z) = 1/2 + atan(z)/pi
 #   M4  Negative extreme value  G(z) = 1 - exp(-e^z)        (complementary log-log)
-#   M3C Cauchy                  G(z) = 1/2 + atan(z)/pi     (a candidate to take
-#                                                            the place of M3)
 #
 # Each registry entry supplies:
 #   label     human-readable name
 #   G, g      efficacy CDF and its density (g = dG/dz), needed for the score,
 #             Firth penalty, and target-dose equations
-#   glm_link  binomial() link name for the MLE efficacy fit, or NA when the
-#             link is not a standard GLM family (M3) and optim must be used
-#   z_lower   lower bound of the support of z for G (finite only for M3),
-#             used to keep root-finding inside the valid domain
+#   glm_link  binomial() link name for the MLE efficacy fit
 
 # --- Toxicity link (fixed: logistic) ----------------------------------------
 F_tox <- function(z) plogis(z)                    # 1 / (1 + e^{-z})
@@ -100,7 +95,6 @@ CR_MODELS <- list(
     G        = function(z) plogis(z),
     g        = function(z) { p <- plogis(z); p * (1 - p) },
     glm_link = "logit",
-    z_lower  = -Inf,
     logG     = function(z) plogis(z, log.p = TRUE),
     logGc    = function(z) plogis(z, lower.tail = FALSE, log.p = TRUE),
     winfo    = function(z) plogis(z) * plogis(-z)      # g^2 / (G (1 - G))
@@ -110,18 +104,26 @@ CR_MODELS <- list(
     G        = function(z) pnorm(z),
     g        = function(z) dnorm(z),
     glm_link = "probit",
-    z_lower  = -Inf,
     logG     = function(z) pnorm(z, log.p = TRUE),
     logGc    = function(z) pnorm(z, lower.tail = FALSE, log.p = TRUE),
     winfo    = function(z) exp(2 * dnorm(z, log = TRUE) - pnorm(z, log.p = TRUE) -
                                  pnorm(z, lower.tail = FALSE, log.p = TRUE))
   ),
+  # The Cauchy distribution function. Its tails are polynomial, not
+  # exponential: 1 - G(z) ~ 1/(pi z), so the neutrality probability falls, and
+  # the efficacy probability rises, slowly with dose. R's binomial() calls the
+  # matching link "cauchit". pcauchy() and dcauchy() are in stats, which a
+  # parallel worker has.
   M3 = list(
-    label    = "Exponential",
-    G        = function(z) ifelse(z > 0, 1 - exp(-z), 0),
-    g        = function(z) ifelse(z > 0, exp(-z),     0),
-    glm_link = NA_character_,          # not a standard GLM family
-    z_lower  = 0
+    label    = "Cauchy",
+    G        = function(z) stats::pcauchy(z),
+    g        = function(z) stats::dcauchy(z),
+    glm_link = "cauchit",
+    logG     = function(z) stats::pcauchy(z, log.p = TRUE),
+    logGc    = function(z) stats::pcauchy(z, lower.tail = FALSE, log.p = TRUE),
+    winfo    = function(z)                               # g^2 / (G (1 - G))
+      exp(2 * stats::dcauchy(z, log = TRUE) - stats::pcauchy(z, log.p = TRUE) -
+            stats::pcauchy(z, lower.tail = FALSE, log.p = TRUE))
   ),
   M4 = list(
     # Shortened from "Negative extreme value": this label is the facet strip in
@@ -131,66 +133,13 @@ CR_MODELS <- list(
     G        = function(z) 1 - exp(-exp(z)),
     g        = function(z) ifelse(z > 700, 0, exp(z) * exp(-exp(z))),
     glm_link = "cloglog",
-    z_lower  = -Inf,
     logG     = function(z) ifelse(z < -30, z, log(-expm1(-exp(z)))),
     logGc    = function(z) -exp(z),
     winfo    = function(z) {
       z <- pmin(z, 700)
       exp(2 * z - exp(z) - ifelse(z < -30, z, log(-expm1(-exp(z)))))
     }
-  ),
-  # The Cauchy distribution function. Its tails are polynomial, not
-  # exponential: 1 - G(z) ~ 1/(pi z), so the neutrality probability falls, and
-  # the efficacy probability rises, slowly with dose. R's binomial() calls the
-  # matching link "cauchit". pcauchy() and dcauchy() are in stats, which a
-  # parallel worker has.
-  M3C = list(
-    label    = "Cauchy",
-    code     = "M3",           # what the paper calls it, on plots and in lists
-    G        = function(z) stats::pcauchy(z),
-    g        = function(z) stats::dcauchy(z),
-    glm_link = "cauchit",
-    z_lower  = -Inf,
-    logG     = function(z) stats::pcauchy(z, log.p = TRUE),
-    logGc    = function(z) stats::pcauchy(z, lower.tail = FALSE, log.p = TRUE),
-    winfo    = function(z)                               # g^2 / (G (1 - G))
-      exp(2 * stats::dcauchy(z, log = TRUE) - stats::pcauchy(z, log.p = TRUE) -
-            stats::pcauchy(z, lower.tail = FALSE, log.p = TRUE))
   )
-)
-
-# --- The smoothed exponential link --------------------------------------------
-# G(z) = 1 - (1 + e^{30z})^{-1/30}, a smooth version of M3 without its kink at
-# z = 0. It is NOT the paper's M3: it is what the draft of Sections 5-7 computes
-# with, and is passed as a model in its own right (model = M3_SMOOTH).
-# Below z_search the curve is numerically zero, so no optimum is looked for
-# there.
-# G and the rest spell out log(1 + e^{30z}) themselves: they must run on a
-# parallel worker that has nothing but base packages. logG, logGc and winfo are
-# the exact tails, as for M1, M2 and M4: without them the likelihood floors
-# probabilities at 1e-12, which G passes already at z = -0.82.
-M3_SMOOTH <- list(
-  label    = "Exponential",
-  G        = function(z)
-    -expm1(-(pmax.int(30 * z, 0) + log1p(exp(-abs(30 * z)))) / 30),
-  g        = function(z)
-    exp(30 * z - 31 / 30 * (pmax.int(30 * z, 0) + log1p(exp(-abs(30 * z))))),
-  logG     = function(z) {
-    u <- 30 * z
-    ifelse(u < -30, u - log(30),          # G is e^u / 30 there
-           log(-expm1(-(pmax.int(u, 0) + log1p(exp(-abs(u)))) / 30)))
-  },
-  logGc    = function(z) -(pmax.int(30 * z, 0) + log1p(exp(-abs(30 * z)))) / 30,
-  winfo    = function(z) {                # g^2 / (G (1 - G))
-    u  <- 30 * z
-    L  <- pmax.int(u, 0) + log1p(exp(-abs(u)))
-    lG <- ifelse(u < -30, u - log(30), log(-expm1(-L / 30)))
-    exp(2 * (u - 31 / 30 * L) - lG + L / 30)
-  },
-  glm_link = NA_character_,
-  z_lower  = -Inf,
-  # the OBD can lie far down this tail when the efficacy slope is shallow
-  z_search = -20
 )
 
 # The four links of the paper; the grids and plots default to these, not to
@@ -293,11 +242,7 @@ get_target_doses <- function(theta, Gamma = 0.2, Delta = 0.2, model = "M1") {
   # OBD: root of d/dd pi2(d) = 0.  The first-order condition is
   # g(z1)*t2 - G(z1)*h(z2)*t4 = 0 with h the toxicity hazard, which for the
   # logistic link is F itself.
-  # For links with bounded support (M3) restrict the lower search bound to the
-  # valid domain (z1 > z_lower) to avoid the flat g==0 region.
   lo <- -15
-  z_floor <- if (is.null(m$z_search)) m$z_lower else m$z_search
-  if (is.finite(z_floor) && t2 > 0) lo <- max(lo, (z_floor - t1) / t2 + 1e-6)
   slope <- function(d) {
     z1 <- t1 + t2 * d; z2 <- t3 + t4 * d
     g(z1) * t2 - G(z1) * .tox_h(m, z2) * t4
@@ -550,36 +495,6 @@ neg_penalized_ll <- function(theta, sim_data, x_k, n_k, model = "M1") {
 
 # --- 2b. Single-replicate estimator functions --------------------------------
 
-#' Exact maximum likelihood for the M3 exponential efficacy link, the one link
-#' that is not a standard GLM family.
-#'
-#' G(z) = 0 for z <= 0, so a dose with a responder needs z > 0: those theta have
-#' likelihood zero and are returned as Inf. Flooring G at a small number instead
-#' prices each such responder at a constant, and the search can then write off
-#' every responder at the lowest dose. The exact log-likelihood is concave, so
-#' the only job is to stay in the feasible set and not stall on a kink: start at
-#' the constant fit (G = mean(y) at every dose, always feasible) and restart
-#' Nelder-Mead until it stops improving.
-fit_eff_optim <- function(y, x, G) {
-  nll <- function(b) {
-    p <- G(b[1] + b[2] * x)
-    if (any(p[y == 1] <= 0)) return(Inf)
-    p <- pmin.int(p, 1 - 1e-12)
-    -sum(log(p[y == 1])) - sum(log1p(-p[y == 0]))
-  }
-  search <- function(start)
-    optim(start, nll, method = "Nelder-Mead",
-          control = list(maxit = 5000, reltol = 1e-12))
-
-  best <- search(c(-log1p(-mean(y)), 0))
-  for (i in 1:10) {
-    again <- search(best$par)
-    if (again$value > best$value - 1e-10) break
-    best <- again
-  }
-  unname(best$par)
-}
-
 #' Is a one-covariate binary regression separated?
 #'
 #' TRUE means the logistic MLE has an infinite component, so it does not exist.
@@ -619,8 +534,7 @@ fit_eff_optim <- function(y, x, G) {
 #' MLE estimator for one replicate
 #'
 #' Fits two independent binary sub-models with a complete-separation pre-check.
-#' Toxicity is logistic; efficacy uses the link implied by `model` (a GLM
-#' family for M1/M2/M4, direct optim for M3). Separation is link-agnostic —
+#' Toxicity is logistic; efficacy uses the GLM family implied by `model`. Separation is link-agnostic —
 #' it implies non-existence of the MLE for any monotone link — so the logit
 #' separation check is a valid existence oracle for all models.
 #' Returns list(theta_est, valid); valid = FALSE means the replicate is
@@ -649,11 +563,7 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
   est_tox <- .fit_binary(y_tox, x_tox, tox_link)
 
   # Efficacy sub-model: link-specific
-  est_eff <- if (!is.na(m$glm_link)) {
-    .fit_binary(y_eff, x_eff, m$glm_link)
-  } else {
-    fit_eff_optim(y_eff, x_eff, m$G)          # M3 exponential
-  }
+  est_eff <- .fit_binary(y_eff, x_eff, m$glm_link)
 
   if (is.null(est_tox) || is.null(est_eff))
     return(list(theta_est = NULL, valid = FALSE))
@@ -712,8 +622,8 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
 # the nominal value.
 
 # the linear predictor at which a working efficacy curve equals p
-.eff_q <- function(m, p) switch(if (is.na(m$glm_link)) "exp" else m$glm_link,
-  exp = -log1p(-p), logit = stats::qlogis(p), probit = stats::qnorm(p),
+.eff_q <- function(m, p) switch(m$glm_link,
+  logit = stats::qlogis(p), probit = stats::qnorm(p),
   cloglog = log(-log1p(-p)), cauchit = stats::qcauchy(p))
 
 # Two sets of candidate (theta1..theta4), one row each:
@@ -781,7 +691,7 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
   }
   starts <- c(starts, list(c(
     fit(sim_data$n2, sim_data$n1,
-        if (is.na(m$glm_link)) "cloglog" else m$glm_link),
+        m$glm_link),
     fit(sim_data$n3, sim_data$n1 + sim_data$n2,
         if (is.null(m$tox)) "logit" else m$tox$link))))
   L <- .search_lattices(x_k, m)
@@ -799,8 +709,7 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
 # estimate_fmle() in C, with R's own Nelder-Mead (nmmin) and distribution
 # functions: the answer is the one the R code gives, value for value, about
 # ten times faster. It is built with R CMD SHLIB when first needed. Where it
-# cannot be built, or for a link it does not know (the exact exponential, a
-# probit toxicity link), estimate_fmle() searches in R as before.
+# cannot be built, or for a link it does not know, estimate_fmle() searches in R as before.
 # options(lord.native = <folder of fmle_fast.c>); options(lord.fast = FALSE) or
 # the environment variable LORD_FAST=0 turns it off.
 .FAST <- new.env()
@@ -839,8 +748,7 @@ fast_load <- function(dir = getOption("lord.native", "native")) {
 }
 
 .fast_link <- function(m)
-  if (is.na(m$glm_link) || is.null(m$logG) || isTRUE(is.finite(m$z_lower)) ||
-      is.na(.fast_tox(m)))
+  if (is.null(m$logG) || is.na(.fast_tox(m)))
     NA_integer_ else match(m$glm_link, .FAST_LINKS)
 
 # the toxicity link, coded as the efficacy links are; NA anything else
@@ -922,7 +830,7 @@ fast_load <- function(dir = getOption("lord.native", "native")) {
   }
   starts <- c(starts, list(c(
     fit(sim_data$n2, sim_data$n1,
-        if (is.na(m$glm_link)) "cloglog" else m$glm_link),
+        m$glm_link),
     fit(sim_data$n3, sim_data$n1 + sim_data$n2,
         if (is.null(m$tox)) "logit" else m$tox$link))))
   L <- .lattice_cache(x_k, m)
@@ -945,11 +853,6 @@ fast_load <- function(dir = getOption("lord.native", "native")) {
 #' so the search is run from theta_init and from the points of .search_starts()
 #' and the highest is returned. theta_init wins ties.
 #'
-#' The exception is the exact exponential link (a threshold model): when nobody
-#' responds at the lowest dose its penalised likelihood has no finite maximum,
-#' so it is searched from theta_init alone, as before. M3_SMOOTH is bounded and
-#' is searched like the others.
-#'
 #' Returns list(theta_est, valid). `valid` is a real test, not a constant:
 #' Firth's penalty is usually described as guaranteeing a finite maximiser, but
 #' that is a theorem about logistic regression (Heinze & Schemper, 2002), while
@@ -966,22 +869,15 @@ estimate_fmle <- function(sim_data, x_k, n_k, theta_init, model = "M1",
     par = start, fn = nll, method = "Nelder-Mead",
     control = list(maxit = 2000, reltol = 1e-8))
   fit <- search(theta_init)
-  threshold <- isTRUE(is.finite(m$z_lower))
-  if (!threshold) {
-    # another maximum counts only if it is higher by more than search noise
-    for (s in .search_starts(sim_data, x_k, n_k, theta_init, m)) {
-      if (nll(s) >= 1e10) next                    # optim() cannot start there
-      alt <- search(s)
-      if (alt$value < fit$value - 1e-5) fit <- alt
-    }
-    if (fit$convergence != 0) {                   # ran out of iterations
-      again <- search(fit$par)
-      if (again$value <= fit$value) fit <- again
-    }
-  } else if (!is.null(m$tox)) {
-    qt  <- .tox_q(m, (sum(sim_data$n3) + 0.5) / (sum(n_k) + 1))
-    alt <- search(c(theta_init[1:2], qt, 0))
+  # another maximum counts only if it is higher by more than search noise
+  for (s in .search_starts(sim_data, x_k, n_k, theta_init, m)) {
+    if (nll(s) >= 1e10) next                    # optim() cannot start there
+    alt <- search(s)
     if (alt$value < fit$value - 1e-5) fit <- alt
+  }
+  if (fit$convergence != 0) {                   # ran out of iterations
+    again <- search(fit$par)
+    if (again$value <= fit$value) fit <- again
   }
   list(theta_est = fit$par,
        # 1e10 marks "no finite value": a simplex that only saw it has not moved
@@ -1314,11 +1210,11 @@ run_simulation <- function(
   # copies: see .pack_for_workers() for why the un-packed originals make the
   # broadcast ~100x bigger under Shiny. The four entry points named in the
   # %dopar% body below are all foreach needs to discover — their dependencies
-  # (fit_eff_optim, CR_MODELS, F_tox, ...) ride along inside the packed
+  # (CR_MODELS, F_tox, ...) ride along inside the packed
   # environment, so no .export argument is required.
   exports <- c(
     "get_target_doses", "filter_reason",
-    "estimate_mle", "estimate_fmle", "fit_eff_optim", ".is_separated",
+    "estimate_mle", "estimate_fmle", ".is_separated",
     ".fit_binary",
     "calc_firth_penalty", ".logdet_info", "neg_penalized_ll",
     ".make_npll", ".eff_q", ".search_lattices", ".screen_values",
@@ -1519,29 +1415,6 @@ dlord_logdet <- function(x, rho, theta, model = "M1") {
 #' @param max_iter   Iteration cap for the multiplicative updates
 #' @param w_tol      Weights below this are pruned from the support
 #' @param merge_tol  Support points closer than this (in x) are merged
-#' Dose at which a bounded-support efficacy link starts carrying information
-#'
-#' M3's G(z) = 1 - e^{-z} is defined only for z > 0, and the per-observation
-#' efficacy information g^2 / (G(1-G)) diverges like 1/(z - z_lower) as z falls
-#' to that boundary. This returns the dose where z hits it — the location of
-#' that pole — or NA when the link's support is unbounded (M1, M2, M4) or
-#' theta2 <= 0 makes the dose-to-z map non-increasing.
-#'
-#' Shared by solve_dlord(), which refuses to return a design when the pole lies
-#' inside the restricted domain, and by plot_sensitivity_grid(), which reaches
-#' the same theta with designs supplied by the caller and so never runs the
-#' solver's check. Keep them on this one definition: a panel drawn through the
-#' pole is not a wrong-looking design, it is an undefined quantity.
-#'
-#' @param theta Parameter vector length-4
-#' @param model CR efficacy model: "M1".."M4"
-#' @return the dose, or NA_real_ when no such boundary exists
-.link_support_dose <- function(theta, model = "M1") {
-  m <- resolve_model(model)
-  if (!is.finite(m$z_lower) || !isTRUE(theta[2] > 0)) return(NA_real_)
-  (m$z_lower - theta[1]) / theta[2]
-}
-
 #' @return list(x, rho, logdet, mtd, max_phi) — max_phi is the GET residual,
 #'         which is ~0 for a verified-optimal design and > 0 if the solver
 #'         failed to converge (callers should surface that rather than trust it)
@@ -1555,42 +1428,7 @@ solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
   if (!is.finite(mtd) || upper <= x_L)
     stop("MTD is not finite or does not exceed x_L; no restricted domain exists.")
 
-  # ---- Well-posedness check for links with bounded z-support (M3) ----------
-  # M3 has G(z) = 1 - e^{-z} on z > 0, so at the boundary g(0+) = 1 while
-  # G(0+) = 0 and the per-observation efficacy information g^2/(G(1-G))
-  # diverges like 1/(z - z_lower). Verified numerically: eff_info goes
-  # 8.4e0 -> 8.9e9 as the offset shrinks 1e-1 -> 1e-10, and log|M| rises by
-  # log(10) per decade without bound.
-  #
-  # So if that boundary falls strictly inside [x_L, MTD], sup|M| = +Inf and NO
-  # D-optimal design exists — the supremum is not attained. Whatever a solver
-  # returns there is an artifact of where it stopped, not a design, and it will
-  # fail the equivalence theorem. Refuse rather than return it. (The paper's
-  # own nominal theta is unaffected: its boundary sits at d = -1.51, below
-  # x_L = -1.20, leaving G >= 0.16 across the whole design space.)
   m_reg <- resolve_model(model)
-  d_c   <- .link_support_dose(theta_true, model)
-  if (!is.na(d_c)) {
-    if (d_c >= upper)
-      stop(structure(class = c("dlord_illposed", "error", "condition"), list(
-        message = sprintf(paste0(
-          "No D-optimal design exists for %s at this theta: the efficacy model ",
-          "carries zero information over the whole restricted domain (its ",
-          "support starts at d = %.3f, at or above the MTD %.3f), so the ",
-          "efficacy information matrix is singular everywhere."),
-          m_reg$label, d_c, upper), call = NULL)))
-    if (d_c > x_L)
-      stop(structure(class = c("dlord_illposed", "error", "condition"), list(
-        message = sprintf(paste0(
-          "No D-optimal design exists for %s at this theta. Its efficacy ",
-          "information diverges at d = %.3f (where the link's support begins), ",
-          "which lies inside the restricted domain [%.2f, %.2f]; |M| is ",
-          "unbounded above, so the optimum is not attained. Choose a different ",
-          "efficacy model, or a theta/dose range that keeps d = %.3f at or ",
-          "below d_min."),
-          m_reg$label, d_c, x_L, upper, d_c), call = NULL)))
-  }
-
   grid <- seq(x_L, upper, length.out = n_grid)
   we   <- eff_info_weight(grid, theta_true, model)
   wt   <- tox_info_weight(grid, theta_true, model)
@@ -1619,7 +1457,7 @@ solve_dlord <- function(theta_true, x_L, Gamma = 0.2, model = "M1",
   # The update w <- w (phi + p) / p converges only linearly, and it has to run
   # until max phi is under the break tolerance: a support point whose weight is
   # still climbing gets dropped by w_tol below and the collapsed design then
-  # fails the equivalence theorem. 1200 iterations left M3C (Cauchy) at
+  # fails the equivalence theorem. 1200 iterations left M3 (Cauchy) at
   # delta 0.2/0.3, id 8, with max phi 0.019 — the missing point carried ~0.8%
   # of the weight. 8000 brings every one of the paper's 204 designs to
   # max phi < 1.6e-6. Cost is negligible: the whole 204-design sweep is ~100 s.
@@ -2910,7 +2748,7 @@ plot_sensitivity <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2,
 #' differ only in the CONDITIONAL EFFICACY link, which is what the strip names.
 .model_facet <- function(mk, wrap = Inf) {
   m <- resolve_model(mk)
-  s <- paste0(if (is.null(m$code)) mk else m$code, ": ", m$label)
+  s <- paste0(mk, ": ", m$label)
   if (is.finite(wrap)) paste(strwrap(s, width = wrap), collapse = "\n") else s
 }
 
@@ -2999,24 +2837,10 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
   if (is.null(designs))
     designs <- solve_dlord_all(theta_true, x_L, Gamma, models, tox = tox)
 
-  # Two separate reasons a model loses its panel.
-  #
-  # `$error` is a design-table problem the caller already diagnosed. The second
-  # is a property of theta alone: if the efficacy link's support boundary falls
-  # inside [x_L, MTD], phi has a POLE there, and the curve is not a design that
-  # merely fails the theorem — it is an undefined quantity. Drawn anyway it
-  # peaks at whatever the plotting grid happens to sample near the pole (88,831
-  # at 4,001 points, 22,500 at 400) and, on the shared y-axis, squashes the
-  # other three panels flat. solve_dlord() refuses such a theta outright, but
-  # this function is also called with designs supplied by the caller — the app
-  # passes the editable tables — so the test has to be repeated here.
-  illposed <- vapply(models, function(mk) {
-    d_c <- .link_support_dose(theta_true, with_tox_link(mk, tox))
-    !is.na(d_c) && d_c > x_L
-  }, logical(1), USE.NAMES = FALSE)
+  # A model loses its panel when the caller's design table says why it has none.
   usable <- vapply(models, function(mk) is.null(designs[[mk]]$error),
                    logical(1), USE.NAMES = FALSE)
-  ok <- models[usable & !illposed]
+  ok <- models[usable]
 
   # Why each undrawable model is undrawable, in its own words. The panel is
   # KEPT and carries this text: a missing panel reads as a plotting failure and
@@ -3025,15 +2849,7 @@ plot_sensitivity_grid <- function(theta_true, x_L, x_U, Gamma = 0.2, Delta = 0.2
   reason <- setNames(rep(NA_character_, length(models)), models)
   for (i in seq_along(models)) {
     mk <- models[i]
-    if (illposed[i]) {
-      reason[mk] <- sprintf(paste(
-        "No D-optimal design exists at this theta. The %s link carries no",
-        "efficacy information below d = %.3f and its information diverges",
-        "there; that dose is inside [%.2f, MTD], so |M| is unbounded above",
-        "and phi has a pole rather than a maximum. Lower theta1/theta2 to",
-        "push it to or below d_min."),
-        with_tox_link(mk, tox)$label, .link_support_dose(theta_true, with_tox_link(mk, tox)), x_L)
-    } else if (!usable[i]) {
+    if (!usable[i]) {
       reason[mk] <- sprintf(paste(
         "No design for this model: %s"), designs[[mk]]$error)
     }
@@ -3603,7 +3419,7 @@ if (FALSE){
   rho        <- c(0.28,  0.36,  0.36)
   n_vals     <- c(30, 45, 60, 90)
 
-  # Efficacy model: "M1" logistic, "M2" probit, "M3" exponential,
+  # Efficacy model: "M1" logistic, "M2" probit, "M3" Cauchy,
   # "M4" negative extreme value. Toxicity link is always logistic.
   cr_model   <- "M1"
 
