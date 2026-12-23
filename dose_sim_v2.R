@@ -662,14 +662,15 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
        valid = TRUE)
 }
 
-# Coefficients of one binary regression. glm's iteration can end without
-# converging, mostly with the Cauchy link, whose likelihood is not log-concave;
-# the likelihood is then maximised directly from several starts. NULL when that
-# finds no stationary point, so there is no estimate. A converged glm fit is
-# returned as it is.
+# Coefficients of one binary regression. The Cauchy likelihood is not
+# log-concave: glm can end without converging, or report convergence on a lower
+# peak. So a Cauchy fit is always checked by maximising the likelihood directly
+# from several starts, and so is any other fit that did not converge. A converged
+# glm fit that nothing beats is returned as it is. NULL when there is neither such
+# a fit nor a stationary point, so there is no estimate.
 .fit_binary <- function(y, x, link) {
   fit <- suppressWarnings(glm(y ~ x, family = binomial(link)))
-  if (fit$converged) return(unname(coef(fit)))
+  if (fit$converged && link != "cauchit") return(unname(coef(fit)))
   logp <- function(e, up) switch(link,
     logit   = plogis(e, lower.tail = !up, log.p = TRUE),
     probit  = pnorm(e,  lower.tail = !up, log.p = TRUE),
@@ -682,13 +683,17 @@ estimate_mle <- function(sim_data, x_k, n_k, model = "M1") {
   }
   best <- NULL
   for (start in list(unname(coef(fit)), c(0, 0), c(0, 0.5), c(-1, 1),
-                     c(-6, 2))) {
+                     c(-6, 2), c(-2, 3), c(1, -0.5))) {
     if (!all(is.finite(start)) || nll(start) >= 1e10) next
-    o <- optim(start, nll, control = list(maxit = 5000, reltol = 1e-12))
-    o <- optim(o$par, nll, control = list(maxit = 5000, reltol = 1e-14))
+    o <- optim(start, nll, control = list(maxit = 2000, reltol = 1e-8))
     if (is.null(best) || o$value < best$value) best <- o
   }
+  if (fit$converged && all(is.finite(coef(fit))) &&
+      (is.null(best) || best$value > nll(unname(coef(fit))) - 1e-6))
+    return(unname(coef(fit)))
   if (is.null(best)) return(NULL)
+  for (i in 1:2)
+    best <- optim(best$par, nll, control = list(maxit = 5000, reltol = 1e-14))
   slope <- vapply(1:2, function(k) {
     h <- 1e-6 * max(1, abs(best$par[k]))
     u <- replace(c(0, 0), k, h)

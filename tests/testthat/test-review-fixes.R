@@ -42,9 +42,16 @@ test_that("a Cauchy MLE is the highest peak, not where glm stopped", {
     .trial(c(-1.204, 3.704518, 4.926379), c(5, 0, 1), c(0, 12, 8), c(0, 1, 3)))
   for (z in cases) {
     e <- estimate_mle(z, z$x, z$n1 + z$n2 + z$n3, "M3C")
-    if (e$valid) expect_lt(.eff_nll(z, e$theta_est[1:2]) - .best_eff_nll(z, pcauchy), 1e-4)
-    else succeed()
+    expect_true(e$valid)
+    expect_lt(.eff_nll(z, e$theta_est[1:2]) - .best_eff_nll(z, pcauchy), 1e-4)
   }
+})
+
+test_that("a Cauchy fit glm calls converged can still be a lower peak", {
+  z <- .trial(c(-1.204, 1.120176, 4.391618), c(20, 1, 2), c(1, 5, 0), c(1, 1, 14))
+  e <- estimate_mle(z, z$x, z$n1 + z$n2 + z$n3, "M3C")
+  expect_true(e$valid)
+  expect_equal(e$theta_est[1:2], c(-0.971478, 1.487983), tolerance = 1e-3)
 })
 
 test_that("the cloglog hazard is exp(z) far in the tail", {
