@@ -180,7 +180,7 @@ ui <- shiny::fluidPage(
             "design_view",
             .ui_figure("fig1",
                        "Probability curves, design doses and target doses",
-                       paste("Neutrality, efficacy and toxicity probabilities",
+                       paste("Neutrality, success and toxicity probabilities",
                              "under each efficacy model at the model values.",
                              "Bars are the dose levels of the design, with",
                              "their allocation proportions; dotted lines mark",

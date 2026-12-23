@@ -2527,7 +2527,10 @@ plot_pi_theoretical <- function(theta_true,
   #
   # `*` rather than `~` between the two parts: `~` inserts a space, and the
   # text already carries its own leading one.
-  curve_txt <- paste0(c(" (neutrality)", " (efficacy)", " (toxicity)"), KEY_SEP)
+  # pi_2 is the probability of a SUCCESS (efficacy without toxicity), not the
+  # conditional efficacy probability G(z_1); the text of the paper and of the
+  # tab label both say success, so the key must not say efficacy.
+  curve_txt <- paste0(c(" (neutrality)", " (success)", " (toxicity)"), KEY_SEP)
   curve_math <- sprintf('pi[%d] * "%s"', seq_along(curve_txt), curve_txt)
   # With no design there is no square key, so the reference levels have to
   # ride on the last curve label instead or they would vanish with it.
@@ -2639,7 +2642,7 @@ plot_pi_theoretical <- function(theta_true,
     coord_cartesian(clip = "off") +
     labs(
       x = "log(Dose)",
-      y = "Probability (neutrality/efficacy/toxicity)"
+      y = "Probability (neutrality/success/toxicity)"
     ) +
     theme_bw() +
     theme(plot.margin  = margin(8, 12, 16, 8),
