@@ -307,36 +307,39 @@ app_note_accuracy <- function(d) {
 
 # Cells of the misspecified-model study in which no trial was accepted, and a
 # true OBD that does not exist: both leave empty entries
-# With several working pairs, a remark that holds for one pair names it
-app_note_model <- function(d) {
-  if (is.null(d$cells)) return(.app_note_pair(d))
-  out <- unique(unlist(lapply(d$cells, function(x)
-    .app_note_pair(x, pf_link_names(.pf_pair(x))))))
+# A remark that holds for one of several working pairs names it. That nothing is
+# misspecified is said only when every working pair is the truth; `complete` is
+# FALSE while ticked pairs are still missing from the results.
+app_note_model <- function(d, complete = TRUE) {
+  cells <- if (is.null(d$cells)) list(d) else d$cells
+  out <- unique(unlist(lapply(cells, function(x)
+    .app_note_pair(x, if (!is.null(d$cells)) pf_link_names(.pf_pair(x))))))
+  same <- vapply(cells, function(x) {
+    links <- sub("^\\S+: (\\S+).*", "\\1", x$s62$models$model[1:2])
+    identical(links[1], links[2])
+  }, logical(1))
+  if (complete && all(same))
+    out <- c(out, paste0("The truth and the working model have the same links, ",
+                         "so nothing is misspecified."))
   if (length(out)) out else NULL
 }
 
 .app_note_pair <- function(d, pair = NULL) {
-  here <- if (!is.null(pair))
-    paste0("For the working pair ", pair, " (toxicity/efficacy), ")
   out <- character(0)
   s <- sec62_simulation(d)
   none <- s[!is.na(s$pr_acc) & s$pr_acc == 0, ]
   if (nrow(none))
     out <- c(out, paste0(
-      if (is.null(pair)) "For " else paste0(here, "for "),
+      if (is.null(pair)) "For " else
+        paste0("For the working pair ", pair, " (toxicity/efficacy), for "),
       paste0(none$scheme, " at n = ", none$n, collapse = "; "),
       " no trial was accepted. Their errors and efficiencies are left empty."))
-  links <- sub("^\\S+: (\\S+).*", "\\1", d$s62$models$model[1:2])
-  if (identical(links[1], links[2]))
-    out <- c(out, paste0(if (is.null(pair)) "The" else paste0(here, "the"),
-                         " truth and the working model have the same links, ",
-                         "so nothing is misspecified."))
   obd <- d$s62$models$OBD[1]
   if (is.na(obd))
     out <- c(out, paste0(
       "The true OBD is not inside the search range, so the OBD results are ",
       "left empty."))
-  if (length(out)) out else NULL
+  out
 }
 
 app_note_parameters <- function(d) {
