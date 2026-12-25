@@ -6,6 +6,9 @@ This repository holds the full application. The demo shows precomputed results
 (5,000 trials per scenario) for a choice of link functions; it runs no
 simulations and needs no installation.
 
+The **[user manual (PDF)](LORD-CRM-Shiny_User-Manual.pdf)** describes the inputs,
+the four steps, saved results and troubleshooting.
+
 ---
 
 An R Shiny application accompanying **"Utility of Locally Optimal Restricted
@@ -148,6 +151,7 @@ not the machine's name or the time of day.
 | `shiny_run.R` | inputs, result folders, the background run |
 | `shiny_ui.R`, `shiny_server.R` | the page and its server side |
 | `tests/` | `testthat` suite |
+| `LORD-CRM-Shiny_User-Manual.pdf` | user manual |
 | `run_study.R` | command-line script, not used by the app |
 
 The studies can also be run from a terminal:

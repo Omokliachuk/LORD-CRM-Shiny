@@ -32,6 +32,7 @@
 !paper_sim.R
 !paper_figs.R
 !LICENSE
+!LORD-CRM-Shiny_User-Manual.pdf
 
 # 5. Keep .gitignore tracked
 !.gitignore
